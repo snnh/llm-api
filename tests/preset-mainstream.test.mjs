@@ -69,17 +69,29 @@ test('preset declares each vendor dialect exactly once', () => {
   assert.equal(llm.model('MiniMax-M4').interfaceType, 'anthropic-messages');
   assert.equal(llm.model('MiniMax-M4').capabilities.thinkingStyle, 'adaptive');
   assert.equal(llm.model('MiniMax-M4').defaults.maxTokens, 131072);
+  assert.deepEqual(llm.model('MiniMax-M4').capabilities.modalities, ['text', 'image', 'video']);
+  assert.deepEqual(llm.model('MiniMax-M4').capabilities.videoQuality, { low: 'low', medium: 'default', default: 'default', high: 'high' });
   assert.deepEqual(llm.model('MiniMax-M4').capabilities.thinking, ['enabled', 'adaptive']);
   assert.equal(llm.model('MiniMax-M4-openai').interfaceType, 'openai-chat-completions');
   assert.equal(llm.model('MiniMax-M4-openai').capabilities.thinkingStyle, 'effort_only');
   assert.equal(llm.model('MiniMax-M4-openai').capabilities.reasoningContent, true);
+  assert.deepEqual(llm.model('MiniMax-M4-openai').capabilities.modalities, ['text', 'image', 'video']);
+  assert.deepEqual(llm.model('MiniMax-M4-openai').capabilities.videoQuality, { low: 'low', medium: 'default', default: 'default', high: 'high' });
   assert.equal(llm.model('MiniMax-M4-responses').interfaceType, 'openai-responses');
   assert.equal(llm.model('MiniMax-M4-responses').capabilities.thinkingStyle, 'effort_only');
+  assert.deepEqual(llm.model('MiniMax-M4-responses').capabilities.modalities, ['text', 'image', 'video']);
+  assert.deepEqual(llm.model('MiniMax-M4-responses').capabilities.videoQuality, { low: 'low', medium: 'default', default: 'default', high: 'high' });
   assert.equal(llm.model('claude-opus-5-5').capabilities.thinkingStyle, 'adaptive');
   assert.equal(llm.model('gpt-6-astra').capabilities.responsesEncryptedReplay, true);
   assert.equal(llm.model('gemini-4-argon').interfaceType, 'openai-chat-completions');
   assert.equal(llm.model('gemini-4-argon-native').interfaceType, 'gemini-generate-content');
   assert.equal(llm.model('gemini-4-argon-native').capabilities.thinkingStyle, 'effort_only');
+  assert.deepEqual(llm.model('gemini-4-argon-native').capabilities.videoQuality, {
+    low: 'MEDIA_RESOLUTION_LOW',
+    medium: 'MEDIA_RESOLUTION_MEDIUM',
+    default: 'MEDIA_RESOLUTION_MEDIUM',
+    high: 'MEDIA_RESOLUTION_HIGH',
+  });
   assert.equal(llm.model('gpt-6.2-astra').capabilities.thinkingStyle, 'effort_only');
   assert.deepEqual(llm.model('gpt-6.2-astra').capabilities.effort, ['low', 'medium', 'high', 'xhigh', 'max']);
   assert.deepEqual(llm.model('gpt-6.2-astra').capabilities.thinking, ['enabled']);

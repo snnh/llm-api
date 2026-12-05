@@ -65,11 +65,11 @@ for await (const event of llm.chatStream({ model: 'deepseek-reasoner', messages:
 
 解析顺序：`model > family > provider`。`models` 是可选的补丁：标量替换、映射字段按 key 合并、`null` 删除。
 
-能力声明（`capabilities`）：`modalities`、`tools`、`thinking`、`thinkingStyle`（沿用 openwebcode 六值）、`effort`（仅 UI 提示，不映射）、`unsupportedParams`（模型可能拒绝的请求字段，仅建议）、`reasoningContent`、`outputConfigEffort`（Anthropic：thinking 形态也发 `output_config.effort`）、`deferLoading`、`parallelToolCalls`、`responsesEncryptedReplay`。默认按声明校验：未声明图片输入却带图、思考模式不在列表会报错；`unsupportedParams` 不拦截——参数原样下发，上游错误原样返回。
+能力声明（`capabilities`）：`modalities`、`videoQuality`、`tools`、`thinking`、`thinkingStyle`（沿用 openwebcode 六值）、`effort`（仅 UI 提示，不映射）、`unsupportedParams`（模型可能拒绝的请求字段，仅建议）、`reasoningContent`、`outputConfigEffort`（Anthropic：thinking 形态也发 `output_config.effort`）、`deferLoading`、`parallelToolCalls`、`responsesEncryptedReplay`。默认按声明校验：`modalities` 声明后带未列出的图片/视频、思考模式不在列表会报错；`unsupportedParams` 不拦截——参数原样下发，上游错误原样返回。
 
 ### 强制模式
 
-配置根、provider、family、model 都可写 `force: true`，最具体层优先。开启后**跳过运行时的能力声明校验**（图片、`thinking`、`tools`、`deferLoading`），按用户设置下发，模型拒绝时由上游报错：
+配置根、provider、family、model 都可写 `force: true`，最具体层优先。开启后**跳过运行时的能力声明校验**（图片/视频、`thinking`、`tools`、`deferLoading`），按用户设置下发，模型拒绝时由上游报错：
 
 ```yaml
 force: true              # 整份配置
@@ -175,7 +175,7 @@ await llm.chat({
 
 映射规则：
 
-- `messages` → `contents`（`assistant` → `model`）；图片/视频 → `inlineData`；连续同角色内容合并。
+- `messages` → `contents`（`assistant` → `model`）；图片 → `inlineData`；视频 URL → `fileData`，视频 base64 / data URL → `inlineData`；连续同角色内容合并。
 - 顶层 `system`、所有 `role: 'system'` 消息和 `systemSuffix` → `systemInstruction.parts`；原生协议没有会话中 system 角色，`toolChanges` / `outputConfig` 仍结构性拒绝。`compat.systemPrompt: message` 则折进第一条 user 内容。
 - `tools` → `tools[0].functionDeclarations`；缺少 `description` 时补空字符串（官方 proto 标记为 required）。`tool` 消息 → `functionResponse`，工具结果必须是文本或可解析为 JSON 对象。本库未映射 Gemini 的延迟加载/异步工具，`deferredTools` 与 `async: true` 会拒绝。
 - `maxTokens` → `maxOutputTokens`；`topP` / `topK` / `stop` / `seed` / `jsonMode` → `generationConfig.topP` / `topK` / `stopSequences` / `seed` / `responseMimeType: "application/json"`。
@@ -204,6 +204,52 @@ await llm.chat({
 
 原生响应中的非文本 part（例如图片输出）暂不进入统一事件模型；`candidateCount > 1` 时只取第一个 candidate；assistant 文本与 tool call 会按「先 text、后 functionCall」重组，不保留原始 part 交错。Gemini 的 built-in tools（`googleSearch` / `codeExecution` 等）与 `streamFunctionCallArguments`（`partialArgs`）尚未映射，`extra.tools` 不会注入，`serverWebSearch` 与 `streamFunctionCallArguments` 对应的 `toolConfig` 会结构性拒绝；`rawBody` 仍可用于完全接管请求体。
 
+### 视频输入
+
+视频块是判别式联合，`url` 与 `data + mediaType` 二选一：
+
+```ts
+type VideoPart = {
+  type: 'video';
+  fps?: number;                 // > 0；上限由上游决定
+  quality?: string;             // 自由值，经 capabilities.videoQuality 映射
+} & (
+  { url: string; mediaType?: string } |       // 公网 URL、data: URL、mm_file://
+  { data: string; mediaType: string }         // raw base64，不含 data: 前缀
+);
+```
+
+```ts
+await llm.chat({
+  model: 'MiniMax-M4',
+  messages: [{
+    role: 'user',
+    content: [
+      { type: 'text', text: '这段视频发生了什么？' },
+      { type: 'video', url: 'https://cdn.example/clip.mp4', fps: 2, quality: 'high' },
+    ],
+  }],
+});
+```
+
+- 视频只允许出现在 `user` 消息；`system` / `assistant` / `tool` 中的视频会结构性拒绝；工具结果不接收视频。
+- 若模型声明了 `capabilities.modalities`，其中必须包含 `video`，否则请求报 `UNSUPPORTED_FEATURE`；未声明 `modalities` 时与图片一致，不做额外限制。`force: true` 可跳过能力声明，但不跳过位置与形状校验。
+- 映射：Chat → `video_url`；Responses → `input_video`；Anthropic → `{type:'video', source}`（MiniMax 支持，原生 Claude 不声明 video 即可本地拒绝）；Gemini → URL 走 `fileData`（Files API URI 或 YouTube），base64/data URL 走 `inlineData`。
+- `video_url` / `input_video` 主要面向 MiniMax、Qwen、OpenRouter 等兼容端点；OpenAI 官方 Chat 端点不收视频，未在配置里声明 `video` 的模型会被本地拒绝。
+- `data:` URL 会在 Anthropic/Gemini 上拆成 base64 + MIME；Chat 原样作为 `video_url`，Responses 原样作为 `input_video.video_url`。普通公网视频在 Gemini 上需先上传为 Files API URI，或改用 base64。
+- `fps` 映射到 Chat/Responses/Anthropic 的视频 `fps`，以及 Gemini 的 `videoMetadata.fps`；库只校验 `> 0`，范围由上游决定。
+- 这些字段名按 wire 固定，是否接受取决于上游；preset 只给 MiniMax 与 Gemini native 预置了 `quality` 映射，其他端点请自行确认或继续用 `rawBody`。
+- `quality` 是自由字符串；模型/家族的 `capabilities.videoQuality` 把用户值映射为 wire 值，未命中则原样下发。preset 给 MiniMax `medium → default`，给 Gemini native `medium/default → MEDIA_RESOLUTION_MEDIUM`；MiniMax 映射到 `detail`，Gemini 映射到 `mediaResolution.level`。
+
+```yaml
+capabilities:
+  videoQuality:
+    medium: default
+    high: high
+```
+
+- `maxLongSidePixel` 等 MiniMax 专有精细控制仍未抽象，需要时用 `rawBody`。
+
 ## 请求字段与 wire 归属
 
 | 字段 | 适用 wire | 说明 |
@@ -219,6 +265,7 @@ await llm.chat({
 | `serverWebSearch` | `openai-responses` | 在 `tools` 末尾附加内置 `{"type":"web_search"}`；Gemini 原生线结构性拒绝 |
 | `headers` | 全部 | 请求级额外 header（如动态 User-Agent） |
 | `rawBody` | 全部 | 调用方预构造的协议 body；认证/重试/超时/事件解析仍由库处理 |
+| 视频内容块 | chat-completions / anthropic-messages / openai-responses / gemini-generate-content | `url` 或 `data` + `mediaType`；可选 `fps` / `quality`；仅 user 消息；声明 `modalities` 时需包含 `video` |
 | text / tool `signature` | `gemini-generate-content` | 回放 `thoughtSignature`（Gemini 3+ 多轮工具调用需要） |
 
 wire 不支持的结构会抛 `UNSUPPORTED_FEATURE`，`force: true` 不绕过这些结构性校验。
@@ -272,7 +319,7 @@ pnpm web        # http://127.0.0.1:8788
 ```sh
 export DEEPSEEK_API_KEY=...
 pnpm example    # 流式打印，展示生效模型视图
-pnpm test       # 75 个契约测试（node:test + 本地 mock 上游）
+pnpm test       # 80 个契约测试（node:test + 本地 mock 上游）
 node --test tests/dialects.test.mjs   # 国内模型方言矩阵：只改配置
 ```
 
@@ -326,7 +373,7 @@ await llm.chat({ model: 'claude-opus-5-5', messages: [...] });
 - 模型下线只改 `match` / `models`，不用改代码。
 - **GPT-6.2**：工具调用只能走 Responses，preset 的 `openai` 端点即 Responses；`none` / `minimal` 会被服务端 400，preset 只声明 `low`–`max`；官方要求 reasoning effort 非 `none` 时移除 `temperature` / `top_p` / `top_logprobs`（Chat 还要移除 `logprobs`），本地只把这些写进 `unsupportedParams` 建议、不拦截，原样发给上游，400 也原样返回。
 - **GPT-6.2 的推理项**会因前缀编辑、`safety_identifier` 变化或跨模型家族被服务端丢弃；多轮请保持前缀不变并回放完整输出项。会话中改思考深度用 `configurationUpdates`（插在最新 user 消息前）；prompt cache 生命周期用 `promptCacheOptions`。WebSocket 的 mid-turn steering 尚未封装。
-- **MiniMax M4** 默认裸名 `MiniMax-M4` 走官方推荐的 Anthropic Messages（Bearer 鉴权）；`MiniMax-M4-openai` 与 `MiniMax-M4-responses` 分别走另外两条线。思考恒开，只接受 `enabled` / `adaptive`，`disabled` 会被本地拒绝；`effort` 支持 `low`–`max`。视频输入暂未进入统一 `ContentPart`，需要时用 `rawBody` 透传。
+- **MiniMax M4** 默认裸名 `MiniMax-M4` 走官方推荐的 Anthropic Messages（Bearer 鉴权）；`MiniMax-M4-openai` 与 `MiniMax-M4-responses` 分别走另外两条线。思考恒开，只接受 `enabled` / `adaptive`，`disabled` 会被本地拒绝；`effort` 支持 `low`–`max`。三条线都接受统一的视频块。
 - **DeepSeek 没有 `configuration_update`**：Responses API 是 stateless 的，input item 里的其他类型会被忽略；改思考深度直接改请求级 `reasoning.effort`（`none` / `low` / `high` / `max`）。**Anthropic Messages 线**则用末尾 `role: 'system'` 消息更新工具与逐消息 effort。`deepseek-flash` 支持图片，`deepseek-v4-pro` 不支持。
 
 ## 支持范围
@@ -337,6 +384,7 @@ await llm.chat({ model: 'claude-opus-5-5', messages: [...] });
 | `anthropic-messages` | ✅ 流式/非流式、tools、thinking 签名与多块 `redacted_thinking` 回放、末尾 system/tool/effort 更新、explicit/auto 缓存、deferLoading |
 | `openai-responses` | ✅ 非流式 + SSE、function_call、异步工具（`async: true`）、`configurationUpdates`、`promptCacheOptions` / `promptCacheKey` / 显式断点、加密/纯文本推理回放 |
 | `gemini-generate-content` | ✅ 原生流式/非流式、`contents/parts`、`systemInstruction`、function calling、thinkingConfig、usage、thought signature 回放、`discover()` |
+| 视频输入 | ✅ Chat `video_url`、Responses `input_video`、Anthropic `video`（MiniMax）、Gemini `inlineData` / `fileData`；仅 user 消息 |
 | embeddings / rerank / images | ✅ 端点映射可配（`embed` / `rerank` / `image`） |
 | 模型发现 / 刷新 / 并发 | ✅ `discover()`、`refresh()`、`maxConcurrent` |
 

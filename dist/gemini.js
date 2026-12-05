@@ -1,5 +1,5 @@
 import { LLMError } from "./errors.js";
-import { EMPTY_USAGE, joinUrl, num, obj, str, } from "./adapter.js";
+import { EMPTY_USAGE, joinUrl, num, obj, parseBase64DataUrl, resolveVideoQuality, str, } from "./adapter.js";
 import { buildHeaders, isPresent, maxTokensValue, mergeBody, resolveApiKey } from "./params.js";
 import { classifyStatus, openStream, readSse, requestJson } from "./transport.js";
 /**
@@ -23,14 +23,38 @@ function requestUrl(effective, stream) {
         query.alt = 'sse';
     return joinUrl(effective.baseUrl, path, fallback, query);
 }
-function contentParts(content) {
+function videoPart(effective, part) {
+    let media;
+    if ('data' in part) {
+        media = { inlineData: { mimeType: part.mediaType, data: part.data } };
+    }
+    else {
+        const parsed = parseBase64DataUrl(part.url);
+        media = parsed
+            ? { inlineData: { mimeType: parsed.mediaType, data: parsed.data } }
+            : { fileData: { fileUri: part.url, ...(part.mediaType ? { mimeType: part.mediaType } : {}) } };
+    }
+    const quality = resolveVideoQuality(effective, part.quality);
+    return {
+        ...media,
+        ...(part.fps !== undefined ? { videoMetadata: { fps: part.fps } } : {}),
+        ...(quality !== undefined ? { mediaResolution: { level: quality } } : {}),
+    };
+}
+function contentParts(effective, content) {
     if (content === undefined)
         return [];
     if (typeof content === 'string')
         return content.length > 0 ? [{ text: content }] : [];
-    return content.map((part) => part.type === 'text'
-        ? { text: part.text, ...(part.signature ? { thoughtSignature: part.signature } : {}) }
-        : { inlineData: { mimeType: part.mediaType, data: part.data } });
+    return content.map((part) => {
+        if (part.type === 'text') {
+            return { text: part.text, ...(part.signature ? { thoughtSignature: part.signature } : {}) };
+        }
+        if (part.type === 'image') {
+            return { inlineData: { mimeType: part.mediaType, data: part.data } };
+        }
+        return videoPart(effective, part);
+    });
 }
 function systemTexts(effective, request) {
     const texts = [];
@@ -103,7 +127,7 @@ function toolResponse(content, isError) {
         return {};
     return { result: value };
 }
-function convertMessages(request, systemAsMessage, texts) {
+function convertMessages(effective, request, systemAsMessage, texts) {
     const contents = [];
     const toolNames = new Map();
     const toolProviderIds = new Map();
@@ -118,10 +142,10 @@ function convertMessages(request, systemAsMessage, texts) {
     };
     for (const message of request.messages) {
         if (message.role === 'user') {
-            push('user', contentParts(message.content));
+            push('user', contentParts(effective, message.content));
         }
         else if (message.role === 'assistant') {
-            const parts = contentParts(message.content);
+            const parts = contentParts(effective, message.content);
             for (const call of message.toolCalls ?? []) {
                 toolNames.set(call.id, call.name);
                 if (call.providerId)
@@ -262,7 +286,7 @@ function buildBody(ctx) {
     const { effective, request } = ctx;
     const systemAsMessage = effective.compat.systemPrompt === 'message';
     const texts = systemTexts(effective, request);
-    const contents = convertMessages(request, systemAsMessage, texts);
+    const contents = convertMessages(effective, request, systemAsMessage, texts);
     const systemInstruction = !systemAsMessage && texts.length > 0
         ? { parts: texts.map((text) => ({ text })) }
         : undefined;

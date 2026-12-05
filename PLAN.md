@@ -1,6 +1,6 @@
 # LLM API 组件 — 设计计划
 
-> 状态：核心计划完成（价格统计、WebSocket mid-turn steering 等会话控制面除外），75 个契约测试通过
+> 状态：核心计划完成（价格统计、WebSocket mid-turn steering 等会话控制面除外），80 个契约测试通过
 > 参考：`snnh/openwebcode`（服务商档案模型）、`snnh/dsh-llm-service-lite`（适配器信条与失败语义）
 
 ## 1. 目标与非目标
@@ -64,7 +64,7 @@
 | 35 | GPT-6.2 | 新增 `gpt-6.2-astra` / `gpt-6.2-sol` 家族：1.05M / 128K、`thinking` 恒开、`effort` 只列 `low`–`max`、工具只走 Responses | 挂到 `gpt-6` 家族（会继承旧的宽松声明） |
 | 36 | 异步工具 | Responses 函数工具支持 `async: true`，输出 `tool_call.async` 可回放；其他 wire 声明即报错。WebSocket mid-turn steering 不做（属于流式控制面） | 全做（库变成 agent runtime） |
 | 37 | 不支持参数（`unsupportedParams`） | 只给建议、不强制拦截：用户坚持传不支持的参数时原样下发，上游错误原样返回（回退决策 34 的硬拦）；图片/思考/工具/deferLoading 的既有声明校验不变 | 本地 `UNSUPPORTED_FEATURE` 硬拦（用户无法试新参数） |
-| 38 | 强制模式 | 配置加 `force`（root/provider/family/model，最具体优先）；`true` 时跳过运行时能力声明校验（图片、thinking、tools、deferLoading），用户设置原样下发；schema、wire 结构与配置期诊断仍保留 | 默认全部放开（失去"声明即承诺"的默认安全） |
+| 38 | 强制模式 | 配置加 `force`（root/provider/family/model，最具体优先）；`true` 时跳过运行时能力声明校验（图片/视频、thinking、tools、deferLoading），用户设置原样下发；schema、wire 结构与配置期诊断仍保留 | 默认全部放开（失去"声明即承诺"的默认安全） |
 | 39 | 会话中改思考 | Responses 加 `configurationUpdates`，按顺序插在最新 user 消息前；非 Responses 结构性拒绝（force 不绕过） | 只能重写请求级 `reasoning.effort`，可能触发前缀失效 |
 | 40 | DeepSeek 双协议 | chat 线回放 `reasoning_content`（工具调用必需）；新增 `deepseek-flash` / `deepseek-v4-pro-responses` 走 Responses，解析并回放 plain-text reasoning；`configuration_update` 在 DeepSeek 上会被忽略，文档明确用请求级 effort | 强行给 DeepSeek 伪造 `configuration_update`（无服务端语义） |
 | 41 | 末尾更新工具/思考 | Anthropic Messages 支持 `role:'system'` 消息：`toolChanges` 生成 `tool_addition`/`tool_removal`，`outputConfig.effort` 生成逐消息 `output_config`；自动带两个 beta 头；其他 wire 结构性拒绝 | 改顶层 `tools`/`system`（会破坏前缀缓存） |
@@ -181,7 +181,8 @@ loadConfig(path: string, opts?): LLMConfig    // .json / .yaml / .yml
 
 | 能力 | 取值 | 落地 |
 |---|---|---|
-| `modalities` | `text` / `image` / `video` | 允许的输入内容块；超出即 `UNSUPPORTED_FEATURE`（`force` 时跳过） |
+| `modalities` | `text` / `image` / `video` | 声明后允许的输入内容块；带未列出的模态即 `UNSUPPORTED_FEATURE`（`force` 时跳过） |
+| `videoQuality` | `Record<string, string>` | 视频 `quality` 自由值到 wire 值的映射；未命中原样下发，供 preset 声明模型方言 |
 | `tools` | `boolean` | 允许发送工具声明；false 时请求里的 tools 被拒绝而不是静默丢弃（`force` 时跳过） |
 | `thinking` | `enabled` / `disabled` / `adaptive` | 接受的思考模式；值原样下发，库不翻译（`force` 时跳过列表校验） |
 | `effort` | 任意字符串（可选） | **仅作 UI 提示**：库不建档位表、不映射、不校验，调用方给什么就发什么 |
@@ -195,9 +196,9 @@ loadConfig(path: string, opts?): LLMConfig    // .json / .yaml / .yml
 
 "声明即承诺"：没声明的不发送；声明了却无法履行（例如在 responses 上传 `deferLoading`）→ 挂载/写入时报错，而不是接受后无人在用。需要覆盖声明时，显式写 `force: true`（决策 38）。
 
-`force` 可按 `model > family > provider > root` 取最具体值；为 `true` 时运行时跳过图片/thinking/tools/deferLoading 的能力声明拒绝，但配置 schema、wire 结构与配置期诊断照常。
+`force` 可按 `model > family > provider > root` 取最具体值；为 `true` 时运行时跳过图片/视频/thinking/tools/deferLoading 的能力声明拒绝，但配置 schema、wire 结构与配置期诊断照常。
 
-请求级校验同样按声明执行：内容里带图片但 `modalities` 未声明 `image` → `UNSUPPORTED_FEATURE`；`thinking` 不在声明列表 → `INVALID_REQUEST`；`cacheBreakpoints` 只允许 anthropic + `caching: explicit`；`ToolDef.async` 只允许 Responses；Gemini 不支持 `deferredTools` / 异步工具 / `caching: explicit`；`role:'system'` 的 `toolChanges`/`outputConfig` 只允许 anthropic-messages；`promptCacheOptions` / `promptCacheBreakpoint` 只允许 Responses。`force: true` 时跳过能力声明校验（图片/thinking/tools/deferLoading），wire 结构校验保留。`unsupportedParams` 是例外：始终只给建议，不拦截，参数与上游错误都原样透传。
+请求级校验同样按声明执行：声明了 `modalities` 但内容里的图片/视频不在列表 → `UNSUPPORTED_FEATURE`；视频只允许 user 消息，`url` 与 `data + mediaType` 二选一；`thinking` 不在声明列表 → `INVALID_REQUEST`；`cacheBreakpoints` 只允许 anthropic + `caching: explicit`；`ToolDef.async` 只允许 Responses；Gemini 不支持 `deferredTools` / 异步工具 / `caching: explicit`；`role:'system'` 的 `toolChanges`/`outputConfig` 只允许 anthropic-messages；`promptCacheOptions` / `promptCacheBreakpoint` 只允许 Responses。`force: true` 时跳过能力声明校验（图片/视频/thinking/tools/deferLoading），wire 结构校验保留。`unsupportedParams` 是例外：始终只给建议，不拦截，参数与上游错误都原样透传。
 
 ### 4.6 缓存
 
@@ -531,7 +532,7 @@ presets/
 14. 网页 `describe()` 看不到明文密钥；`save()` 写回后文件里的密钥未被改写；
 15. 网页对话页能流式显示 text 与 tool-call，且 `onConfigChange` 后模型下拉自动更新。
 
-**验收结果**：1–12 由 `tests/*.test.mjs` 覆盖（75 项全绿）；13–15 由网页 API 集成（state/apply/save/chat SSE）与脚本语法检查验证，未做真实浏览器人工点检。
+**验收结果**：1–12 由 `tests/*.test.mjs` 覆盖（80 项全绿）；13–15 由网页 API 集成（state/apply/save/chat SSE）与脚本语法检查验证，未做真实浏览器人工点检。
 
 **M2（已实现 ✅）**：`openai-responses`（非流式 + SSE）、`embed` / `rerank`（端点映射可配）、`refresh()`（发现候选进内存缓存）、`maxConcurrent`（按 provider 排队）、strict 模式。
 **M3（已实现 ✅，价格除外）**：`image()`、Responses 加密推理回放（`encrypted_content` + item id 原样回传）、`concurrency()` 队列诊断。**价格统计按要求不做**。
@@ -642,7 +643,7 @@ presets/
 13. **网页 13–15 的验证方式**：`/api/state`、`/api/apply`（掩码密钥还原）、`/api/save`、`/api/chat` SSE 已用 curl 集成验证；页面脚本只做了语法检查，未在真实浏览器里逐项点检。
 14. **Responses 工具项 round-trip**：`function_call` 输出补 `itemId`（来自 `item.id`），异步工具回放时与 `call_id` 一起原样带回；非流式与 SSE 都有断言。
 15. **发布包自检**：`package.json` 的 `files` 显式包含 `dist`、`examples` 与 `CHANGELOG.md`，`exports` 带 `types` 条件；`tests/package.test.mjs` 用 `npm pack --dry-run` 断言 dist、声明、示例、CHANGELOG 与 LICENSE 都在包里。
-16. **强制模式**：`force` 按 `model > family > provider > root` 取最具体值；`true` 时 `validateRequest` 跳过图片/thinking 校验，三个适配器跳过 `tools: false` 与未声明 `deferLoading` 的拒绝，但 `cacheBreakpoints`/异步工具的 wire 校验与配置诊断不变。
+16. **强制模式**：`force` 按 `model > family > provider > root` 取最具体值；`true` 时 `validateRequest` 跳过图片/视频/thinking 校验，三个适配器跳过 `tools: false` 与未声明 `deferLoading` 的拒绝，但 `cacheBreakpoints`/异步工具的 wire 校验与配置诊断不变。
 17. **`configurationUpdates`**：仅在 Responses 线允许，按顺序生成 `{type:'configuration_update', ...}` 插在最新一条 user 输入前；非 Responses 结构性拒绝，`force` 不绕过。
 18. **DeepSeek 适配**：chat 线在 `reasoningContent: true` 时把 `message.reasoning.text` 写回 `reasoning_content`（工具调用多轮必需）；Responses 线新增 `deepseek-flash` / `deepseek-v4-pro-responses`，支持 `reasoning.effort`、`reasoning_text` 的解析/回放，不发送 `include`。
 19. **Responses `jsonMode`**：`jsonMode: true` 落为 `text: { format: { type: 'json_object' } }`；完整 schema 仍走 `extra.text.format`。
@@ -650,4 +651,5 @@ presets/
 21. **redacted thinking**：Anthropic 的 `redacted_thinking` 块映射为 `thinking.redacted` 与 `thinking.blocks`；回放时按 `blocks` 原样发回。`display: "omitted"` 产生的空 `thinking` + `signature` 也会回放。
 22. **prompt cache**：Responses `promptCacheOptions` 映射为 `prompt_cache_options`，`promptCacheKey` 映射为 `prompt_cache_key`，文本块的 `promptCacheBreakpoint` 映射为 `prompt_cache_breakpoint`；其他 wire 与不支持的值结构性拒绝。
 23. **Gemini 原生线**：`contents/parts`、`systemInstruction`、`functionDeclarations`、`generationConfig` 由适配器映射；`thoughtSignature` 通过 `ContentPart.signature` / `ToolCall.signature` / `textSignature` 保留并回放，`functionCall.id` 通过 `ToolCall.providerId` 回放到 `functionResponse.id`。`system` / `systemSuffix` 与所有 system 消息折进 `systemInstruction`，原生线没有会话中 system 语义；延迟/异步工具、显式缓存、`enable_thinking`、`effort_only + disabled`、`streamFunctionCallArguments` / built-in tools 结构性拒绝。preset 同时保留 `google` OpenAI 兼容线与 `google-native` 原生线。
-24. **MiniMax M4**：新增 `minimax-anthropic` / `minimax-responses` 两个 provider；M4 三条线分别使用 `thinking: adaptive` + `output_config.effort`、`reasoning_effort`、`reasoning.effort`。`maxOutput` 记 262144，Anthropic 模型用 `defaults.maxTokens: 131072` 把默认请求限制在官方推荐值。思考恒开，`thinking` 只声明 `enabled` / `adaptive`，`disabled` 由请求校验拒绝。视频输入未进入统一 `ContentPart`，文档标注用 `rawBody`。
+24. **MiniMax M4**：新增 `minimax-anthropic` / `minimax-responses` 两个 provider；M4 三条线分别使用 `thinking: adaptive` + `output_config.effort`、`reasoning_effort`、`reasoning.effort`。`maxOutput` 记 262144，Anthropic 模型用 `defaults.maxTokens: 131072` 把默认请求限制在官方推荐值。思考恒开，`thinking` 只声明 `enabled` / `adaptive`，`disabled` 由请求校验拒绝；三条线都声明 `modalities: [text, image, video]`。
+25. **视频输入**：统一 `VideoPart` 为 `{type:'video', url, mediaType?, fps?, quality?}` 或 `{type:'video', data, mediaType, fps?, quality?}`；只允许 user 消息；若声明了 `modalities` 则必须包含 `video`（`force` 只跳过能力声明，不跳过位置/形状校验）。Chat → `video_url`，Responses → `input_video`，Anthropic → `video` + `source`（MiniMax；原生 Claude 不声明即可本地拒绝），Gemini → URL `fileData` / base64 `inlineData`。`fps` 落 `videoMetadata.fps`（Gemini）或视频 `fps`（MiniMax）；`quality` 经 `capabilities.videoQuality` 映射后落 `detail`（MiniMax）或 `mediaResolution.level`（Gemini），未命中原样下发。preset 提供 MiniMax `medium→default` 与 Gemini native `MEDIA_RESOLUTION_*` 预设；`maxLongSidePixel` 仍走 `rawBody`。

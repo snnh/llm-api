@@ -5,7 +5,9 @@ import {
   mapStopReason,
   num,
   obj,
+  parseBase64DataUrl,
   str,
+  videoDetailOptions,
   type Adapter,
   type AdapterContext,
   type Emit,
@@ -16,14 +18,28 @@ import type { ChatRequest, ContentPart, Message, ThinkingBlock, Usage } from './
 
 const MAX_CACHE_BREAKPOINTS = 4;
 
-function contentBlocks(content: string | ContentPart[] | undefined): Record<string, unknown>[] | undefined {
+function videoBlock(effective: AdapterContext['effective'], part: Extract<ContentPart, { type: 'video' }>): Record<string, unknown> {
+  const options = videoDetailOptions(effective, part);
+  if ('data' in part) {
+    return { type: 'video', source: { type: 'base64', media_type: part.mediaType, data: part.data, ...options } };
+  }
+  const parsed = parseBase64DataUrl(part.url);
+  if (parsed) {
+    return { type: 'video', source: { type: 'base64', media_type: parsed.mediaType, data: parsed.data, ...options } };
+  }
+  return { type: 'video', source: { type: 'url', url: part.url, ...options } };
+}
+
+function contentBlocks(effective: AdapterContext['effective'], content: string | ContentPart[] | undefined): Record<string, unknown>[] | undefined {
   if (content === undefined) return undefined;
   if (typeof content === 'string') return [{ type: 'text', text: content }];
-  return content.map((part) =>
-    part.type === 'text'
-      ? { type: 'text', text: part.text }
-      : { type: 'image', source: { type: 'base64', media_type: part.mediaType, data: part.data } },
-  );
+  return content.map((part) => {
+    if (part.type === 'text') return { type: 'text', text: part.text };
+    if (part.type === 'image') {
+      return { type: 'image', source: { type: 'base64', media_type: part.mediaType, data: part.data } };
+    }
+    return videoBlock(effective, part);
+  });
 }
 
 function withCacheControl(blocks: Record<string, unknown>[] | undefined): Record<string, unknown>[] | undefined {
@@ -40,7 +56,7 @@ function convertMessages(effective: AdapterContext['effective'], request: ChatRe
   let system = request.system;
   for (const message of request.messages) {
     if (message.role === 'user') {
-      let blocks = contentBlocks(message.content);
+      let blocks = contentBlocks(effective, message.content);
       if (system && out.length === 0 && effective.compat.systemPrompt === 'message') {
         blocks = [{ type: 'text', text: system }, ...(blocks ?? [])];
         system = undefined;
@@ -67,7 +83,7 @@ function convertMessages(effective: AdapterContext['effective'], request: ChatRe
       if (!message.reasoning?.blocks?.length && message.reasoning?.redacted) {
         blocks.push({ type: 'redacted_thinking', data: message.reasoning.redacted });
       }
-      const text = contentBlocks(message.content);
+      const text = contentBlocks(effective, message.content);
       if (text) blocks.push(...text);
       for (const call of message.toolCalls ?? []) {
         blocks.push({ type: 'tool_use', id: call.id, name: call.name, input: call.input ?? {} });
@@ -75,7 +91,7 @@ function convertMessages(effective: AdapterContext['effective'], request: ChatRe
       out.push({ role: 'assistant', content: blocks, ...effective.messageFields });
       ids.push(message.id);
     } else if (message.role === 'system') {
-      const blocks = contentBlocks(message.content) ?? [];
+      const blocks = contentBlocks(effective, message.content) ?? [];
       for (const block of blocks) {
         if (block.type !== 'text') {
           throw new LLMError('UNSUPPORTED_FEATURE', 'system 消息只支持文本与工具变更块', {
@@ -99,7 +115,7 @@ function convertMessages(effective: AdapterContext['effective'], request: ChatRe
       });
       ids.push(message.id);
     } else {
-      const blocks = contentBlocks(message.content) ?? [{ type: 'text', text: '' }];
+      const blocks = contentBlocks(effective, message.content) ?? [{ type: 'text', text: '' }];
       out.push({
         role: 'user',
         content: [

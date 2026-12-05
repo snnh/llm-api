@@ -6,6 +6,8 @@ export type ThinkingMode = 'enabled' | 'disabled' | 'adaptive';
 export type ThinkingStyle = 'thinking' | 'enable_thinking' | 'effort_only' | 'fixed' | 'extended' | 'adaptive';
 export interface Capabilities {
     modalities?: Modality[];
+    /** Map user-facing video quality keys to wire values; unmatched keys pass through. */
+    videoQuality?: Record<string, string>;
     tools?: boolean;
     /** UI hint only: the library never maps or validates effort values. */
     effort?: string[] | false;
@@ -142,6 +144,23 @@ export interface PromptCacheBreakpoint {
     /** Overrides the request-level `promptCacheOptions.ttl` for this block. */
     ttl?: '30m' | '12h';
 }
+export interface VideoOptions {
+    /** Frames per second; must be > 0. The accepted range is provider-specific. */
+    fps?: number;
+    /** User-facing quality key; resolved through `capabilities.videoQuality`. */
+    quality?: string;
+}
+export type VideoPart = ({
+    type: 'video';
+    /** Public URL, `data:` URL, or provider file reference (e.g. `mm_file://...`). */
+    url: string;
+    mediaType?: string;
+} & VideoOptions) | ({
+    type: 'video';
+    /** Raw base64 bytes; must not include a `data:` prefix. */
+    data: string;
+    mediaType: string;
+} & VideoOptions);
 export type ContentPart = {
     type: 'text';
     text: string;
@@ -152,7 +171,7 @@ export type ContentPart = {
     type: 'image';
     data: string;
     mediaType: string;
-};
+} | VideoPart;
 export interface ToolCall {
     id: string;
     name: string;

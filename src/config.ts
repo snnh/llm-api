@@ -34,6 +34,7 @@ const stringMap = z.record(z.string(), z.unknown());
 const capabilities = z
   .object({
     modalities: z.array(z.enum(['text', 'image', 'video'])).optional(),
+    videoQuality: z.record(z.string(), z.string()).optional(),
     tools: z.boolean().optional(),
     effort: z.array(z.string()).or(z.literal(false)).optional(),
     unsupportedParams: z.array(z.string()).optional(),
@@ -198,7 +199,7 @@ const KNOWN: Record<string, Set<string>> = {
     'messageFields', 'fieldMap', 'compat',
   ]),
   capabilities: new Set([
-    'modalities', 'tools', 'effort', 'unsupportedParams', 'thinking', 'thinkingStyle', 'reasoningContent',
+    'modalities', 'videoQuality', 'tools', 'effort', 'unsupportedParams', 'thinking', 'thinkingStyle', 'reasoningContent',
     'outputConfigEffort', 'responsesEncryptedReplay', 'deferLoading', 'parallelToolCalls',
   ]),
   defaults: new Set(['temperature', 'topP', 'topK', 'maxTokens']),

@@ -10,6 +10,8 @@
 - `serverWebSearch` 在 Gemini 原生线上结构性拒绝（built-in tools 尚未映射）；其他 wire 保持原行为。
 - preset 保留 Google OpenAI 兼容端点，新增 `google-native` 与两个 `*-native` 模型（Gemini 适配后为 19 端点 / 35 家族 / 26 模型）。
 - MiniMax M4 三线适配：新增 `minimax-anthropic`（Bearer 鉴权）与 `minimax-responses`；`MiniMax-M4` 默认走 Anthropic，`MiniMax-M4-openai` / `MiniMax-M4-responses` 走另外两条线。M4 思考恒开，支持 `effort: low..max`；Anthropic 默认 `max_tokens` 为 128K，显式可到 256K。preset 更名为 `mainstream-2026-12.config.yaml`（当前 21 端点 / 38 家族 / 29 模型）。
+- 新增统一视频输入 `ContentPart`：`url` 或 `data + mediaType` 二选一，仅允许 user 消息；Chat → `video_url`、Responses → `input_video`、Anthropic → `video` + `source`、Gemini → `fileData` / `inlineData`。MiniMax M4 与 preset 中已声明视频的模型启用 `modalities: video`。
+- 视频块支持 `fps?: number` 与自由字符串 `quality?: string`；`capabilities.videoQuality` 提供用户值到 wire 值的配置映射（未命中原样下发），preset 为 MiniMax 提供 `medium → default`、为 Gemini native 提供 `MEDIA_RESOLUTION_*` 预设。`maxLongSidePixel` 等专有控制仍走 `rawBody`。
 
 ### 传输与事件
 

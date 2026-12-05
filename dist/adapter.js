@@ -48,3 +48,29 @@ export function parseJson(text) {
         return undefined;
     }
 }
+/** Parse a base64 `data:` URL; returns undefined for non-data URLs or malformed values. */
+export function parseBase64DataUrl(value) {
+    const match = /^data:([^;,]+);base64,([\s\S]+)$/i.exec(value);
+    if (!match?.[1] || !match[2])
+        return undefined;
+    return { mediaType: match[1], data: match[2] };
+}
+/** OpenAI-style `video_url` value: URLs pass through, raw bytes become a data URL. */
+export function videoUrl(part) {
+    return 'url' in part ? part.url : `data:${part.mediaType};base64,${part.data}`;
+}
+/** Resolve a user-facing quality key through the model's configured mapping. */
+export function resolveVideoQuality(effective, quality) {
+    if (!quality)
+        return undefined;
+    const map = effective.capabilities.videoQuality;
+    return map && Object.prototype.hasOwnProperty.call(map, quality) ? map[quality] : quality;
+}
+/** MiniMax/Anthropic-style per-video options (`fps` + `detail`). */
+export function videoDetailOptions(effective, part) {
+    const detail = resolveVideoQuality(effective, part.quality);
+    return {
+        ...(part.fps !== undefined ? { fps: part.fps } : {}),
+        ...(detail !== undefined ? { detail } : {}),
+    };
+}

@@ -1,27 +1,37 @@
 import { LLMError } from "./errors.js";
-import { EMPTY_USAGE, joinUrl, num, obj, str, } from "./adapter.js";
+import { EMPTY_USAGE, joinUrl, num, obj, str, videoDetailOptions, videoUrl, } from "./adapter.js";
 import { buildHeaders, maxTokensValue, mergeBody, resolveApiKey } from "./params.js";
 import { classifyStatus, openStream, readSse, requestJson } from "./transport.js";
 /** OpenAI Responses rejects max_output_tokens values below 16. */
 export const MIN_OUTPUT_TOKENS = 16;
-function inputContent(content, role) {
+function inputContent(effective, content, role) {
     if (typeof content === 'string') {
         return [{ type: role === 'assistant' ? 'output_text' : 'input_text', text: content }];
     }
-    return content.map((part) => part.type === 'text'
-        ? {
-            type: role === 'assistant' ? 'output_text' : 'input_text',
-            text: part.text,
-            ...(role !== 'assistant' && part.promptCacheBreakpoint
-                ? {
-                    prompt_cache_breakpoint: {
-                        mode: part.promptCacheBreakpoint.mode,
-                        ...(part.promptCacheBreakpoint.ttl ? { ttl: part.promptCacheBreakpoint.ttl } : {}),
-                    },
-                }
-                : {}),
+    return content.map((part) => {
+        if (part.type === 'text') {
+            return {
+                type: role === 'assistant' ? 'output_text' : 'input_text',
+                text: part.text,
+                ...(role !== 'assistant' && part.promptCacheBreakpoint
+                    ? {
+                        prompt_cache_breakpoint: {
+                            mode: part.promptCacheBreakpoint.mode,
+                            ...(part.promptCacheBreakpoint.ttl ? { ttl: part.promptCacheBreakpoint.ttl } : {}),
+                        },
+                    }
+                    : {}),
+            };
         }
-        : { type: 'input_image', image_url: `data:${part.mediaType};base64,${part.data}` });
+        if (part.type === 'image') {
+            return { type: 'input_image', image_url: `data:${part.mediaType};base64,${part.data}` };
+        }
+        const options = videoDetailOptions(effective, part);
+        return {
+            type: 'input_video',
+            video_url: Object.keys(options).length > 0 ? { url: videoUrl(part), ...options } : videoUrl(part),
+        };
+    });
 }
 function reasoningTextOf(item) {
     const summary = Array.isArray(item.summary) ? item.summary : [];
@@ -38,11 +48,11 @@ function convertInput(effective, request) {
     }
     for (const message of request.messages) {
         if (message.role === 'user') {
-            items.push({ role: 'user', content: inputContent(message.content, 'user') });
+            items.push({ role: 'user', content: inputContent(effective, message.content, 'user') });
         }
         else if (message.role === 'assistant') {
             if (message.content !== undefined)
-                items.push({ role: 'assistant', content: inputContent(message.content, 'assistant') });
+                items.push({ role: 'assistant', content: inputContent(effective, message.content, 'assistant') });
             if (message.reasoning?.item) {
                 items.push(message.reasoning.item);
             }
@@ -77,7 +87,7 @@ function convertInput(effective, request) {
                     model: effective.id,
                 });
             }
-            items.push({ role: 'system', content: inputContent(message.content ?? '', 'system') });
+            items.push({ role: 'system', content: inputContent(effective, message.content ?? '', 'system') });
         }
         else {
             items.push({

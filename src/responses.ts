@@ -5,6 +5,8 @@ import {
   num,
   obj,
   str,
+  videoDetailOptions,
+  videoUrl,
   type Adapter,
   type AdapterContext,
   type Emit,
@@ -16,26 +18,34 @@ import type { ChatRequest, ContentPart } from './types.ts';
 /** OpenAI Responses rejects max_output_tokens values below 16. */
 export const MIN_OUTPUT_TOKENS = 16;
 
-function inputContent(content: string | ContentPart[], role: 'user' | 'assistant' | 'system'): Record<string, unknown>[] {
+function inputContent(effective: AdapterContext['effective'], content: string | ContentPart[], role: 'user' | 'assistant' | 'system'): Record<string, unknown>[] {
   if (typeof content === 'string') {
     return [{ type: role === 'assistant' ? 'output_text' : 'input_text', text: content }];
   }
-  return content.map((part) =>
-    part.type === 'text'
-      ? {
-          type: role === 'assistant' ? 'output_text' : 'input_text',
-          text: part.text,
-          ...(role !== 'assistant' && part.promptCacheBreakpoint
-            ? {
-                prompt_cache_breakpoint: {
-                  mode: part.promptCacheBreakpoint.mode,
-                  ...(part.promptCacheBreakpoint.ttl ? { ttl: part.promptCacheBreakpoint.ttl } : {}),
-                },
-              }
-            : {}),
-        }
-      : { type: 'input_image', image_url: `data:${part.mediaType};base64,${part.data}` },
-  );
+  return content.map((part) => {
+    if (part.type === 'text') {
+      return {
+        type: role === 'assistant' ? 'output_text' : 'input_text',
+        text: part.text,
+        ...(role !== 'assistant' && part.promptCacheBreakpoint
+          ? {
+              prompt_cache_breakpoint: {
+                mode: part.promptCacheBreakpoint.mode,
+                ...(part.promptCacheBreakpoint.ttl ? { ttl: part.promptCacheBreakpoint.ttl } : {}),
+              },
+            }
+          : {}),
+      };
+    }
+    if (part.type === 'image') {
+      return { type: 'input_image', image_url: `data:${part.mediaType};base64,${part.data}` };
+    }
+    const options = videoDetailOptions(effective, part);
+    return {
+      type: 'input_video',
+      video_url: Object.keys(options).length > 0 ? { url: videoUrl(part), ...options } : videoUrl(part),
+    };
+  });
 }
 
 function reasoningTextOf(item: Record<string, unknown>): string {
@@ -53,9 +63,9 @@ function convertInput(effective: AdapterContext['effective'], request: ChatReque
   }
   for (const message of request.messages) {
     if (message.role === 'user') {
-      items.push({ role: 'user', content: inputContent(message.content, 'user') });
+      items.push({ role: 'user', content: inputContent(effective, message.content, 'user') });
     } else if (message.role === 'assistant') {
-      if (message.content !== undefined) items.push({ role: 'assistant', content: inputContent(message.content, 'assistant') });
+      if (message.content !== undefined) items.push({ role: 'assistant', content: inputContent(effective, message.content, 'assistant') });
       if (message.reasoning?.item) {
         items.push(message.reasoning.item);
       } else if (message.reasoning?.encrypted) {
@@ -87,7 +97,7 @@ function convertInput(effective: AdapterContext['effective'], request: ChatReque
           model: effective.id,
         });
       }
-      items.push({ role: 'system', content: inputContent(message.content ?? '', 'system') });
+      items.push({ role: 'system', content: inputContent(effective, message.content ?? '', 'system') });
     } else {
       items.push({
         type: 'function_call_output',

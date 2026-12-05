@@ -16,7 +16,6 @@
 # - 本库不做价格统计，因此这里没有任何价格字段。
 # - 模型名以各家 2026-12 在售为准；下线后改 match/model 即可，不用改代码。
 # - `effort` 是 UI 提示，库不会做档位映射；请求里给什么就发什么。
-# - MiniMax M4 的视频输入暂未进入统一 ContentPart；需要时用 rawBody 透传。
 
 version: 1
 
@@ -347,6 +346,7 @@ families:
     capabilities:
       tools: true
       modalities: [text, image, video]
+      videoQuality: { low: low, medium: default, default: default, high: high }
       effort: [low, medium, high, xhigh, max]
       thinkingStyle: effort_only   # 思考恒开，用 reasoning_effort 调深度
       reasoningContent: true
@@ -359,6 +359,7 @@ families:
     capabilities:
       tools: true
       modalities: [text, image, video]
+      videoQuality: { low: low, medium: default, default: default, high: high }
       thinking: [adaptive, disabled]
       thinkingStyle: thinking
       reasoningContent: true
@@ -379,7 +380,8 @@ families:
     defaults: { maxTokens: 131072 }   # 官方推荐 128K；显式 maxTokens 可到 256K
     capabilities:
       tools: true
-      modalities: [text, image]       # 视频需 rawBody 透传，统一层暂未建模
+      modalities: [text, image, video]
+      videoQuality: { low: low, medium: default, default: default, high: high }
       thinking: [enabled, adaptive]
       effort: [low, medium, high, xhigh, max]
       thinkingStyle: adaptive
@@ -392,7 +394,8 @@ families:
     maxOutput: 262144
     capabilities:
       tools: true
-      modalities: [text, image]
+      modalities: [text, image, video]
+      videoQuality: { low: low, medium: default, default: default, high: high }
       thinking: [enabled, adaptive]
       effort: [low, medium, high, xhigh, max]
       thinkingStyle: effort_only
@@ -405,7 +408,8 @@ families:
     maxOutput: 262144
     capabilities:
       tools: true
-      modalities: [text, image]
+      modalities: [text, image, video]
+      videoQuality: { low: low, medium: default, default: default, high: high }
       thinking: [enabled, adaptive]
       effort: [low, medium, high, xhigh, max]
       thinkingStyle: effort_only
@@ -719,13 +723,25 @@ models:
     provider: google-native
     family: gemini-4
     upstream: gemini-4-argon
-    capabilities: { thinkingStyle: effort_only }
+    capabilities:
+      thinkingStyle: effort_only
+      videoQuality:
+        low: MEDIA_RESOLUTION_LOW
+        medium: MEDIA_RESOLUTION_MEDIUM
+        default: MEDIA_RESOLUTION_MEDIUM
+        high: MEDIA_RESOLUTION_HIGH
 
   - id: gemini-3.8-flash-native
     provider: google-native
     family: gemini-3.8
     upstream: gemini-3.8-flash
-    capabilities: { thinkingStyle: effort_only }
+    capabilities:
+      thinkingStyle: effort_only
+      videoQuality:
+        low: MEDIA_RESOLUTION_LOW
+        medium: MEDIA_RESOLUTION_MEDIUM
+        default: MEDIA_RESOLUTION_MEDIUM
+        high: MEDIA_RESOLUTION_HIGH
 
   - id: grok-4.7
     provider: xai

@@ -6,6 +6,8 @@ import {
   num,
   obj,
   str,
+  videoDetailOptions,
+  videoUrl,
   type Adapter,
   type AdapterContext,
   type Emit,
@@ -20,13 +22,15 @@ interface PendingTool {
   args: string;
 }
 
-function convertContent(content: string | ContentPart[]): unknown {
+function convertContent(effective: AdapterContext['effective'], content: string | ContentPart[]): unknown {
   if (typeof content === 'string') return content;
-  return content.map((part) =>
-    part.type === 'text'
-      ? { type: 'text', text: part.text }
-      : { type: 'image_url', image_url: { url: `data:${part.mediaType};base64,${part.data}` } },
-  );
+  return content.map((part) => {
+    if (part.type === 'text') return { type: 'text', text: part.text };
+    if (part.type === 'image') {
+      return { type: 'image_url', image_url: { url: `data:${part.mediaType};base64,${part.data}` } };
+    }
+    return { type: 'video_url', video_url: { url: videoUrl(part), ...videoDetailOptions(effective, part) } };
+  });
 }
 
 function convertMessages(effective: AdapterContext['effective'], request: ChatRequest): Record<string, unknown>[] {
@@ -36,10 +40,10 @@ function convertMessages(effective: AdapterContext['effective'], request: ChatRe
   }
   for (const message of request.messages) {
     if (message.role === 'user') {
-      out.push({ role: 'user', content: convertContent(message.content), ...effective.messageFields });
+      out.push({ role: 'user', content: convertContent(effective, message.content), ...effective.messageFields });
     } else if (message.role === 'assistant') {
       const entry: Record<string, unknown> = { role: 'assistant', ...effective.messageFields };
-      if (message.content !== undefined) entry.content = convertContent(message.content);
+      if (message.content !== undefined) entry.content = convertContent(effective, message.content);
       if (message.reasoning?.text && effective.capabilities.reasoningContent) {
         entry[effective.fieldMap.reasoningContent ?? 'reasoning_content'] = message.reasoning.text;
       }
@@ -58,12 +62,12 @@ function convertMessages(effective: AdapterContext['effective'], request: ChatRe
           model: effective.id,
         });
       }
-      out.push({ role: 'system', content: convertContent(message.content ?? ''), ...effective.messageFields });
+      out.push({ role: 'system', content: convertContent(effective, message.content ?? ''), ...effective.messageFields });
     } else {
       out.push({
         role: 'tool',
         tool_call_id: message.toolCallId,
-        content: typeof message.content === 'string' ? message.content : convertContent(message.content),
+        content: typeof message.content === 'string' ? message.content : convertContent(effective, message.content),
         ...(message.isError === true ? { is_error: true } : {}),
         ...effective.messageFields,
       });

@@ -14,7 +14,7 @@ import { responsesAdapter } from './responses.ts';
 import { selectArray, selectPath } from './paths.ts';
 import { buildHeaders, resolveApiKey } from './params.ts';
 import { requestJson } from './transport.ts';
-import { joinUrl, num, obj, str } from './adapter.ts';
+import { joinUrl, num, obj, parseBase64DataUrl, str } from './adapter.ts';
 import type {
   ApplyResult,
   ChangeEvent,
@@ -273,6 +273,93 @@ export function createLLM(input: LLMConfig | unknown, opts: CreateOptions = {}):
   }
 
   function validateRequest(effective: EffectiveModel, request: ChatRequest): void {
+    for (const message of request.messages) {
+      if (message.role === 'user' || !Array.isArray(message.content)) continue;
+      if (message.content.some((part) => part.type === 'video')) {
+        throw new LLMError('UNSUPPORTED_FEATURE', '视频输入只支持 user 消息', {
+          provider: effective.providerId,
+          model: effective.id,
+        });
+      }
+    }
+
+    const hasVideo = request.messages.some(
+      (message) => message.role === 'user' && Array.isArray(message.content) && message.content.some((part) => part.type === 'video'),
+    );
+    if (hasVideo) {
+      for (const message of request.messages) {
+        if (message.role !== 'user' || !Array.isArray(message.content)) continue;
+        for (const part of message.content) {
+          if (part.type !== 'video') continue;
+          const url = 'url' in part ? part.url : undefined;
+          const data = 'data' in part ? part.data : undefined;
+          if ((url === undefined) === (data === undefined)) {
+            throw new LLMError('INVALID_REQUEST', '视频块必须提供 url 或 data + mediaType，且只能二选一', {
+              provider: effective.providerId,
+              model: effective.id,
+            });
+          }
+          if (part.fps !== undefined && (typeof part.fps !== 'number' || !Number.isFinite(part.fps) || part.fps <= 0)) {
+            throw new LLMError('INVALID_REQUEST', '视频 fps 必须是大于 0 的有限数字', {
+              provider: effective.providerId,
+              model: effective.id,
+            });
+          }
+          if (part.quality !== undefined && (typeof part.quality !== 'string' || part.quality.length === 0)) {
+            throw new LLMError('INVALID_REQUEST', '视频 quality 必须是非空字符串', {
+              provider: effective.providerId,
+              model: effective.id,
+            });
+          }
+          if (url !== undefined) {
+            if (typeof url !== 'string' || url.length === 0) {
+              throw new LLMError('INVALID_REQUEST', '视频 URL 必须是非空字符串', {
+                provider: effective.providerId,
+                model: effective.id,
+              });
+            }
+            if (url.toLowerCase().startsWith('data:') && !parseBase64DataUrl(url)) {
+              throw new LLMError('INVALID_REQUEST', '视频 data URL 必须是 base64 编码', {
+                provider: effective.providerId,
+                model: effective.id,
+              });
+            }
+            if (part.mediaType !== undefined && (typeof part.mediaType !== 'string' || part.mediaType.length === 0)) {
+              throw new LLMError('INVALID_REQUEST', '视频 URL 的 mediaType 必须是非空字符串', {
+                provider: effective.providerId,
+                model: effective.id,
+              });
+            }
+          } else {
+            if (typeof data !== 'string' || data.length === 0) {
+              throw new LLMError('INVALID_REQUEST', '视频 data 必须是非空 base64 字符串', {
+                provider: effective.providerId,
+                model: effective.id,
+              });
+            }
+            if (data.toLowerCase().startsWith('data:')) {
+              throw new LLMError('INVALID_REQUEST', '视频 data 必须是 raw base64，不能带 data: 前缀', {
+                provider: effective.providerId,
+                model: effective.id,
+              });
+            }
+            if (typeof part.mediaType !== 'string' || part.mediaType.length === 0) {
+              throw new LLMError('INVALID_REQUEST', '视频 data 必须提供 mediaType', {
+                provider: effective.providerId,
+                model: effective.id,
+              });
+            }
+          }
+        }
+      }
+    }
+    if (!effective.force && hasVideo && effective.capabilities.modalities && !effective.capabilities.modalities.includes('video')) {
+      throw new LLMError('UNSUPPORTED_FEATURE', `模型 ${effective.id} 未声明视频输入`, {
+        provider: effective.providerId,
+        model: effective.id,
+      });
+    }
+
     const hasImage = request.messages.some(
       (message) => Array.isArray(message.content) && message.content.some((part) => part.type === 'image'),
     );

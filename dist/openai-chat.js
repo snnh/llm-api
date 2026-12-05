@@ -1,13 +1,18 @@
 import { LLMError } from "./errors.js";
-import { EMPTY_USAGE, joinUrl, mapStopReason, num, obj, str, } from "./adapter.js";
+import { EMPTY_USAGE, joinUrl, mapStopReason, num, obj, str, videoDetailOptions, videoUrl, } from "./adapter.js";
 import { applyThinking, buildHeaders, maxTokensField, maxTokensValue, mergeBody, resolveApiKey, samplingBody } from "./params.js";
 import { classifyStatus, openStream, readSse, requestJson } from "./transport.js";
-function convertContent(content) {
+function convertContent(effective, content) {
     if (typeof content === 'string')
         return content;
-    return content.map((part) => part.type === 'text'
-        ? { type: 'text', text: part.text }
-        : { type: 'image_url', image_url: { url: `data:${part.mediaType};base64,${part.data}` } });
+    return content.map((part) => {
+        if (part.type === 'text')
+            return { type: 'text', text: part.text };
+        if (part.type === 'image') {
+            return { type: 'image_url', image_url: { url: `data:${part.mediaType};base64,${part.data}` } };
+        }
+        return { type: 'video_url', video_url: { url: videoUrl(part), ...videoDetailOptions(effective, part) } };
+    });
 }
 function convertMessages(effective, request) {
     const out = [];
@@ -16,12 +21,12 @@ function convertMessages(effective, request) {
     }
     for (const message of request.messages) {
         if (message.role === 'user') {
-            out.push({ role: 'user', content: convertContent(message.content), ...effective.messageFields });
+            out.push({ role: 'user', content: convertContent(effective, message.content), ...effective.messageFields });
         }
         else if (message.role === 'assistant') {
             const entry = { role: 'assistant', ...effective.messageFields };
             if (message.content !== undefined)
-                entry.content = convertContent(message.content);
+                entry.content = convertContent(effective, message.content);
             if (message.reasoning?.text && effective.capabilities.reasoningContent) {
                 entry[effective.fieldMap.reasoningContent ?? 'reasoning_content'] = message.reasoning.text;
             }
@@ -41,13 +46,13 @@ function convertMessages(effective, request) {
                     model: effective.id,
                 });
             }
-            out.push({ role: 'system', content: convertContent(message.content ?? ''), ...effective.messageFields });
+            out.push({ role: 'system', content: convertContent(effective, message.content ?? ''), ...effective.messageFields });
         }
         else {
             out.push({
                 role: 'tool',
                 tool_call_id: message.toolCallId,
-                content: typeof message.content === 'string' ? message.content : convertContent(message.content),
+                content: typeof message.content === 'string' ? message.content : convertContent(effective, message.content),
                 ...(message.isError === true ? { is_error: true } : {}),
                 ...effective.messageFields,
             });

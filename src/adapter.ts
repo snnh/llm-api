@@ -1,5 +1,5 @@
 import type { EffectiveModel } from './config.ts';
-import type { ChatRequest, LLMEvent, StopReason, Usage } from './types.ts';
+import type { ChatRequest, LLMEvent, StopReason, Usage, VideoPart } from './types.ts';
 
 export interface AdapterContext {
   effective: EffectiveModel;
@@ -70,4 +70,32 @@ export function parseJson(text: string): unknown {
   } catch {
     return undefined;
   }
+}
+
+/** Parse a base64 `data:` URL; returns undefined for non-data URLs or malformed values. */
+export function parseBase64DataUrl(value: string): { mediaType: string; data: string } | undefined {
+  const match = /^data:([^;,]+);base64,([\s\S]+)$/i.exec(value);
+  if (!match?.[1] || !match[2]) return undefined;
+  return { mediaType: match[1], data: match[2] };
+}
+
+/** OpenAI-style `video_url` value: URLs pass through, raw bytes become a data URL. */
+export function videoUrl(part: VideoPart): string {
+  return 'url' in part ? part.url : `data:${part.mediaType};base64,${part.data}`;
+}
+
+/** Resolve a user-facing quality key through the model's configured mapping. */
+export function resolveVideoQuality(effective: EffectiveModel, quality: string | undefined): string | undefined {
+  if (!quality) return undefined;
+  const map = effective.capabilities.videoQuality;
+  return map && Object.prototype.hasOwnProperty.call(map, quality) ? map[quality] : quality;
+}
+
+/** MiniMax/Anthropic-style per-video options (`fps` + `detail`). */
+export function videoDetailOptions(effective: EffectiveModel, part: VideoPart): { fps?: number; detail?: string } {
+  const detail = resolveVideoQuality(effective, part.quality);
+  return {
+    ...(part.fps !== undefined ? { fps: part.fps } : {}),
+    ...(detail !== undefined ? { detail } : {}),
+  };
 }

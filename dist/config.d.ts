@@ -108,6 +108,7 @@ export declare const llmConfigSchema: z.ZodObject<{
                 image: "image";
                 video: "video";
             }>>>;
+            videoQuality: z.ZodOptional<z.ZodRecord<z.ZodString, z.ZodString>>;
             tools: z.ZodOptional<z.ZodBoolean>;
             effort: z.ZodOptional<z.ZodUnion<[z.ZodArray<z.ZodString>, z.ZodLiteral<false>]>>;
             unsupportedParams: z.ZodOptional<z.ZodArray<z.ZodString>>;
@@ -177,6 +178,7 @@ export declare const llmConfigSchema: z.ZodObject<{
                 image: "image";
                 video: "video";
             }>>>;
+            videoQuality: z.ZodOptional<z.ZodRecord<z.ZodString, z.ZodString>>;
             tools: z.ZodOptional<z.ZodBoolean>;
             effort: z.ZodOptional<z.ZodUnion<[z.ZodArray<z.ZodString>, z.ZodLiteral<false>]>>;
             unsupportedParams: z.ZodOptional<z.ZodArray<z.ZodString>>;

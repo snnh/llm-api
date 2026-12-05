@@ -1,5 +1,5 @@
 import type { EffectiveModel } from './config.ts';
-import type { ChatRequest, LLMEvent, StopReason, Usage } from './types.ts';
+import type { ChatRequest, LLMEvent, StopReason, Usage, VideoPart } from './types.ts';
 export interface AdapterContext {
     effective: EffectiveModel;
     request: ChatRequest;
@@ -20,3 +20,17 @@ export declare function str(value: unknown): string | undefined;
 export declare function num(value: unknown): number | undefined;
 export declare function obj(value: unknown): Record<string, unknown> | undefined;
 export declare function parseJson(text: string): unknown;
+/** Parse a base64 `data:` URL; returns undefined for non-data URLs or malformed values. */
+export declare function parseBase64DataUrl(value: string): {
+    mediaType: string;
+    data: string;
+} | undefined;
+/** OpenAI-style `video_url` value: URLs pass through, raw bytes become a data URL. */
+export declare function videoUrl(part: VideoPart): string;
+/** Resolve a user-facing quality key through the model's configured mapping. */
+export declare function resolveVideoQuality(effective: EffectiveModel, quality: string | undefined): string | undefined;
+/** MiniMax/Anthropic-style per-video options (`fps` + `detail`). */
+export declare function videoDetailOptions(effective: EffectiveModel, part: VideoPart): {
+    fps?: number;
+    detail?: string;
+};
