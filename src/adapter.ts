@@ -64,12 +64,22 @@ export function obj(value: unknown): Record<string, unknown> | undefined {
   return value !== null && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
 }
 
-export function parseJson(text: string): unknown {
-  try {
-    return JSON.parse(text);
-  } catch {
-    return undefined;
+/** Extract a human-readable error from a 200 response envelope. */
+export function errorEnvelope(value: unknown): string | undefined {
+  const root = obj(value);
+  if (!root) return undefined;
+  if (typeof root.error === 'string' && root.error.length > 0) return root.error;
+  const error = obj(root.error);
+  if (error) {
+    const message = str(error.message) ?? str(error.msg);
+    if (message) return message;
   }
+  const base = obj(root.base_resp);
+  if (base) {
+    const code = num(base.status_code) ?? (typeof base.status_code === 'string' ? Number(base.status_code) : undefined);
+    if (code !== undefined && Number.isFinite(code) && code !== 0) return str(base.status_msg) ?? `上游错误码 ${code}`;
+  }
+  return undefined;
 }
 
 /** Parse a base64 `data:` URL; returns undefined for non-data URLs or malformed values. */

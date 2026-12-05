@@ -169,6 +169,25 @@ test('Gemini stream maps thought/text deltas, tool signature and stop reason', a
   assert.equal(events.at(-1).stopReason, 'tool_use');
 });
 
+test('Gemini keeps usage delivered after a finishReason frame', async (t) => {
+  const mock = await startMock(({ res }) => sendSse(res, [
+    { data: { candidates: [{ content: { parts: [{ text: 'ok' }] }, finishReason: 'STOP' }] } },
+    { data: { usageMetadata: { promptTokenCount: 9, candidatesTokenCount: 2, thoughtsTokenCount: 1 } } },
+    'data: [DONE]\n\n',
+  ]));
+  t.after(() => mock.close());
+  const llm = createLLM(geminiConfig(mock.url));
+  const events = [];
+  for await (const event of llm.chatStream({ model: 'gemini-4-argon', messages: [{ role: 'user', content: 'x' }] })) {
+    events.push(event);
+  }
+  const usage = events.find((event) => event.type === 'usage');
+  assert.equal(usage.inputTokens, 9);
+  assert.equal(usage.outputTokens, 3);
+  assert.equal(events.at(-1).type, 'done');
+  assert.equal(events.at(-1).stopReason, 'end_turn');
+});
+
 test('Gemini function call ids and thought signatures round-trip', async (t) => {
   let calls = 0;
   const mock = await startMock(({ res }) => {

@@ -1,16 +1,16 @@
 import { createRequire } from 'node:module';
-import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { z } from 'zod';
 import { LLMError } from './errors.ts';
+import { PROTECTED_BODY_KEYS } from './params.ts';
+import { DEFAULT_MAX_EVENT_BYTES, DEFAULT_MAX_RESPONSE_BYTES } from './transport.ts';
 import type {
-  ApplyResult,
   Capabilities,
   CreateOptions,
   Diagnostic,
   FamilyConfig,
   InterfaceType,
   LLMConfig,
-  ModelCandidate,
   ModelConfig,
   ModelView,
   ProviderConfig,
@@ -30,6 +30,7 @@ const interfaceType = z.enum([
 const caching = z.enum(['explicit', 'auto', 'none']);
 const thinkingStyle = z.enum(['thinking', 'enable_thinking', 'effort_only', 'fixed', 'extended', 'adaptive']);
 const stringMap = z.record(z.string(), z.unknown());
+const idSchema = z.string().regex(/^[A-Za-z0-9._-]{1,64}$/, 'id 只能包含字母、数字、点、下划线和短横线，长度 1-64');
 
 const capabilities = z
   .object({
@@ -62,6 +63,7 @@ const compat = z
     systemPrompt: z.enum(['field', 'message']).optional(),
     maxTokensField: z.string().optional(),
     omitMaxTokens: z.boolean().optional(),
+    toolPairing: z.enum(['error', 'drop']).optional(),
   })
   .loose();
 
@@ -78,7 +80,7 @@ const endpointMapping = z.object({ path: z.string().optional(), readPath: z.stri
 
 const provider = z
   .object({
-    id: z.string().min(1),
+    id: idSchema,
     enabled: z.boolean().optional(),
     force: z.boolean().optional(),
     interfaceType,
@@ -98,7 +100,11 @@ const provider = z
     fieldMap: z.record(z.string(), z.string()).optional(),
     family: z.string().optional(),
     maxConcurrent: z.number().int().positive().optional(),
+    maxBufferedEvents: z.number().int().nonnegative().optional(),
     streamIdleTimeoutMs: z.number().int().nonnegative().optional(),
+    bodyIdleTimeoutMs: z.number().int().nonnegative().optional(),
+    maxEventBytes: z.number().int().positive().optional(),
+    maxResponseBytes: z.number().int().positive().optional(),
     connectTimeoutMs: z.number().int().positive().optional(),
     retry: retry.optional(),
     discover: discover.optional(),
@@ -112,7 +118,7 @@ const provider = z
 
 const family = z
   .object({
-    id: z.string().min(1),
+    id: idSchema,
     force: z.boolean().optional(),
     match: z.array(z.string()).optional(),
     provider: z.string().optional(),
@@ -133,9 +139,9 @@ const family = z
 
 const model = z
   .object({
-    id: z.string().min(1),
+    id: idSchema,
     force: z.boolean().optional(),
-    aliases: z.array(z.string()).optional(),
+    aliases: z.array(idSchema).optional(),
     enabled: z.boolean().optional(),
     provider: z.string().optional(),
     family: z.string().optional(),
@@ -163,7 +169,14 @@ export const llmConfigSchema = z
       .object({
         caching: caching.optional(),
         connectTimeoutMs: z.number().int().positive().optional(),
+        maxConcurrent: z.number().int().positive().optional(),
+        maxBufferedEvents: z.number().int().nonnegative().optional(),
         streamIdleTimeoutMs: z.number().int().nonnegative().optional(),
+        bodyIdleTimeoutMs: z.number().int().nonnegative().optional(),
+        maxEventBytes: z.number().int().positive().optional(),
+        maxResponseBytes: z.number().int().positive().optional(),
+        contextWindow: z.number().int().positive().optional(),
+        maxOutput: z.number().int().positive().optional(),
         retry: retry.optional(),
       })
       .loose()
@@ -182,11 +195,11 @@ export function configJsonSchema(): unknown {
 
 const KNOWN: Record<string, Set<string>> = {
   root: new Set(['version', 'force', 'defaults', 'providers', 'families', 'models']),
-  globalDefaults: new Set(['caching', 'connectTimeoutMs', 'streamIdleTimeoutMs', 'retry']),
+  globalDefaults: new Set(['caching', 'connectTimeoutMs', 'maxConcurrent', 'maxBufferedEvents', 'streamIdleTimeoutMs', 'bodyIdleTimeoutMs', 'maxEventBytes', 'maxResponseBytes', 'contextWindow', 'maxOutput', 'retry']),
   provider: new Set([
     'id', 'enabled', 'force', 'interfaceType', 'displayName', 'baseUrl', 'path', 'query', 'headers', 'auth',
     'apiKey', 'apiKeyEnv', 'caching', 'includeUsage', 'extraBody', 'toolFields', 'messageFields',
-    'fieldMap', 'family', 'maxConcurrent', 'streamIdleTimeoutMs', 'connectTimeoutMs', 'retry',
+    'fieldMap', 'family', 'maxConcurrent', 'maxBufferedEvents', 'streamIdleTimeoutMs', 'bodyIdleTimeoutMs', 'connectTimeoutMs', 'maxEventBytes', 'maxResponseBytes', 'retry',
     'discover', 'embed', 'rerank', 'image', 'errors', 'compat',
   ]),
   family: new Set([
@@ -203,7 +216,7 @@ const KNOWN: Record<string, Set<string>> = {
     'outputConfigEffort', 'responsesEncryptedReplay', 'deferLoading', 'parallelToolCalls',
   ]),
   defaults: new Set(['temperature', 'topP', 'topK', 'maxTokens']),
-  compat: new Set(['systemPrompt', 'maxTokensField', 'omitMaxTokens']),
+  compat: new Set(['systemPrompt', 'maxTokensField', 'omitMaxTokens', 'toolPairing']),
   retry: new Set(['maxAttempts', 'statuses']),
   auth: new Set(['header', 'scheme', 'env']),
   discover: new Set(['path', 'readPath']),
@@ -290,11 +303,16 @@ export function loadConfig(path: string, opts: CreateOptions = {}): LLMConfig {
   const ext = path.toLowerCase().endsWith('.yaml') || path.toLowerCase().endsWith('.yml') ? 'yaml' : 'json';
   let raw: unknown;
   if (ext === 'yaml') {
+    let mod: { parse: (value: string) => unknown };
     try {
-      const mod = require('yaml') as { parse: (value: string) => unknown };
-      raw = mod.parse(text);
+      mod = require('yaml') as { parse: (value: string) => unknown };
     } catch (cause) {
       throw new LLMError('INVALID_CONFIG', `读取 YAML 需要安装可选依赖 yaml：pnpm add yaml`, { cause });
+    }
+    try {
+      raw = mod.parse(text);
+    } catch (cause) {
+      throw new LLMError('INVALID_CONFIG', `YAML 解析失败：${path}`, { cause });
     }
   } else {
     try {
@@ -314,13 +332,20 @@ export function loadConfig(path: string, opts: CreateOptions = {}): LLMConfig {
 export function saveConfigFile(path: string, raw: LLMConfig): void {
   const ext = path.toLowerCase();
   const text = ext.endsWith('.yaml') || ext.endsWith('.yml') ? yamlStringify(raw) : `${JSON.stringify(raw, null, 2)}\n`;
+  const mode = existsSync(path) ? statSync(path).mode & 0o777 : 0o600;
   const tmp = `${path}.${process.pid}.tmp`;
-  writeFileSync(tmp, text, 'utf8');
+  writeFileSync(tmp, text, { encoding: 'utf8', mode });
+  chmodSync(tmp, mode);
   renameSync(tmp, path);
 }
 
 function yamlStringify(value: unknown): string {
-  const mod = require('yaml') as { stringify: (value: unknown, options?: unknown) => string };
+  let mod: { stringify: (value: unknown, options?: unknown) => string };
+  try {
+    mod = require('yaml') as { stringify: (value: unknown, options?: unknown) => string };
+  } catch (cause) {
+    throw new LLMError('INVALID_CONFIG', '保存 YAML 需要安装可选依赖 yaml：pnpm add yaml', { cause });
+  }
   return mod.stringify(value, { lineWidth: 0 });
 }
 
@@ -346,13 +371,18 @@ export interface EffectiveModel {
   toolFields: Record<string, unknown>;
   messageFields: Record<string, unknown>;
   fieldMap: Record<string, string>;
-  compat: { systemPrompt: 'field' | 'message'; maxTokensField?: string; omitMaxTokens?: boolean };
+  compat: { systemPrompt: 'field' | 'message'; maxTokensField?: string; omitMaxTokens?: boolean; toolPairing: 'error' | 'drop' };
   contextWindow: number;
   maxOutput: number;
   defaults: Required<Pick<import('./types.ts').Defaults, 'temperature' | 'topP' | 'topK' | 'maxTokens'>> & import('./types.ts').Defaults;
   capabilities: Capabilities;
   connectTimeoutMs: number;
   streamIdleTimeoutMs: number;
+  bodyIdleTimeoutMs: number;
+  maxEventBytes: number;
+  maxResponseBytes: number;
+  maxConcurrent?: number;
+  maxBufferedEvents: number;
   retry: { maxAttempts: number; statuses: number[] };
   discover?: { path?: string; readPath?: string };
   errors: Record<string, string>;
@@ -368,14 +398,6 @@ const DEFAULT_BASE_URL: Record<InterfaceType, string> = {
   'anthropic-messages': 'https://api.anthropic.com/v1',
   'openai-responses': 'https://api.openai.com/v1',
   'gemini-generate-content': 'https://generativelanguage.googleapis.com/v1beta',
-};
-
-const DEFAULT_PATH: Record<InterfaceType, string> = {
-  'openai-chat-completions': '/chat/completions',
-  'anthropic-messages': '/messages',
-  'openai-responses': '/responses',
-  // Gemini 的流式方法由适配器替换；这里的模板只描述非流式默认。
-  'gemini-generate-content': '/models/{model}:generateContent',
 };
 
 const DEFAULT_AUTH: Record<InterfaceType, { header: string; scheme: string }> = {
@@ -408,26 +430,32 @@ function mergeDefaults(...sources: (import('./types.ts').Defaults | undefined)[]
   return mergeMaps<import('./types.ts').Defaults>(...sources) as EffectiveModel['defaults'];
 }
 
+const regexCache = new Map<string, RegExp | null>();
+
+function regexFor(pattern: string): RegExp | null {
+  if (regexCache.has(pattern)) return regexCache.get(pattern)!;
+  let regex: RegExp | null = null;
+  try {
+    regex = new RegExp(pattern);
+  } catch {
+    regex = null;
+  }
+  regexCache.set(pattern, regex);
+  return regex;
+}
+
 function matchLength(family: FamilyConfig, id: string): number {
   let best = -1;
   for (const pattern of family.match ?? []) {
     let hit = false;
     if (pattern.startsWith('^') || pattern.endsWith('$')) {
-      try {
-        hit = new RegExp(pattern).test(id);
-      } catch {
-        hit = false;
-      }
+      hit = regexFor(pattern)?.test(id) ?? false;
     } else {
       hit = id.startsWith(pattern);
     }
     if (hit) best = Math.max(best, pattern.length);
   }
   return best;
-}
-
-function matchesFamily(family: FamilyConfig, id: string): boolean {
-  return matchLength(family, id) >= 0;
 }
 
 /** Longest matching pattern wins; equal specificity is ambiguous. */
@@ -452,11 +480,9 @@ export class ConfigState {
   readonly raw: LLMConfig;
   readonly diagnostics: Diagnostic[] = [];
   readonly globalDiagnostics: Diagnostic[] = [];
-  private readonly opts: CreateOptions;
 
-  constructor(raw: LLMConfig, opts: CreateOptions = {}) {
+  constructor(raw: LLMConfig, _opts: CreateOptions = {}) {
     this.raw = raw;
-    this.opts = opts;
     this.globalDiagnostics = this.inspectGlobal();
   }
 
@@ -477,28 +503,60 @@ export class ConfigState {
       if (p.apiKey !== undefined && p.apiKeyEnv !== undefined) {
         out.push({ path: `providers[${i}]`, code: 'INVALID_VALUE', severity: 'warning', message: 'apiKey 与 apiKeyEnv 同时存在，优先 apiKey' });
       }
-      for (const [key, value] of Object.entries(p.extraBody ?? {})) {
-        if (['model', 'messages', 'stream', 'tools', 'system'].includes(key)) {
+      for (const key of Object.keys(p.extraBody ?? {})) {
+        if (PROTECTED_BODY_KEYS.includes(key)) {
           out.push({ path: `providers[${i}].extraBody.${key}`, code: 'INVALID_VALUE', severity: 'error', message: `extraBody 不允许覆盖核心字段 ${key}` });
         }
       }
     });
+    const providerIds = new Set(this.raw.providers.map((provider) => provider.id));
     const familyIds = new Set<string>();
     (this.raw.families ?? []).forEach((f, i) => {
       if (familyIds.has(f.id)) {
         out.push({ path: `families[${i}].id`, code: 'DUPLICATE_ID', severity: 'error', message: `family id 重复：${f.id}` });
       }
       familyIds.add(f.id);
+      if (f.provider !== undefined && !providerIds.has(f.provider)) {
+        out.push({ path: `families[${i}].provider`, code: 'UNRESOLVED_REF', severity: 'error', message: `provider 不存在：${f.provider}` });
+      }
     });
-    const modelIds = new Set<string>();
+    const addresses = new Set<string>();
     (this.raw.models ?? []).forEach((m, i) => {
-      if (modelIds.has(m.id)) {
+      if (addresses.has(m.id)) {
         out.push({ path: `models[${i}].id`, code: 'DUPLICATE_ID', severity: 'error', message: `model id 重复：${m.id}` });
       }
-      modelIds.add(m.id);
+      addresses.add(m.id);
+      if (m.provider !== undefined && !providerIds.has(m.provider)) {
+        out.push({ path: `models[${i}].provider`, code: 'UNRESOLVED_REF', severity: 'error', message: `provider 不存在：${m.provider}` });
+      }
+      if (m.family !== undefined && !familyIds.has(m.family)) {
+        out.push({ path: `models[${i}].family`, code: 'UNRESOLVED_REF', severity: 'error', message: `family 不存在：${m.family}` });
+      }
       for (const alias of m.aliases ?? []) {
-        if (modelIds.has(alias)) {
+        if (addresses.has(alias)) {
           out.push({ path: `models[${i}].aliases`, code: 'DUPLICATE_ID', severity: 'warning', message: `别名重复：${alias}` });
+        } else {
+          addresses.add(alias);
+        }
+      }
+    });
+    (this.raw.families ?? []).forEach((f, i) => {
+      if (f.baseUrl !== undefined && !/^https?:\/\//.test(f.baseUrl)) {
+        out.push({ path: `families[${i}].baseUrl`, code: 'INVALID_URL', severity: 'error', message: 'baseUrl 必须是 http/https URL' });
+      }
+      for (const key of Object.keys(f.extraBody ?? {})) {
+        if (PROTECTED_BODY_KEYS.includes(key)) {
+          out.push({ path: `families[${i}].extraBody.${key}`, code: 'INVALID_VALUE', severity: 'error', message: `extraBody 不允许覆盖核心字段 ${key}` });
+        }
+      }
+    });
+    (this.raw.models ?? []).forEach((m, i) => {
+      if (m.baseUrl !== undefined && !/^https?:\/\//.test(m.baseUrl)) {
+        out.push({ path: `models[${i}].baseUrl`, code: 'INVALID_URL', severity: 'error', message: 'baseUrl 必须是 http/https URL' });
+      }
+      for (const key of Object.keys(m.extraBody ?? {})) {
+        if (PROTECTED_BODY_KEYS.includes(key)) {
+          out.push({ path: `models[${i}].extraBody.${key}`, code: 'INVALID_VALUE', severity: 'error', message: `extraBody 不允许覆盖核心字段 ${key}` });
         }
       }
     });
@@ -528,10 +586,6 @@ export class ConfigState {
     return this.raw.families ?? [];
   }
 
-  private familiesFor(id: string): FamilyConfig[] {
-    return this.familyIndex().filter((f) => matchesFamily(f, id));
-  }
-
   private singleProvider(): ProviderConfig | undefined {
     const enabled = this.raw.providers.filter((p) => p.enabled !== false);
     return enabled.length === 1 ? enabled[0] : undefined;
@@ -550,13 +604,27 @@ export class ConfigState {
 
     const declared = (this.raw.models ?? []).find((m) => m.id === name || (m.aliases ?? []).includes(name));
     const diagnostics: Diagnostic[] = [];
+    if (declared?.enabled === false) {
+      diagnostics.push({
+        path: `models[${declared.id}]`,
+        code: 'INVALID_CONFIG',
+        severity: 'error',
+        message: `模型 ${declared.id} 已停用`,
+      });
+    }
 
     let family: FamilyConfig | undefined;
     if (declared?.family) {
       family = this.familyIndex().find((f) => f.id === declared.family);
       if (!family) diagnostics.push({ path: `models[${declared.id}]`, code: 'NO_MATCH', severity: 'error', message: `family 不存在：${declared.family}` });
     } else {
-      const picked = bestFamily(this.familyIndex(), declared ? declared.id : name);
+      let picked = bestFamily(this.familyIndex(), declared ? declared.id : name);
+      // Allow a family pattern to target the full `provider/model` address
+      // (e.g. Ollama local models) without breaking the stripped name lookup.
+      if (!declared && hint && !picked.family && idOrAddress !== name) {
+        const full = bestFamily(this.familyIndex(), idOrAddress);
+        if (full.family) picked = full;
+      }
       if (picked.ambiguous.length > 0) {
         diagnostics.push({
           path: `models[${declared?.id ?? name}]`,
@@ -569,10 +637,35 @@ export class ConfigState {
     }
 
     let provider: ProviderConfig | undefined;
-    if (hint) provider = this.raw.providers.find((p) => p.id === hint);
-    if (!provider && declared?.provider) provider = this.raw.providers.find((p) => p.id === declared.provider);
+    if (hint) {
+      provider = this.raw.providers.find((p) => p.id === hint);
+      if (!provider) {
+        diagnostics.push({ path: `models[${name}]`, code: 'UNRESOLVED_REF', severity: 'error', message: `provider 不存在：${hint}` });
+      }
+    }
+    if (!provider && declared?.provider) {
+      provider = this.raw.providers.find((p) => p.id === declared.provider);
+      if (!provider) {
+        diagnostics.push({
+          path: `models[${declared.id}]`,
+          code: 'UNRESOLVED_REF',
+          severity: 'error',
+          message: `provider 不存在：${declared.provider}`,
+        });
+      }
+    }
     const familyProviderId = family?.provider;
-    if (!provider && familyProviderId) provider = this.raw.providers.find((p) => p.id === familyProviderId);
+    if (!provider && familyProviderId) {
+      provider = this.raw.providers.find((p) => p.id === familyProviderId);
+      if (!provider) {
+        diagnostics.push({
+          path: `families[${family?.id ?? ''}]`,
+          code: 'UNRESOLVED_REF',
+          severity: 'error',
+          message: `provider 不存在：${familyProviderId}`,
+        });
+      }
+    }
     if (!provider && declared && !family) provider = this.singleProvider();
     if (!provider && family) provider = this.singleProvider();
     if (!provider) {
@@ -581,23 +674,40 @@ export class ConfigState {
     }
 
     if (!provider) {
+      const candidates = this.raw.providers.filter((p) => p.enabled !== false).map((p) => p.id);
       diagnostics.push({
         path: `models[${name}]`,
         code: enabledCount(this.raw.providers) > 1 ? 'AMBIGUOUS_MATCH' : 'NO_MATCH',
         severity: 'error',
         message:
           enabledCount(this.raw.providers) > 1
-            ? `模型 ${name} 无法确定端点，请写成 provider/model 或在请求里指定 provider（候选：${this.raw.providers.map((p) => p.id).join(', ')}）`
+            ? `模型 ${name} 无法确定端点，请写成 provider/model 或在请求里指定 provider（候选：${candidates.join(', ')}）`
             : `没有可用端点，或模型 ${name} 未命中任何 family.match`,
+      });
+    } else if (provider.enabled === false) {
+      diagnostics.push({
+        path: `providers[${this.raw.providers.indexOf(provider)}]`,
+        code: 'INVALID_CONFIG',
+        severity: 'error',
+        message: `provider ${provider.id} 已停用`,
       });
     }
 
-    if (!declared && !family) {
-      const fallback = provider?.family ? this.familyIndex().find((f) => f.id === provider?.family) : undefined;
+    if (!family) {
+      const fallback = provider?.family
+        ? this.familyIndex().find((f) => f.id === provider?.family)
+        : this.familyIndex().find((f) => f.id === 'default');
       if (fallback) family = fallback;
-      else if (!provider) {
+      else if (declared && !declared.family) {
+        diagnostics.push({
+          path: `models[${declared.id}]`,
+          code: 'NO_MATCH',
+          severity: 'error',
+          message: `模型 ${declared.id} 未命中任何 family.match，且没有 default 家族`,
+        });
+      } else if (!declared && !provider) {
         diagnostics.push({ path: `models[${name}]`, code: 'NO_MATCH', severity: 'error', message: `模型 ${name} 未命中任何家族` });
-      } else if (!this.familyIndex().some((f) => f.id === 'default')) {
+      } else if (!declared && !this.familyIndex().some((f) => f.id === 'default')) {
         diagnostics.push({
           path: `models[${name}]`,
           code: 'NO_MATCH',
@@ -629,10 +739,11 @@ export class ConfigState {
     const baseUrl = model?.baseUrl ?? family?.baseUrl ?? provider.baseUrl ?? DEFAULT_BASE_URL[interfaceType];
     const caching = model?.caching ?? family?.caching ?? provider.caching ?? this.raw.defaults?.caching ?? 'auto';
     const compat = {
-      systemPrompt: provider.compat?.systemPrompt ?? family?.compat?.systemPrompt ?? model?.compat?.systemPrompt ??
+      systemPrompt: model?.compat?.systemPrompt ?? family?.compat?.systemPrompt ?? provider.compat?.systemPrompt ??
         (interfaceType === 'openai-chat-completions' ? 'message' : 'field'),
       maxTokensField: model?.compat?.maxTokensField ?? family?.compat?.maxTokensField ?? provider.compat?.maxTokensField,
       omitMaxTokens: model?.compat?.omitMaxTokens ?? family?.compat?.omitMaxTokens ?? provider.compat?.omitMaxTokens ?? false,
+      toolPairing: model?.compat?.toolPairing ?? family?.compat?.toolPairing ?? provider.compat?.toolPairing ?? 'error',
     } as EffectiveModel['compat'];
     const capabilities = mergeMaps<Capabilities>(family?.capabilities, model?.capabilities);
     const defaults = mergeDefaults(family?.defaults, model?.defaults);
@@ -640,6 +751,8 @@ export class ConfigState {
     const extraBody = mergeMaps(provider.extraBody, family?.extraBody, model?.extraBody);
     const toolFields = mergeMaps(provider.toolFields, family?.toolFields, model?.toolFields);
     const messageFields = mergeMaps(provider.messageFields, family?.messageFields, model?.messageFields);
+    const maxConcurrent = provider.maxConcurrent ?? this.raw.defaults?.maxConcurrent;
+    const maxBufferedEvents = provider.maxBufferedEvents ?? this.raw.defaults?.maxBufferedEvents ?? 100_000;
 
     const effective: EffectiveModel = {
       id: model?.id ?? name,
@@ -666,12 +779,17 @@ export class ConfigState {
       messageFields: messageFields as Record<string, unknown>,
       fieldMap,
       compat,
-      contextWindow: model?.contextWindow ?? family?.contextWindow ?? 256_000,
-      maxOutput: model?.maxOutput ?? family?.maxOutput ?? 65_536,
+      contextWindow: model?.contextWindow ?? family?.contextWindow ?? this.raw.defaults?.contextWindow ?? 256_000,
+      maxOutput: model?.maxOutput ?? family?.maxOutput ?? this.raw.defaults?.maxOutput ?? 65_536,
       defaults,
       capabilities,
       connectTimeoutMs: provider.connectTimeoutMs ?? this.raw.defaults?.connectTimeoutMs ?? 30_000,
       streamIdleTimeoutMs: provider.streamIdleTimeoutMs ?? this.raw.defaults?.streamIdleTimeoutMs ?? 300_000,
+      bodyIdleTimeoutMs: provider.bodyIdleTimeoutMs ?? this.raw.defaults?.bodyIdleTimeoutMs ?? provider.streamIdleTimeoutMs ?? this.raw.defaults?.streamIdleTimeoutMs ?? 300_000,
+      maxEventBytes: provider.maxEventBytes ?? this.raw.defaults?.maxEventBytes ?? DEFAULT_MAX_EVENT_BYTES,
+      maxResponseBytes: provider.maxResponseBytes ?? this.raw.defaults?.maxResponseBytes ?? DEFAULT_MAX_RESPONSE_BYTES,
+      ...(maxConcurrent !== undefined ? { maxConcurrent } : {}),
+      maxBufferedEvents,
       retry: {
         maxAttempts: provider.retry?.maxAttempts ?? this.raw.defaults?.retry?.maxAttempts ?? 3,
         statuses: provider.retry?.statuses ?? this.raw.defaults?.retry?.statuses ?? [429, 500, 502, 503, 504],
@@ -719,6 +837,18 @@ export class ConfigState {
     if (capabilities.responsesEncryptedReplay && interfaceType !== 'openai-responses') {
       diagnostics.push({ path: `${this.entryPath(model, family, provider)}.capabilities.responsesEncryptedReplay`, code: 'UNSUPPORTED_FEATURE', severity: 'error', message: 'responsesEncryptedReplay 只属于 openai-responses' });
     }
+    const providerIndex = this.raw.providers.indexOf(provider);
+    const familyIndex = family ? (this.raw.families ?? []).indexOf(family) : -1;
+    const modelIndex = model ? (this.raw.models ?? []).indexOf(model) : -1;
+    const prefixes = [
+      `providers[${providerIndex}]`,
+      ...(familyIndex >= 0 ? [`families[${familyIndex}]`] : []),
+      ...(modelIndex >= 0 ? [`models[${modelIndex}]`] : []),
+    ];
+    for (const global of this.globalDiagnostics) {
+      if (!prefixes.some((prefix) => global.path === prefix || global.path.startsWith(`${prefix}.`))) continue;
+      if (!diagnostics.some((d) => d.path === global.path && d.message === global.message)) diagnostics.push(global);
+    }
     return effective;
   }
 
@@ -757,11 +887,29 @@ export class ConfigState {
   }
 
   modelView(id: string, provider?: string): ModelView | undefined {
+    const declared = (this.raw.models ?? []).find((m) => m.id === id || (m.aliases ?? []).includes(id));
+    if (provider && declared?.provider && declared.provider !== provider) return undefined;
     try {
       const effective = this.resolve(id, provider);
       return toView(effective);
-    } catch {
-      return undefined;
+    } catch (cause) {
+      if (!declared) return undefined;
+      return {
+        id: declared.id,
+        provider: declared.provider ?? '',
+        force: declared.force ?? this.raw.force ?? false,
+        upstream: declared.upstream ?? declared.id,
+        interfaceType: declared.interfaceType ?? 'openai-chat-completions',
+        contextWindow: declared.contextWindow ?? 0,
+        maxOutput: declared.maxOutput ?? 0,
+        capabilities: declared.capabilities ?? {},
+        defaults: declared.defaults ?? {},
+        caching: declared.caching ?? 'auto',
+        enabled: declared.enabled !== false,
+        source: 'model',
+        state: 'error',
+        diagnostics: [{ path: `models[${declared.id}]`, code: 'INVALID_CONFIG', severity: 'error', message: (cause as Error).message }],
+      };
     }
   }
 
@@ -786,7 +934,7 @@ function toView(effective: EffectiveModel): ModelView {
     capabilities: effective.capabilities,
     defaults: effective.defaults,
     caching: effective.caching,
-    enabled: effective.provider.enabled !== false,
+    enabled: effective.provider.enabled !== false && effective.model?.enabled !== false,
     source: effective.source,
     state: effective.state,
     diagnostics: effective.diagnostics,
@@ -809,6 +957,12 @@ export function redact(value: unknown): unknown {
     if (headers) {
       for (const key of Object.keys(headers)) {
         if (SECRET_HEADER.test(key)) headers[key] = maskSecret(headers[key]);
+      }
+    }
+    const query = provider.query as Record<string, string> | undefined;
+    if (query) {
+      for (const key of Object.keys(query)) {
+        if (/^(key|api[-_]?key|token|secret|password|auth)$/i.test(key)) query[key] = maskSecret(query[key]);
       }
     }
   }

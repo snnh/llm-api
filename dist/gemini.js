@@ -1,7 +1,7 @@
 import { LLMError } from "./errors.js";
-import { EMPTY_USAGE, joinUrl, num, obj, parseBase64DataUrl, resolveVideoQuality, str, } from "./adapter.js";
+import { EMPTY_USAGE, errorEnvelope, joinUrl, num, obj, parseBase64DataUrl, resolveVideoQuality, str, } from "./adapter.js";
 import { buildHeaders, isPresent, maxTokensValue, mergeBody, resolveApiKey } from "./params.js";
-import { classifyStatus, openStream, readSse, requestJson } from "./transport.js";
+import { classifyStatus, openStream, readResponseText, readSse, requestJson } from "./transport.js";
 /**
  * Native Gemini `generateContent` / `streamGenerateContent` wire.
  *
@@ -187,6 +187,11 @@ function convertMessages(effective, request, systemAsMessage, texts) {
         else
             contents.unshift({ role: 'user', parts });
     }
+    const fields = Object.fromEntries(Object.entries(effective.messageFields).filter(([key]) => key !== 'role' && key !== 'parts' && key !== 'content'));
+    if (Object.keys(fields).length > 0) {
+        for (const content of contents)
+            Object.assign(content, fields);
+    }
     return contents;
 }
 function declarations(effective, request) {
@@ -244,7 +249,7 @@ function buildGenerationConfig(effective, request) {
     const staticConfig = obj(effective.extraBody.generationConfig);
     const config = { ...(staticConfig ?? {}) };
     const maxTokens = maxTokensValue(effective, request);
-    if (maxTokens !== undefined)
+    if (maxTokens !== undefined && !effective.compat.omitMaxTokens)
         config[effective.compat.maxTokensField ?? effective.fieldMap.maxTokens ?? 'maxOutputTokens'] = maxTokens;
     const temperature = request.temperature ?? effective.defaults.temperature;
     const topP = request.topP ?? effective.defaults.topP;
@@ -362,6 +367,7 @@ function emptyState() {
         thinking: '',
         toolCalls: 0,
         usage: { ...EMPTY_USAGE },
+        sawUsage: false,
         sawOutput: false,
     };
 }
@@ -435,6 +441,9 @@ function processCandidate(candidate, emit, state) {
     }
 }
 function processRoot(root, emit, state) {
+    const envelope = errorEnvelope(root);
+    if (envelope)
+        throw new LLMError('TRANSPORT', envelope);
     const candidate = obj(Array.isArray(root.candidates) ? root.candidates[0] : undefined);
     if (candidate)
         processCandidate(candidate, emit, state);
@@ -442,6 +451,8 @@ function processRoot(root, emit, state) {
     const block = str(feedback?.blockReason);
     if (block)
         state.blocked = block;
+    if (obj(root.usageMetadata))
+        state.sawUsage = true;
     state.usage = usageFrom(root.usageMetadata, state.usage);
 }
 function finalize(emit, state) {
@@ -506,7 +517,10 @@ export const geminiAdapter = {
             headers,
             body,
             streamIdleTimeoutMs: effective.streamIdleTimeoutMs,
+            bodyIdleTimeoutMs: effective.bodyIdleTimeoutMs,
             connectTimeoutMs: effective.connectTimeoutMs,
+            maxEventBytes: effective.maxEventBytes,
+            maxResponseBytes: effective.maxResponseBytes,
             retry: effective.retry,
             provider: effective.providerId,
             model: effective.id,
@@ -523,8 +537,13 @@ export const geminiAdapter = {
         const handle = await openStream(spec);
         const contentType = handle.response.headers.get('content-type') ?? '';
         if (!contentType.includes('text/event-stream')) {
-            const text = await handle.response.text().catch(() => '');
-            handle.close();
+            let text = '';
+            try {
+                text = await readResponseText(handle.response, spec);
+            }
+            finally {
+                handle.close();
+            }
             ctx.onRawEvent?.(text);
             let json;
             try {
@@ -537,22 +556,54 @@ export const geminiAdapter = {
             return;
         }
         const state = emptyState();
+        // Gemini normally puts finishReason and usageMetadata in the same frame,
+        // but some proxies split them. Keep reading one extra data frame (or until
+        // a short grace timer fires) so a usage-only frame is not lost.
+        let finishTimer;
+        const armFinishTimer = () => {
+            if (finishTimer)
+                return;
+            finishTimer = setTimeout(() => {
+                finishTimer = undefined;
+                handle.close();
+            }, 1_000);
+            finishTimer.unref?.();
+        };
+        const clearFinishTimer = () => {
+            if (finishTimer)
+                clearTimeout(finishTimer);
+            finishTimer = undefined;
+        };
         const onEvent = (event) => {
             ctx.onRawEvent?.(event.data);
             if (event.data === '[DONE]')
-                return;
+                return false;
             let data;
             try {
                 data = JSON.parse(event.data);
             }
             catch {
-                return;
+                return true;
             }
+            const wasFinishing = state.finishReason !== undefined;
             const root = obj(data);
             if (root)
                 processRoot(root, emit, state);
+            if (!state.finishReason)
+                return true;
+            if (state.sawUsage || wasFinishing) {
+                clearFinishTimer();
+                return false;
+            }
+            armFinishTimer();
+            return true;
         };
-        await readSse(handle, { ...spec }, onEvent);
+        try {
+            await readSse(handle, { ...spec }, onEvent);
+        }
+        finally {
+            clearFinishTimer();
+        }
         finalize(emit, state);
     },
 };

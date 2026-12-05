@@ -12,7 +12,7 @@ import {
   type Emit,
 } from './adapter.ts';
 import { buildHeaders, maxTokensValue, mergeBody, resolveApiKey } from './params.ts';
-import { classifyStatus, openStream, readSse, requestJson, type RawEvent } from './transport.ts';
+import { classifyStatus, openStream, readResponseText, readSse, requestJson, type RawEvent } from './transport.ts';
 import type { ChatRequest, ContentPart } from './types.ts';
 
 /** OpenAI Responses rejects max_output_tokens values below 16. */
@@ -56,16 +56,24 @@ function reasoningTextOf(item: Record<string, unknown>): string {
   return content.map((part) => str(obj(part)?.text) ?? '').join('\n\n');
 }
 
+function systemText(request: ChatRequest): string | undefined {
+  const base = request.system ?? '';
+  const suffix = request.systemSuffix?.trim() ?? '';
+  const text = [base, suffix].filter(Boolean).join('\n\n');
+  return text || undefined;
+}
+
 function convertInput(effective: AdapterContext['effective'], request: ChatRequest): Record<string, unknown>[] {
   const items: Record<string, unknown>[] = [];
-  if (request.system && effective.compat.systemPrompt === 'message') {
-    items.push({ role: 'user', content: [{ type: 'input_text', text: request.system }] });
+  const system = systemText(request);
+  if (system && effective.compat.systemPrompt === 'message') {
+    items.push({ role: 'user', content: [{ type: 'input_text', text: system }] });
   }
   for (const message of request.messages) {
     if (message.role === 'user') {
-      items.push({ role: 'user', content: inputContent(effective, message.content, 'user') });
+      items.push({ role: 'user', content: inputContent(effective, message.content, 'user'), ...effective.messageFields });
     } else if (message.role === 'assistant') {
-      if (message.content !== undefined) items.push({ role: 'assistant', content: inputContent(effective, message.content, 'assistant') });
+      if (message.content !== undefined) items.push({ role: 'assistant', content: inputContent(effective, message.content, 'assistant'), ...effective.messageFields });
       if (message.reasoning?.item) {
         items.push(message.reasoning.item);
       } else if (message.reasoning?.encrypted) {
@@ -97,12 +105,25 @@ function convertInput(effective: AdapterContext['effective'], request: ChatReque
           model: effective.id,
         });
       }
-      items.push({ role: 'system', content: inputContent(effective, message.content ?? '', 'system') });
+      items.push({ role: 'system', content: inputContent(effective, message.content ?? '', 'system'), ...effective.messageFields });
     } else {
+      const output = typeof message.content === 'string'
+        ? message.content
+        : message.content.map((part) => {
+            if (part.type === 'text') return { type: 'input_text', text: part.text };
+            if (part.type === 'image') {
+              return { type: 'input_image', image_url: `data:${part.mediaType};base64,${part.data}` };
+            }
+            throw new LLMError('UNSUPPORTED_FEATURE', 'Responses 的 function_call_output 暂不支持视频结果', {
+              provider: effective.providerId,
+              model: effective.id,
+            });
+          });
       items.push({
         type: 'function_call_output',
         call_id: message.toolCallId,
-        output: typeof message.content === 'string' ? message.content : message.content.map((part) => (part.type === 'text' ? part.text : '')).join('\n'),
+        output,
+        ...effective.messageFields,
       });
     }
   }
@@ -119,6 +140,20 @@ function convertInput(effective: AdapterContext['effective'], request: ChatReque
 }
 
 function convertTools(effective: AdapterContext['effective'], request: ChatRequest): Record<string, unknown>[] | undefined {
+  const hasTools = (request.tools?.length ?? 0) > 0 || request.serverWebSearch === true;
+  if (!hasTools) return undefined;
+  if (!effective.force && effective.capabilities.tools === false) {
+    throw new LLMError('INVALID_REQUEST', `模型 ${effective.id} 未声明 tools 能力`, {
+      provider: effective.providerId,
+      model: effective.id,
+    });
+  }
+  if (request.deferredTools?.length || request.tools?.some((tool) => tool.deferLoading)) {
+    throw new LLMError('UNSUPPORTED_FEATURE', 'Responses API 不支持延迟加载工具', {
+      provider: effective.providerId,
+      model: effective.id,
+    });
+  }
   const tools: Record<string, unknown>[] = (request.tools ?? []).map((tool) => ({
     type: 'function',
     name: tool.name,
@@ -137,13 +172,11 @@ function buildBody(ctx: AdapterContext): Record<string, unknown> {
     model: effective.upstream,
     input: convertInput(effective, request),
   };
-  if (request.system && effective.compat.systemPrompt !== 'message') {
-    const suffix = request.systemSuffix?.trim();
-    core.instructions = suffix ? `${request.system}\n\n${suffix}` : request.system;
-  }
+  const system = systemText(request);
+  if (system && effective.compat.systemPrompt !== 'message') core.instructions = system;
   if (stream) core.stream = true;
   const maxTokens = maxTokensValue(effective, request);
-  if (maxTokens !== undefined) {
+  if (maxTokens !== undefined && !effective.compat.omitMaxTokens) {
     const field = effective.compat.maxTokensField ?? effective.fieldMap.maxTokens ?? 'max_output_tokens';
     core[field] = Math.max(maxTokens, MIN_OUTPUT_TOKENS);
   }
@@ -369,6 +402,7 @@ function handleOutputItem(
     state.texts.set(index, acc);
     if (done) {
       const content = Array.isArray(item.content) ? item.content : [];
+      if (content.some((part) => str(obj(part)?.type) === 'refusal')) state.sawRefusal = true;
       const authoritative = content
         .map((part) => {
           const block = obj(part);
@@ -442,6 +476,13 @@ function doneReason(state: StreamState): 'end_turn' | 'tool_use' | 'max_tokens' 
 function emitNonStream(ctx: AdapterContext, emit: Emit, json: unknown): void {
   const root = obj(json);
   if (!root) throw new LLMError('TRANSPORT', '响应不是对象', { provider: ctx.effective.providerId, model: ctx.effective.id });
+  const rootError = obj(root.error);
+  if (rootError || typeof root.error === 'string') {
+    throw new LLMError('TRANSPORT', str(rootError?.message) ?? str(root.error) ?? '上游返回错误', {
+      provider: ctx.effective.providerId,
+      model: ctx.effective.id,
+    });
+  }
   const state: StreamState = {
     calls: new Map(),
     texts: new Map(),
@@ -477,7 +518,10 @@ export const responsesAdapter: Adapter = {
       headers,
       body,
       streamIdleTimeoutMs: effective.streamIdleTimeoutMs,
+      bodyIdleTimeoutMs: effective.bodyIdleTimeoutMs,
       connectTimeoutMs: effective.connectTimeoutMs,
+      maxEventBytes: effective.maxEventBytes,
+      maxResponseBytes: effective.maxResponseBytes,
       retry: effective.retry,
       provider: effective.providerId,
       model: effective.id,
@@ -496,8 +540,12 @@ export const responsesAdapter: Adapter = {
     const handle = await openStream(spec);
     const contentType = handle.response.headers.get('content-type') ?? '';
     if (!contentType.includes('text/event-stream')) {
-      const text = await handle.response.text().catch(() => '');
-      handle.close();
+      let text = '';
+      try {
+        text = await readResponseText(handle.response, spec);
+      } finally {
+        handle.close();
+      }
       ctx.onRawEvent?.(text);
       let json: unknown;
       try {
@@ -522,21 +570,21 @@ export const responsesAdapter: Adapter = {
       textEndEmitted: false,
       endedTextIds: new Set(),
     };
-    const onEvent = (event: RawEvent): void => {
+    const onEvent = (event: RawEvent): boolean => {
       ctx.onRawEvent?.(event.data);
       if (event.data === '[DONE]') {
         state.sawStreamEnd = true;
-        return;
+        return false;
       }
       let data: unknown;
       try {
         data = JSON.parse(event.data) as unknown;
       } catch {
-        return;
+        return true;
       }
       const json = obj(data);
       const type = str(json?.type) ?? event.event;
-      if (!type) return;
+      if (!type) return true;
       const outputIndex = num(json?.output_index);
       if (type === 'response.output_text.delta' || type === 'response.refusal.delta') {
         const piece = str(json?.delta) ?? (type === 'response.refusal.delta' ? str(json?.refusal) : undefined) ?? '';
@@ -551,18 +599,18 @@ export const responsesAdapter: Adapter = {
           else state.sawText = true;
           emit({ type: 'text_delta', text: piece });
         }
-        return;
+        return true;
       }
       if (type === 'response.reasoning_summary_text.delta' || type === 'response.reasoning_text.delta') {
         const piece = str(json?.delta) ?? '';
-        if (!piece) return;
+        if (!piece) return true;
         if (outputIndex !== undefined) {
           const acc = state.reasoningAccums.get(outputIndex) ?? { text: '' };
           acc.text += piece;
           state.reasoningAccums.set(outputIndex, acc);
         }
         emit({ type: 'thinking_delta', text: piece });
-        return;
+        return true;
       }
       if (type === 'response.reasoning_summary_part.done') {
         if (outputIndex !== undefined) {
@@ -571,7 +619,7 @@ export const responsesAdapter: Adapter = {
           state.reasoningAccums.set(outputIndex, acc);
         }
         emit({ type: 'thinking_delta', text: '\n\n' });
-        return;
+        return true;
       }
       if (type === 'response.reasoning_text.done') {
         const full = str(json?.text) ?? '';
@@ -580,30 +628,30 @@ export const responsesAdapter: Adapter = {
           if (!acc.text) acc.text = full;
           state.reasoningAccums.set(outputIndex, acc);
         }
-        return;
+        return true;
       }
       if (type === 'response.web_search_call.in_progress') {
         emit({ type: 'server_tool', tool: 'web_search', phase: 'start' });
-        return;
+        return true;
       }
       if (type === 'response.web_search_call.searching') {
         emit({ type: 'server_tool', tool: 'web_search', phase: 'update' });
-        return;
+        return true;
       }
       if (type === 'response.web_search_call.completed') {
         emit({ type: 'server_tool', tool: 'web_search', phase: 'end' });
-        return;
+        return true;
       }
       if (type === 'response.output_item.added' || type === 'response.output_item.done') {
         const item = obj(json?.item);
-        if (!item) return;
+        if (!item) return true;
         if (type.endsWith('.done') && str(item.type) === 'reasoning') {
           const index = outputIndex ?? 0;
           const acc = state.reasoningAccums.get(index);
           if (acc && str(item.id)) acc.id = str(item.id);
           state.reasoningAccums.delete(index);
           finishReasoning(emit, state, item, acc?.text);
-          return;
+          return true;
         }
         if (type.endsWith('.done') && str(item.type) === 'message') {
           const index = outputIndex ?? 0;
@@ -613,7 +661,7 @@ export const responsesAdapter: Adapter = {
           state.texts.set(index, acc);
         }
         handleOutputItem(emit, state, item, type.endsWith('.done'), outputIndex);
-        return;
+        return true;
       }
       if (type === 'response.function_call_arguments.delta') {
         const itemId = str(json?.item_id);
@@ -632,7 +680,7 @@ export const responsesAdapter: Adapter = {
           ...(call.name ? { name: call.name } : {}),
           argumentsDelta: delta,
         });
-        return;
+        return true;
       }
       if (type === 'response.function_call_arguments.done') {
         const itemId = str(json?.item_id);
@@ -644,12 +692,13 @@ export const responsesAdapter: Adapter = {
           outputIndex,
         );
         if (str(json?.arguments)) call.args = str(json?.arguments)!;
-        return;
+        return true;
       }
       if (type === 'response.completed' || type === 'response.incomplete') {
         const response = obj(json?.response);
         if (response) handleCompleted(emit, state, response);
-        return;
+        state.sawStreamEnd = true;
+        return false;
       }
       if (type === 'response.failed' || type === 'error') {
         const responseError = obj(obj(json?.response)?.error);
@@ -661,6 +710,7 @@ export const responsesAdapter: Adapter = {
           ...(num(error?.status) !== undefined ? { status: num(error?.status) } : {}),
         });
       }
+      return true;
     };
     await readSse(handle, { ...spec }, onEvent);
     const emittedIds = new Set<string>();

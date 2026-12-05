@@ -22,10 +22,6 @@ export function selectPath(root: unknown, expression: string): unknown[] {
   return walk(root, 0);
 }
 
-export function selectOne(root: unknown, expression: string): unknown {
-  return selectPath(root, expression)[0];
-}
-
 /** Like selectPath, but unwraps a single array result so `$.results` and `$.data[*]` both work. */
 export function selectArray(root: unknown, expression: string): unknown[] {
   const out = selectPath(root, expression);

@@ -1,6 +1,7 @@
 import { LLMError } from './errors.ts';
 import {
   EMPTY_USAGE,
+  errorEnvelope,
   joinUrl,
   mapStopReason,
   num,
@@ -12,9 +13,9 @@ import {
   type AdapterContext,
   type Emit,
 } from './adapter.ts';
-import { applyThinking, buildHeaders, maxTokensValue, mergeBody, resolveApiKey } from './params.ts';
-import { classifyStatus, openStream, readSse, requestJson, type RawEvent } from './transport.ts';
-import type { ChatRequest, ContentPart, Message, ThinkingBlock, Usage } from './types.ts';
+import { applyThinking, buildHeaders, isPresent, maxTokensValue, mergeBody, resolveApiKey } from './params.ts';
+import { classifyStatus, openStream, readResponseText, readSse, requestJson, type RawEvent } from './transport.ts';
+import type { ChatRequest, ContentPart, ThinkingBlock, Usage } from './types.ts';
 
 const MAX_CACHE_BREAKPOINTS = 4;
 
@@ -50,12 +51,51 @@ function withCacheControl(blocks: Record<string, unknown>[] | undefined): Record
   return copy;
 }
 
-function convertMessages(effective: AdapterContext['effective'], request: ChatRequest, explicitCaching: boolean): Record<string, unknown>[] {
+function systemText(request: ChatRequest): string | undefined {
+  const base = request.system ?? '';
+  const suffix = request.systemSuffix?.trim() ?? '';
+  const text = [base, suffix].filter(Boolean).join('\n\n');
+  return text || undefined;
+}
+
+function convertMessages(
+  effective: AdapterContext['effective'],
+  request: ChatRequest,
+  explicitCaching: boolean,
+  maxMessageBreakpoints: number,
+): Record<string, unknown>[] {
   const out: Record<string, unknown>[] = [];
   const ids: (string | undefined)[] = [];
-  let system = request.system;
+  let system = systemText(request);
+  let pendingToolIndex: number | undefined;
+  const validCallIds = new Set<string>();
+  const unanswered: { id: string; name: string }[] = [];
+  for (let index = 0; index < request.messages.length; index += 1) {
+    const message = request.messages[index]!;
+    if (message.role !== 'assistant' || !message.toolCalls?.length) continue;
+    const resultIds = new Set<string>();
+    for (let next = index + 1; next < request.messages.length; next += 1) {
+      const result = request.messages[next]!;
+      if (result.role !== 'tool') break;
+      resultIds.add(result.toolCallId);
+    }
+    for (const call of message.toolCalls) {
+      if (resultIds.has(call.id)) validCallIds.add(call.id);
+      else unanswered.push({ id: call.id, name: call.name });
+    }
+  }
+  if (effective.compat.toolPairing === 'error' && unanswered.length > 0) {
+    throw new LLMError(
+      'INVALID_REQUEST',
+      `Anthropic 工具调用缺少紧随其后的 tool_result：${unanswered.map((call) => `${call.id}(${call.name})`).join(', ')}`,
+      { provider: effective.providerId, model: effective.id },
+    );
+  }
+  const knownCalls = new Set<string>();
+  const answeredCalls = new Set<string>();
   for (const message of request.messages) {
     if (message.role === 'user') {
+      pendingToolIndex = undefined;
       let blocks = contentBlocks(effective, message.content);
       if (system && out.length === 0 && effective.compat.systemPrompt === 'message') {
         blocks = [{ type: 'text', text: system }, ...(blocks ?? [])];
@@ -64,6 +104,7 @@ function convertMessages(effective: AdapterContext['effective'], request: ChatRe
       out.push({ role: 'user', content: blocks, ...effective.messageFields });
       ids.push(message.id);
     } else if (message.role === 'assistant') {
+      pendingToolIndex = undefined;
       const blocks: Record<string, unknown>[] = [];
       if (message.reasoning?.blocks?.length) {
         for (const block of message.reasoning.blocks) {
@@ -86,11 +127,19 @@ function convertMessages(effective: AdapterContext['effective'], request: ChatRe
       const text = contentBlocks(effective, message.content);
       if (text) blocks.push(...text);
       for (const call of message.toolCalls ?? []) {
+        // Dangling calls were rejected above in strict mode. In drop mode they
+        // (and duplicate ids) are omitted rather than sent as an invalid wire.
+        if (!validCallIds.has(call.id) || knownCalls.has(call.id)) continue;
+        knownCalls.add(call.id);
         blocks.push({ type: 'tool_use', id: call.id, name: call.name, input: call.input ?? {} });
       }
+      // In drop mode an assistant turn may consist only of dangling tool calls;
+      // sending an empty assistant content block is invalid on the Messages wire.
+      if (blocks.length === 0) continue;
       out.push({ role: 'assistant', content: blocks, ...effective.messageFields });
       ids.push(message.id);
     } else if (message.role === 'system') {
+      pendingToolIndex = undefined;
       const blocks = contentBlocks(effective, message.content) ?? [];
       for (const block of blocks) {
         if (block.type !== 'text') {
@@ -115,28 +164,42 @@ function convertMessages(effective: AdapterContext['effective'], request: ChatRe
       });
       ids.push(message.id);
     } else {
+      // Orphaned or duplicate tool results are invalid in the Messages wire.
+      if (!validCallIds.has(message.toolCallId) || answeredCalls.has(message.toolCallId)) continue;
+      answeredCalls.add(message.toolCallId);
       const blocks = contentBlocks(effective, message.content) ?? [{ type: 'text', text: '' }];
-      out.push({
-        role: 'user',
-        content: [
-          {
-            type: 'tool_result',
-            tool_use_id: message.toolCallId,
-            content: blocks,
-            ...(message.isError === true ? { is_error: true } : {}),
-          },
-        ],
-        ...effective.messageFields,
-      });
-      ids.push(message.id);
+      const block = {
+        type: 'tool_result',
+        tool_use_id: message.toolCallId,
+        content: blocks,
+        ...(message.isError === true ? { is_error: true } : {}),
+      };
+      if (pendingToolIndex !== undefined) {
+        const target = out[pendingToolIndex]!;
+        (target.content as Record<string, unknown>[]).push(block);
+        ids[pendingToolIndex] = message.id;
+      } else {
+        out.push({
+          role: 'user',
+          content: [block],
+          ...effective.messageFields,
+        });
+        ids.push(message.id);
+        pendingToolIndex = out.length - 1;
+      }
     }
   }
-  const breakpoints = new Set(request.cacheBreakpoints ?? []);
-  if (explicitCaching) {
-    const marked = ids.map((id, index) => ({ id, index })).filter(({ id }) => id !== undefined && breakpoints.has(id));
-    const target = marked.length ? marked[marked.length - 1]!.index : out.length - 1;
-    const last = out[target];
-    if (last) last.content = withCacheControl(last.content as Record<string, unknown>[]);
+  if (explicitCaching && maxMessageBreakpoints > 0) {
+    const breakpoints = new Set(request.cacheBreakpoints ?? []);
+    const marked = ids
+      .map((id, index) => ({ id, index }))
+      .filter(({ id }) => id !== undefined && breakpoints.has(id))
+      .slice(0, maxMessageBreakpoints);
+    const targets = marked.length > 0 ? marked.map(({ index }) => index) : [out.length - 1];
+    for (const index of targets) {
+      const target = out[index];
+      if (target) target.content = withCacheControl(target.content as Record<string, unknown>[]);
+    }
   }
   return out;
 }
@@ -171,18 +234,22 @@ function buildTools(effective: AdapterContext['effective'], request: ChatRequest
 }
 
 function buildSystem(effective: AdapterContext['effective'], request: ChatRequest, explicitCaching: boolean): unknown {
-  if (!request.system || effective.compat.systemPrompt === 'message') return undefined;
-  if (!explicitCaching) return request.system;
-  return [{ type: 'text', text: request.system, cache_control: { type: 'ephemeral' } }];
+  const text = systemText(request);
+  if (!text || effective.compat.systemPrompt === 'message') return undefined;
+  if (!explicitCaching) return text;
+  return [{ type: 'text', text, cache_control: { type: 'ephemeral' } }];
 }
 
 function buildBody(ctx: AdapterContext): Record<string, unknown> {
   const { effective, request, stream } = ctx;
   const explicitCaching = effective.caching === 'explicit';
   const maxTokens = maxTokensValue(effective, request) ?? effective.maxOutput;
+  const system = buildSystem(effective, request, explicitCaching);
+  const tools = buildTools(effective, request, explicitCaching);
+  const reserved = explicitCaching ? (system !== undefined ? 1 : 0) + (tools !== undefined ? 1 : 0) : 0;
   const core: Record<string, unknown> = {
     model: effective.upstream,
-    messages: convertMessages(effective, request, explicitCaching),
+    messages: convertMessages(effective, request, explicitCaching, Math.max(0, MAX_CACHE_BREAKPOINTS - reserved)),
     max_tokens: effective.compat.maxTokensField
       ? (request.maxTokens ?? effective.defaults.maxTokens ?? effective.maxOutput)
       : maxTokens,
@@ -191,10 +258,27 @@ function buildBody(ctx: AdapterContext): Record<string, unknown> {
     core[effective.compat.maxTokensField] = core.max_tokens;
     delete core.max_tokens;
   }
-  const system = buildSystem(effective, request, explicitCaching);
   if (system !== undefined) core.system = system;
-  const tools = buildTools(effective, request, explicitCaching);
   if (tools) core.tools = tools;
+  const temperature = request.temperature ?? effective.defaults.temperature;
+  const topP = request.topP ?? effective.defaults.topP;
+  const topK = request.topK ?? effective.defaults.topK;
+  if (isPresent(temperature)) core.temperature = temperature;
+  if (isPresent(topP)) core.top_p = topP;
+  if (isPresent(topK)) core.top_k = topK;
+  if (isPresent(request.stop)) core.stop_sequences = request.stop;
+  if (request.seed !== undefined) {
+    throw new LLMError('UNSUPPORTED_FEATURE', 'Anthropic Messages 不支持 seed', {
+      provider: effective.providerId,
+      model: effective.id,
+    });
+  }
+  if (request.jsonMode === true) {
+    throw new LLMError('UNSUPPORTED_FEATURE', 'Anthropic Messages 不支持 jsonMode', {
+      provider: effective.providerId,
+      model: effective.id,
+    });
+  }
   Object.assign(core, applyThinking(effective, request, 'anthropic-messages').anthropic ?? {});
   if (request.effort && (
     effective.capabilities.thinkingStyle === 'adaptive' ||
@@ -229,7 +313,7 @@ interface BlockState {
   args: string;
 }
 
-function parseBlock(index: number, data: unknown, emit: Emit, blocks: Map<number, BlockState>, state: { usage: Usage; stopReason?: string; sawStreamEnd?: boolean }) {
+function parseBlock(data: unknown, emit: Emit, blocks: Map<number, BlockState>, state: { usage: Usage; stopReason?: string; sawStreamEnd?: boolean }) {
   const json = obj(data);
   const type = str(json?.type);
   if (type === 'message_start') {
@@ -269,7 +353,6 @@ function parseBlock(index: number, data: unknown, emit: Emit, blocks: Map<number
       if (entry) entry.args += partial;
       emit({ type: 'tool_call_delta', id: entry?.id ?? `tool_${index}`, ...(entry?.name ? { name: entry.name } : {}), argumentsDelta: partial });
     }
-    void delta;
     return;
   }
   if (type === 'content_block_stop') {
@@ -314,6 +397,13 @@ function parseBlock(index: number, data: unknown, emit: Emit, blocks: Map<number
 async function emitNonStream(ctx: AdapterContext, emit: Emit, json: unknown) {
   const root = obj(json);
   if (!root) throw new LLMError('TRANSPORT', '响应不是对象', { provider: ctx.effective.providerId, model: ctx.effective.id });
+  const envelope = errorEnvelope(root);
+  if (envelope) {
+    throw new LLMError('TRANSPORT', envelope, {
+      provider: ctx.effective.providerId,
+      model: ctx.effective.id,
+    });
+  }
   const content = Array.isArray(root.content) ? root.content : [];
   for (const raw of content) {
     const block = obj(raw);
@@ -359,7 +449,7 @@ function textOf(root: Record<string, unknown>): string {
 function midConversationBetas(request: ChatRequest): string[] {
   let tools = false;
   let effort = false;
-  for (const message of request.messages) {
+  for (const message of request.messages ?? []) {
     if (message.role !== 'system') continue;
     if ((message.toolChanges?.add?.length ?? 0) > 0 || (message.toolChanges?.remove?.length ?? 0) > 0) tools = true;
     if (message.outputConfig?.effort) effort = true;
@@ -392,7 +482,10 @@ export const anthropicAdapter: Adapter = {
       headers,
       body,
       streamIdleTimeoutMs: effective.streamIdleTimeoutMs,
+      bodyIdleTimeoutMs: effective.bodyIdleTimeoutMs,
       connectTimeoutMs: effective.connectTimeoutMs,
+      maxEventBytes: effective.maxEventBytes,
+      maxResponseBytes: effective.maxResponseBytes,
       retry: effective.retry,
       provider: effective.providerId,
       model: effective.id,
@@ -405,7 +498,19 @@ export const anthropicAdapter: Adapter = {
       const { json, text } = await requestJson(spec);
       ctx.onRawEvent?.(text);
       const root = obj(json);
-      if (root && !textOf(root) && !(Array.isArray(root.content) && root.content.length > 0)) {
+      const envelope = root ? errorEnvelope(root) : undefined;
+      if (envelope) {
+        throw new LLMError('TRANSPORT', envelope, {
+          provider: effective.providerId,
+          model: effective.id,
+        });
+      }
+      if (
+        root &&
+        !textOf(root) &&
+        !(Array.isArray(root.content) && root.content.length > 0) &&
+        str(root.stop_reason) !== 'refusal'
+      ) {
         throw new LLMError('EMPTY_RESPONSE', '响应没有任何内容', { provider: effective.providerId, model: effective.id });
       }
       await emitNonStream(ctx, emit, json);
@@ -415,8 +520,12 @@ export const anthropicAdapter: Adapter = {
     const handle = await openStream(spec);
     const contentType = handle.response.headers.get('content-type') ?? '';
     if (!contentType.includes('text/event-stream')) {
-      const text = await handle.response.text().catch(() => '');
-      handle.close();
+      let text = '';
+      try {
+        text = await readResponseText(handle.response, spec);
+      } finally {
+        handle.close();
+      }
       ctx.onRawEvent?.(text);
       let json: unknown;
       try {
@@ -430,16 +539,17 @@ export const anthropicAdapter: Adapter = {
 
     const blocks = new Map<number, BlockState>();
     const state = { usage: { ...EMPTY_USAGE }, stopReason: undefined as string | undefined, sawStreamEnd: false };
-    const onEvent = (event: RawEvent): void => {
+    const onEvent = (event: RawEvent): boolean => {
       ctx.onRawEvent?.(event.data);
       let data: unknown;
       try {
         data = JSON.parse(event.data) as unknown;
       } catch {
-        return;
+        return true;
       }
       const type = str(obj(data)?.type) ?? event.event;
-      if (type) parseBlock(0, { ...(obj(data) ?? {}), type }, emit, blocks, state);
+      if (type) parseBlock({ ...(obj(data) ?? {}), type }, emit, blocks, state);
+      return !state.sawStreamEnd;
     };
     await readSse(handle, { ...spec }, onEvent);
     emit({ type: 'usage', ...state.usage });

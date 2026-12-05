@@ -10,7 +10,14 @@ export declare const llmConfigSchema: z.ZodObject<{
             none: "none";
         }>>;
         connectTimeoutMs: z.ZodOptional<z.ZodNumber>;
+        maxConcurrent: z.ZodOptional<z.ZodNumber>;
+        maxBufferedEvents: z.ZodOptional<z.ZodNumber>;
         streamIdleTimeoutMs: z.ZodOptional<z.ZodNumber>;
+        bodyIdleTimeoutMs: z.ZodOptional<z.ZodNumber>;
+        maxEventBytes: z.ZodOptional<z.ZodNumber>;
+        maxResponseBytes: z.ZodOptional<z.ZodNumber>;
+        contextWindow: z.ZodOptional<z.ZodNumber>;
+        maxOutput: z.ZodOptional<z.ZodNumber>;
         retry: z.ZodOptional<z.ZodObject<{
             maxAttempts: z.ZodOptional<z.ZodNumber>;
             statuses: z.ZodOptional<z.ZodArray<z.ZodNumber>>;
@@ -50,7 +57,11 @@ export declare const llmConfigSchema: z.ZodObject<{
         fieldMap: z.ZodOptional<z.ZodRecord<z.ZodString, z.ZodString>>;
         family: z.ZodOptional<z.ZodString>;
         maxConcurrent: z.ZodOptional<z.ZodNumber>;
+        maxBufferedEvents: z.ZodOptional<z.ZodNumber>;
         streamIdleTimeoutMs: z.ZodOptional<z.ZodNumber>;
+        bodyIdleTimeoutMs: z.ZodOptional<z.ZodNumber>;
+        maxEventBytes: z.ZodOptional<z.ZodNumber>;
+        maxResponseBytes: z.ZodOptional<z.ZodNumber>;
         connectTimeoutMs: z.ZodOptional<z.ZodNumber>;
         retry: z.ZodOptional<z.ZodObject<{
             maxAttempts: z.ZodOptional<z.ZodNumber>;
@@ -80,6 +91,10 @@ export declare const llmConfigSchema: z.ZodObject<{
             }>>;
             maxTokensField: z.ZodOptional<z.ZodString>;
             omitMaxTokens: z.ZodOptional<z.ZodBoolean>;
+            toolPairing: z.ZodOptional<z.ZodEnum<{
+                error: "error";
+                drop: "drop";
+            }>>;
         }, z.core.$loose>>;
     }, z.core.$loose>>;
     families: z.ZodOptional<z.ZodArray<z.ZodObject<{
@@ -147,6 +162,10 @@ export declare const llmConfigSchema: z.ZodObject<{
             }>>;
             maxTokensField: z.ZodOptional<z.ZodString>;
             omitMaxTokens: z.ZodOptional<z.ZodBoolean>;
+            toolPairing: z.ZodOptional<z.ZodEnum<{
+                error: "error";
+                drop: "drop";
+            }>>;
         }, z.core.$loose>>;
     }, z.core.$loose>>>;
     models: z.ZodOptional<z.ZodArray<z.ZodObject<{
@@ -217,6 +236,10 @@ export declare const llmConfigSchema: z.ZodObject<{
             }>>;
             maxTokensField: z.ZodOptional<z.ZodString>;
             omitMaxTokens: z.ZodOptional<z.ZodBoolean>;
+            toolPairing: z.ZodOptional<z.ZodEnum<{
+                error: "error";
+                drop: "drop";
+            }>>;
         }, z.core.$loose>>;
     }, z.core.$loose>>>;
 }, z.core.$loose>;
@@ -256,6 +279,7 @@ export interface EffectiveModel {
         systemPrompt: 'field' | 'message';
         maxTokensField?: string;
         omitMaxTokens?: boolean;
+        toolPairing: 'error' | 'drop';
     };
     contextWindow: number;
     maxOutput: number;
@@ -263,6 +287,11 @@ export interface EffectiveModel {
     capabilities: Capabilities;
     connectTimeoutMs: number;
     streamIdleTimeoutMs: number;
+    bodyIdleTimeoutMs: number;
+    maxEventBytes: number;
+    maxResponseBytes: number;
+    maxConcurrent?: number;
+    maxBufferedEvents: number;
     retry: {
         maxAttempts: number;
         statuses: number[];
@@ -282,13 +311,11 @@ export declare class ConfigState {
     readonly raw: LLMConfig;
     readonly diagnostics: Diagnostic[];
     readonly globalDiagnostics: Diagnostic[];
-    private readonly opts;
-    constructor(raw: LLMConfig, opts?: CreateOptions);
+    constructor(raw: LLMConfig, _opts?: CreateOptions);
     private inspectGlobal;
     providers(): ProviderConfig[];
     providerViews(): ProviderView[];
     private familyIndex;
-    private familiesFor;
     private singleProvider;
     resolve(idOrAddress: string, providerHint?: string): EffectiveModel;
     private buildEffective;

@@ -1,5 +1,6 @@
 import type { EffectiveModel } from './config.ts';
 import type { ChatRequest } from './types.ts';
+export declare const PROTECTED_BODY_KEYS: string[];
 export declare const CORE_BODY_KEYS: string[];
 export declare function isPresent(value: unknown): boolean;
 export declare function resolveApiKey(effective: EffectiveModel, env: Record<string, string | undefined> | undefined): string | undefined;

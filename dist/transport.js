@@ -49,6 +49,13 @@ function errorMessageFromBody(text) {
             return parsed.message;
         if (typeof parsed.detail === 'string')
             return parsed.detail;
+        const base = parsed.base_resp;
+        if (base && typeof base === 'object') {
+            const record = base;
+            const status = typeof record.status_code === 'string' ? Number(record.status_code) : record.status_code;
+            if (typeof status === 'number' && Number.isFinite(status) && status !== 0 && typeof record.status_msg === 'string')
+                return record.status_msg;
+        }
     }
     catch {
         // not JSON
@@ -57,7 +64,7 @@ function errorMessageFromBody(text) {
 }
 export function classifyStatus(status, body, spec) {
     const mapped = spec.errors?.[String(status)];
-    const message = errorMessageFromBody(body) ?? body.slice(0, 300) ?? `HTTP ${status}`;
+    const message = errorMessageFromBody(body) || body.trim().slice(0, 300) || `HTTP ${status}`;
     const contextHint = /context.{0,20}(length|window)|maximum context|too many tokens|context_length_exceeded|exceeds the maximum number of tokens|input token count/i.test(body);
     let code;
     if (mapped)
@@ -99,6 +106,15 @@ async function fetchOnce(spec, extraSignals = []) {
     catch (cause) {
         if (spec.signal?.aborted)
             throw abortedError(spec.signal);
+        const local = extraSignals.find((signal) => signal.aborted);
+        if (local) {
+            const reason = local.reason;
+            throw new LLMError('ABORTED', reason instanceof Error ? reason.message : '请求已取消', {
+                ...(spec.provider ? { provider: spec.provider } : {}),
+                ...(spec.model ? { model: spec.model } : {}),
+                cause,
+            });
+        }
         if (cause instanceof Error && cause.name === 'AbortError') {
             throw new LLMError('TRANSPORT', `连接超时（${spec.connectTimeoutMs}ms）`, {
                 ...(spec.provider ? { provider: spec.provider } : {}),
@@ -130,13 +146,94 @@ async function open(spec, readBody, extraSignals = []) {
             attempt += 1;
             continue;
         }
-        const text = readBody ? await res.text().catch(() => '') : '';
+        const text = readBody ? await readResponseTextWithTimeout(res, spec).catch(() => '') : '';
         throw classifyStatus(res.status, text, { ...spec, retryAfterMs: retryAfterMs(res) });
     }
 }
+async function readResponseTextWithTimeout(res, spec) {
+    const timeoutMs = spec.bodyIdleTimeoutMs ?? spec.streamIdleTimeoutMs;
+    if (!res.body)
+        return res.text();
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    const maxBytes = spec.maxResponseBytes ?? DEFAULT_MAX_RESPONSE_BYTES;
+    let text = '';
+    let received = 0;
+    try {
+        for (;;) {
+            let timer;
+            let timedOut = false;
+            const read = reader.read();
+            let result;
+            if (timeoutMs > 0) {
+                const timeout = new Promise((_, reject) => {
+                    timer = setTimeout(() => {
+                        timedOut = true;
+                        void reader.cancel().catch(() => { });
+                        reject(new LLMError('TRANSPORT', `响应体读取超时（${timeoutMs}ms）`, {
+                            ...(spec.provider ? { provider: spec.provider } : {}),
+                            ...(spec.model ? { model: spec.model } : {}),
+                        }));
+                    }, timeoutMs);
+                    timer.unref?.();
+                });
+                try {
+                    result = await Promise.race([read, timeout]);
+                }
+                finally {
+                    if (timer)
+                        clearTimeout(timer);
+                }
+            }
+            else {
+                result = await read;
+            }
+            if (timedOut) {
+                throw new LLMError('TRANSPORT', `响应体读取超时（${timeoutMs}ms）`, {
+                    ...(spec.provider ? { provider: spec.provider } : {}),
+                    ...(spec.model ? { model: spec.model } : {}),
+                });
+            }
+            if (result.done)
+                break;
+            received += result.value.byteLength;
+            if (received > maxBytes) {
+                throw new LLMError('TRANSPORT', `响应体超过 ${maxBytes} 字节上限`, {
+                    ...(spec.provider ? { provider: spec.provider } : {}),
+                    ...(spec.model ? { model: spec.model } : {}),
+                });
+            }
+            text += decoder.decode(result.value, { stream: true });
+        }
+        text += decoder.decode();
+        return text;
+    }
+    catch (cause) {
+        void reader.cancel().catch(() => { });
+        if (spec.signal?.aborted)
+            throw abortedError(spec.signal);
+        if (cause instanceof LLMError)
+            throw cause;
+        throw new LLMError('TRANSPORT', cause instanceof Error ? cause.message : '读取响应体失败', {
+            ...(spec.provider ? { provider: spec.provider } : {}),
+            ...(spec.model ? { model: spec.model } : {}),
+            cause,
+        });
+    }
+    finally {
+        try {
+            reader.releaseLock();
+        }
+        catch { /* already released */ }
+    }
+}
+/** Read a non-SSE response body with the same idle watchdog used for streams. */
+export async function readResponseText(res, spec) {
+    return readResponseTextWithTimeout(res, spec);
+}
 export async function requestJson(spec) {
     const res = await open(spec, true);
-    const text = await res.text();
+    const text = await readResponseTextWithTimeout(res, spec);
     let json;
     try {
         json = text.length ? JSON.parse(text) : undefined;
@@ -149,34 +246,70 @@ export async function requestJson(spec) {
 export async function openStream(spec) {
     const local = new AbortController();
     const response = await open(spec, true, [local.signal]);
+    const timeoutMs = spec.streamIdleTimeoutMs;
     let idleTimer;
-    const arm = () => {
-        if (spec.streamIdleTimeoutMs <= 0)
+    let lastEventAt = Date.now();
+    let closed = false;
+    let idleTimedOut = false;
+    const cancelBody = () => {
+        void response.body?.cancel().catch(() => { });
+    };
+    const checkIdle = () => {
+        idleTimer = undefined;
+        if (timeoutMs <= 0)
             return;
-        if (idleTimer)
-            clearTimeout(idleTimer);
-        idleTimer = setTimeout(() => local.abort(new Error('stream idle timeout')), spec.streamIdleTimeoutMs);
+        const elapsed = Date.now() - lastEventAt;
+        if (elapsed >= timeoutMs) {
+            idleTimedOut = true;
+            local.abort(new Error('stream idle timeout'));
+            cancelBody();
+            return;
+        }
+        idleTimer = setTimeout(checkIdle, timeoutMs - elapsed);
         idleTimer.unref?.();
     };
-    arm();
+    const arm = () => {
+        if (timeoutMs <= 0)
+            return;
+        lastEventAt = Date.now();
+        if (idleTimer)
+            return;
+        idleTimer = setTimeout(checkIdle, timeoutMs);
+        idleTimer.unref?.();
+    };
+    // Do not arm the SSE idle watchdog until readSse() actually starts. A stream
+    // request can fall back to a non-SSE JSON body, which is governed by
+    // bodyIdleTimeoutMs and must not be aborted by the SSE watchdog.
     return {
         response,
+        get closed() { return closed; },
+        get idleTimedOut() { return idleTimedOut; },
         touch: arm,
         close: () => {
+            if (closed)
+                return;
+            closed = true;
             if (idleTimer)
                 clearTimeout(idleTimer);
             local.abort();
+            cancelBody();
         },
     };
 }
-const DEFAULT_MAX_EVENT_BYTES = 8 * 1024 * 1024;
+export const DEFAULT_MAX_EVENT_BYTES = 8 * 1024 * 1024;
+export const DEFAULT_MAX_RESPONSE_BYTES = 64 * 1024 * 1024;
 export async function readSse(handle, spec, onEvent) {
     const body = handle.response.body;
-    if (!body)
+    if (!body) {
+        handle.close();
         throw new LLMError('TRANSPORT', '响应没有可读的流', { ...spec });
+    }
     const maxEventBytes = spec.maxEventBytes ?? DEFAULT_MAX_EVENT_BYTES;
+    let stopped = false;
     const parser = createParser({
         onEvent: (event) => {
+            if (stopped)
+                return;
             // Only data events reset the watchdog: proxy heartbeat comments must not
             // keep a half-open stream alive.
             handle.touch();
@@ -186,20 +319,44 @@ export async function readSse(handle, spec, onEvent) {
                     ...(spec.model ? { model: spec.model } : {}),
                 });
             }
-            void onEvent({ ...(event.event ? { event: event.event } : {}), data: event.data });
+            const result = onEvent({ ...(event.event ? { event: event.event } : {}), data: event.data });
+            if (result === false)
+                stopped = true;
         },
     });
     const decoder = new TextDecoder();
+    // Starting the watchdog here (not in openStream) keeps non-SSE fallbacks on
+    // bodyIdleTimeoutMs while still timing out a silent SSE connection.
+    handle.touch();
     try {
         for await (const chunk of body) {
             parser.feed(decoder.decode(chunk, { stream: true }));
+            if (stopped)
+                break;
         }
-        parser.feed(decoder.decode());
-        parser.reset({ consume: true });
+        if (!stopped) {
+            parser.feed(decoder.decode());
+            parser.reset({ consume: true });
+        }
+        if (!stopped && handle.idleTimedOut) {
+            throw new LLMError('TRANSPORT', `流空闲超时（${spec.streamIdleTimeoutMs}ms）`, {
+                ...(spec.provider ? { provider: spec.provider } : {}),
+                ...(spec.model ? { model: spec.model } : {}),
+            });
+        }
     }
     catch (cause) {
         if (spec.signal?.aborted)
             throw abortedError(spec.signal);
+        if (handle.closed)
+            return;
+        if (!stopped && handle.idleTimedOut) {
+            throw new LLMError('TRANSPORT', `流空闲超时（${spec.streamIdleTimeoutMs}ms）`, {
+                ...(spec.provider ? { provider: spec.provider } : {}),
+                ...(spec.model ? { model: spec.model } : {}),
+                cause,
+            });
+        }
         if (cause instanceof LLMError)
             throw cause;
         throw new LLMError('TRANSPORT', cause instanceof Error ? cause.message : '流中断', {

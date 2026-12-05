@@ -59,11 +59,13 @@ for await (const event of llm.chatStream({ model: 'deepseek-reasoner', messages:
 
 | 层 | 作用 | 关键字段 |
 |---|---|---|
-| `providers[]` | 怎么连 | `interfaceType`、`baseUrl`、`auth` / `apiKeyEnv`、`headers`、`caching`、`includeUsage`、`extraBody`、`toolFields`、`fieldMap`、`discover` |
+| `providers[]` | 怎么连 | `interfaceType`、`baseUrl`、`auth` / `apiKeyEnv`、`headers`、`caching`、`includeUsage`、`extraBody`、`toolFields`、`fieldMap`、`discover`、超时/重试/并发/字节上限 |
 | `families[]` | 没写 model 时用什么 | `match`（前缀/正则）、`contextWindow`、`maxOutput`、`defaults`、`capabilities` |
 | `models[]` | 单个模型的差异 | `upstream`、`aliases`、`interfaceType`、`capabilities`、`defaults` 等 |
 
 解析顺序：`model > family > provider`。`models` 是可选的补丁：标量替换、映射字段按 key 合并、`null` 删除。
+顶层 `defaults` 提供生产环境可调的兜底项：`caching`、`connectTimeoutMs`、`streamIdleTimeoutMs`、`bodyIdleTimeoutMs`（非流式响应体空闲，默认跟随 `streamIdleTimeoutMs`）、`maxEventBytes`（单个 SSE 事件，默认 8 MiB）、`maxResponseBytes`（非流式响应体，默认 64 MiB）、`maxConcurrent`（默认不限制）、`maxBufferedEvents`（流式事件缓冲，默认 100000，0 表示不限制）、`contextWindow`（默认 256000）、`maxOutput`（默认 65536）和 `retry`。provider 上的 `connectTimeoutMs` / `streamIdleTimeoutMs` / `bodyIdleTimeoutMs` / `maxEventBytes` / `maxResponseBytes` / `maxConcurrent` / `maxBufferedEvents` / `retry` 可逐端点覆盖全局值；模型和家族仍可覆盖 `contextWindow` / `maxOutput`。
+
 
 能力声明（`capabilities`）：`modalities`、`videoQuality`、`tools`、`thinking`、`thinkingStyle`（沿用 openwebcode 六值）、`effort`（仅 UI 提示，不映射）、`unsupportedParams`（模型可能拒绝的请求字段，仅建议）、`reasoningContent`、`outputConfigEffort`（Anthropic：thinking 形态也发 `output_config.effort`）、`deferLoading`、`parallelToolCalls`、`responsesEncryptedReplay`。默认按声明校验：`modalities` 声明后带未列出的图片/视频、思考模式不在列表会报错；`unsupportedParams` 不拦截——参数原样下发，上游错误原样返回。
 
@@ -150,6 +152,8 @@ await llm.chat({
 适配器会自动带上 `mid-conversation-tool-changes-2026-07-01` 和 `mid-conversation-output-config-2026-07-01` beta 头；当前只在 `anthropic-messages` 上生效。
 
 Anthropic 的多个 `thinking` / `redacted_thinking` 块会按顺序保存在 `Thinking.blocks` 中，并可原样回放；空 `thinking` + `signature` 也会保留。仍未建模的是 reasoning 块与文本/tool 调用之间的原始交错位置——`Message.reasoning` 仍是一个聚合对象。
+
+工具配对默认严格：assistant 的 `toolCalls` 必须紧跟着 `tool` 结果，否则报 `INVALID_REQUEST`；设 `compat.toolPairing: drop` 可恢复丢弃无结果调用/孤立结果/重复结果的宽松行为。
 
 ### Google Gemini 原生协议
 
@@ -262,9 +266,10 @@ capabilities:
 | `role: 'system'` 的 `toolChanges` / `outputConfig` | `anthropic-messages` | 末尾更新工具可用性与逐消息 effort |
 | `deferredTools` | chat-completions / anthropic-messages | 配合 `capabilities.deferLoading` 发 `defer_loading` |
 | `async: true` 工具 | `openai-responses` | 异步工具声明与回放 |
-| `serverWebSearch` | `openai-responses` | 在 `tools` 末尾附加内置 `{"type":"web_search"}`；Gemini 原生线结构性拒绝 |
+| `serverWebSearch` | `openai-responses` | 在 `tools` 末尾附加内置 `{"type":"web_search"}`；Chat/Anthropic/Gemini 结构性拒绝 |
+| `system` / `systemSuffix` | 全部 | `system` 是稳定前缀，`systemSuffix` 是追加在末尾的动态尾部 |
 | `headers` | 全部 | 请求级额外 header（如动态 User-Agent） |
-| `rawBody` | 全部 | 调用方预构造的协议 body；认证/重试/超时/事件解析仍由库处理 |
+| `rawBody` | 全部 | 调用方预构造的协议 body；可省略 `messages`，认证/重试/超时/事件解析仍由库处理 |
 | 视频内容块 | chat-completions / anthropic-messages / openai-responses / gemini-generate-content | `url` 或 `data` + `mediaType`；可选 `fps` / `quality`；仅 user 消息；声明 `modalities` 时需包含 `video` |
 | text / tool `signature` | `gemini-generate-content` | 回放 `thoughtSignature`（Gemini 3+ 多轮工具调用需要） |
 
@@ -273,7 +278,7 @@ wire 不支持的结构会抛 `UNSUPPORTED_FEATURE`，`force: true` 不绕过这
 ## 事件与增量边界
 
 `chatStream()` 统一事件：`text_delta` / `text_end` / `thinking_delta` / `thinking_end` /
-`tool_call_delta` / `tool_call` / `server_tool` / `web_search_call` / `usage` / `done`。
+`tool_call_delta` / `tool_call` / `server_tool` / `web_search_call` / `usage` / `done` / `error`。
 
 - `thinking_end.item`：Responses 返回的完整 reasoning item，适合原样回放；`signature` 保留 item id / Gemini thought signature。
 - `text_end.itemId` / `phase`：Responses message item 的权威 id/phase，调用方可自行编码成签名落盘。
@@ -287,7 +292,7 @@ wire 不支持的结构会抛 `UNSUPPORTED_FEATURE`，`force: true` 不绕过这
 1. `undefined` / `null` / 空数组 / 空对象不写进请求；
 2. 没声明的不发：`caching: auto|none` 不打 `cache_control`、未声明 `thinkingStyle` 不发思考参数、`includeUsage: false` 不发 `stream_options`；
 3. 非必需的不发：`max_tokens` 只在请求或 `defaults.maxTokens` 给出时发；`temperature` / `top_p` / `stop` / `seed` / `response_format` 未给就不发；
-4. Anthropic 的 `max_tokens` 按 `请求 → defaults → maxOutput` 取值，三者皆无则 `INVALID_REQUEST`，不臆造默认值；
+4. Anthropic 的 `max_tokens` 按 `请求 → defaults → maxOutput` 取值；`maxOutput` 未配置时使用库的保守默认值 65536；
 5. `effort` / `thinking` / `thinkingBudgetTokens` 原样下发，库不做档位映射。
 
 ## 配置接口
@@ -297,7 +302,7 @@ llm.schema        // JSON Schema，可直接喂表单生成器
 llm.describe()    // 当前配置，密钥脱敏
 llm.validate(next) // 带 JSON 路径的诊断，不动线上配置
 llm.apply(next)   // 事务式热替换：失败则旧配置不变；在途请求保持旧快照
-await llm.save()  // 原子写回 source，保留不认识的字段与原始密钥
+await llm.save()  // 原子写回 source，保留不认识的字段与原始密钥；YAML 注释不会保留
 llm.onConfigChange(fn)
 await llm.discover('deepseek') // 候选元数据，不落盘
 await llm.refresh('deepseek')  // 候选进内存缓存，models() 能看到

@@ -14,6 +14,11 @@ const flag = (name, fallback) => {
 };
 const configPath = flag('--config', path.join(here, '../llm-api.config.yaml'));
 const port = Number(flag('--port', '8788'));
+const maxBodyBytes = Number(flag('--max-body-bytes', String(2 * 1024 * 1024)));
+if (!Number.isSafeInteger(maxBodyBytes) || maxBodyBytes <= 0) {
+  console.error('--max-body-bytes 必须是正整数');
+  process.exit(1);
+}
 
 let raw;
 try {
@@ -26,12 +31,15 @@ const llm = createLLM(raw, { source: configPath });
 
 const MASK = /…|^•+$/;
 function keepMasked(current, incoming) {
-  if (incoming === undefined) return current;
+  if (incoming === undefined || incoming === '') return current;
   return typeof incoming === 'string' && MASK.test(incoming) ? current : incoming;
 }
 
 /** Merge masked secrets from the live config back into a candidate edited in the browser. */
 function restoreSecrets(current, candidate) {
+  if (candidate === null || typeof candidate !== 'object' || Array.isArray(candidate)) {
+    throw new Error('config 必须是对象');
+  }
   const next = structuredClone(candidate);
   for (const provider of next.providers ?? []) {
     const previous = (current.providers ?? []).find((item) => item.id === provider.id);
@@ -41,6 +49,11 @@ function restoreSecrets(current, candidate) {
     if (provider.headers && previous.headers) {
       for (const key of Object.keys(provider.headers)) {
         if (MASK.test(String(provider.headers[key]))) provider.headers[key] = previous.headers[key];
+      }
+    }
+    if (provider.query && previous.query) {
+      for (const key of Object.keys(provider.query)) {
+        if (MASK.test(String(provider.query[key]))) provider.query[key] = previous.query[key];
       }
     }
   }
@@ -54,8 +67,18 @@ const json = (res, value, status = 200) => {
 };
 
 async function readBody(req) {
+  const contentType = String(req.headers['content-type'] ?? '').toLowerCase();
+  if (!contentType.startsWith('application/json')) throw new Error('content-type 必须是 application/json');
   const chunks = [];
-  for await (const chunk of req) chunks.push(chunk);
+  let size = 0;
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > maxBodyBytes) {
+      req.destroy();
+      throw new Error(`请求体超过 ${maxBodyBytes} 字节上限`);
+    }
+    chunks.push(chunk);
+  }
   const text = Buffer.concat(chunks).toString('utf8');
   return text ? JSON.parse(text) : {};
 }
@@ -101,6 +124,18 @@ const server = http.createServer(async (req, res) => {
       return;
     }
     if (req.method === 'POST' && url.pathname === '/api/save') {
+      if (String(req.headers['content-type'] ?? '').toLowerCase().startsWith('application/json')) {
+        const body = await readBody(req);
+        if (body.config) {
+          const merged = restoreSecrets(raw, body.config);
+          const result = llm.apply(merged);
+          if (!result.ok) {
+            json(res, { ...result, configPath });
+            return;
+          }
+          raw = merged;
+        }
+      }
       await llm.save();
       json(res, { ok: true, configPath });
       return;
@@ -112,6 +147,8 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === 'POST' && url.pathname === '/api/chat') {
       const body = await readBody(req);
+      const controller = new AbortController();
+      res.on('close', () => controller.abort());
       res.writeHead(200, {
         'content-type': 'text/event-stream; charset=utf-8',
         'cache-control': 'no-cache',
@@ -123,6 +160,7 @@ const server = http.createServer(async (req, res) => {
         messages: [{ role: 'user', content: body.prompt ?? '' }],
         ...(body.maxTokens ? { maxTokens: Number(body.maxTokens) } : {}),
         ...(body.thinking ? { thinking: body.thinking } : {}),
+        signal: controller.signal,
       };
       try {
         for await (const event of llm.chatStream(request)) {

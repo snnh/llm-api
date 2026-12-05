@@ -40,13 +40,26 @@ export function num(value) {
 export function obj(value) {
     return value !== null && typeof value === 'object' && !Array.isArray(value) ? value : undefined;
 }
-export function parseJson(text) {
-    try {
-        return JSON.parse(text);
-    }
-    catch {
+/** Extract a human-readable error from a 200 response envelope. */
+export function errorEnvelope(value) {
+    const root = obj(value);
+    if (!root)
         return undefined;
+    if (typeof root.error === 'string' && root.error.length > 0)
+        return root.error;
+    const error = obj(root.error);
+    if (error) {
+        const message = str(error.message) ?? str(error.msg);
+        if (message)
+            return message;
     }
+    const base = obj(root.base_resp);
+    if (base) {
+        const code = num(base.status_code) ?? (typeof base.status_code === 'string' ? Number(base.status_code) : undefined);
+        if (code !== undefined && Number.isFinite(code) && code !== 0)
+            return str(base.status_msg) ?? `上游错误码 ${code}`;
+    }
+    return undefined;
 }
 /** Parse a base64 `data:` URL; returns undefined for non-data URLs or malformed values. */
 export function parseBase64DataUrl(value) {

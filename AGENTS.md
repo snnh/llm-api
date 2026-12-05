@@ -1,0 +1,115 @@
+# AGENTS.md
+
+本文件面向首次进入本仓库的 AI coding agent。内容以仓库当前实现为准。
+
+## 项目概览
+
+`@snnh/llm-api` 是一个配置驱动的轻量 TypeScript LLM 客户端库，定位是 LiteLLM / pi-ai 的调用层，而不是代理网关。厂商、端点、模型家族和单模型差异都写在配置里；新增模型优先通过 `presets/` 或用户配置完成，不改适配器代码。
+
+核心架构：
+
+```text
+JSON/YAML 配置
+  -> ConfigState / EffectiveModel（解析优先级 model > family > provider）
+  -> validateRequest（能力/位置/wire 结构校验）
+  -> adapterFor（四类协议之一）
+  -> transport（fetch、超时、取消、有限重试、SSE）
+  -> ChatResult / 统一事件流
+```
+
+四类 wire：
+
+- `openai-chat-completions`
+- `anthropic-messages`
+- `openai-responses`
+- `gemini-generate-content`
+
+公开入口是 `createLLM()`，同时导出配置加载/校验/保存、`ConfigState`、错误类型和公共类型。
+
+## 构建与测试
+
+前置条件：
+
+- Node.js >= 24（`package.json` 的 `engines`，仓库当前使用 Node 24）
+- pnpm（仓库使用 `pnpm-lock.yaml`）
+
+命令：
+
+```sh
+pnpm install
+pnpm build       # tsc -p tsconfig.build.json -> dist/
+pnpm typecheck   # tsc --noEmit
+pnpm test        # 先 build，再 node --test tests/*.test.mjs（当前 112 个测试）
+node --test tests/dialects.test.mjs   # 单个测试文件；需已有最新 dist
+pnpm example     # examples/basic.mjs
+pnpm web         # examples/web/server.mjs，默认 http://127.0.0.1:8788
+```
+
+说明：
+
+- 没有 CI、lint、formatter 脚本；提交前至少运行 `pnpm typecheck` 和 `pnpm test`。
+- 测试和示例都导入 `dist/index.js`，不是直接导入 `src/`。只跑 `node --test` 前先确认 `dist/` 已由最新源码构建。
+- Node 24 专属（`node:fs`、`fetch`），不做浏览器/同构构建。
+
+## 代码组织
+
+| 路径 | 职责 |
+|---|---|
+| `src/index.ts` | `createLLM()`、请求校验、adapter 分发、模型解析/发现、并发队列、配置生命周期 |
+| `src/config.ts` | zod 配置 schema、三层合并、诊断、JSON Schema、`loadConfig` / `saveConfigFile` |
+| `src/types.ts` | 公共类型：配置、消息、内容块、事件、结果、能力、错误相关类型 |
+| `src/openai-chat.ts` | OpenAI Chat Completions 适配器 |
+| `src/anthropic.ts` | Anthropic Messages 适配器（含尾部 system 更新、thinking 回放） |
+| `src/responses.ts` | OpenAI Responses 适配器（含 reasoning、配置更新、缓存、异步工具） |
+| `src/gemini.ts` | Gemini 原生 `generateContent` / `streamGenerateContent` 适配器 |
+| `src/params.ts` | 认证 header、body 合并、采样参数、thinking 字段映射 |
+| `src/transport.ts` | `fetch`、超时/取消/重试、HTTP 错误分类、SSE 读取 |
+| `src/paths.ts` | 配置路径选择辅助 |
+| `src/errors.ts` | `LLMError`、错误码与类型守卫 |
+| `presets/` | 内置主流配置（当前 `mainstream-2026-12.config.yaml`，21 端点 / 38 家族 / 29 模型） |
+| `examples/` | 基础示例与网页参考实现；网页不是库本体 |
+| `tests/` | `node:test` 契约测试；`tests/helpers/mock.mjs` 提供本地 mock HTTP 上游 |
+| `dist/` | `tsc` 构建产物，仓库跟踪并随源码提交 |
+| `README.md` / `PLAN.md` / `CHANGELOG.md` | 使用文档、设计决策记录、版本记录 |
+
+## 约定与边界
+
+### 配置驱动
+
+- 新增模型/端点优先改配置（`providers` / `families` / `models`）和 preset，不在源码里按模型 ID 写特判。
+- 能力声明是承诺：`capabilities`（`modalities`、`tools`、`thinking`、`deferLoading` 等）未声明时不要暗自发送对应字段。
+- `force: true` 只跳过运行时能力声明校验；配置 schema、wire 结构校验和配置期诊断仍然有效。
+- “不瞎传”：`undefined` / `null` / 空数组 / 空对象不写入请求；未提供、未声明、非必需的字段不发送。
+- `effort`、`unsupportedParams` 等是提示/透传语义，库不自行做厂商档位映射。
+
+### 协议与多模态
+
+- 各 wire 的结构差异应留在对应 adapter；共享逻辑放 `params.ts` / `transport.ts` / `adapter.ts`。
+- 视频块当前只允许出现在 `user` 消息；`system` / `assistant` / `tool` 中的视频会被结构性拒绝。
+- 视频 `fps` / `quality` 是块级参数；`quality` 通过 `capabilities.videoQuality` 做用户值到 wire 值的配置映射，未命中原样下发。
+- 新增 wire 专属字段时，先判断是公共能力、配置映射还是必须新增 adapter；不要把 provider 细节塞进 `types.ts` 的公共请求对象。
+
+### 构建产物与类型
+
+- 不要手改 `dist/`。修改 `src/` 后运行 `pnpm build`，并把生成的 `dist/` 一起提交。
+- `src/` 内 TypeScript 使用 ESM、NodeNext 和 `.ts` 导入后缀；构建配置会重写到 `.js`。
+- 现有风格是 2 空格、单引号、分号；没有自动格式化脚本，跟随相邻代码。
+- 改公共 API/配置形状时同步更新 `types.ts`、README、PLAN（设计决策）和 CHANGELOG，并补测试。
+
+### 测试
+
+- 使用 `node:test` + `node:assert/strict`；HTTP 测试使用 `startMock` / `sendJson` / `sendSse`，不依赖真实密钥或外网。
+- 每个新 wire 行为、能力校验、错误路径和配置映射都应有本地 mock 断言。
+- `tests/preset-mainstream.test.mjs` 会检查 preset 的数量和代表性解析；改 preset 后同步更新该测试与 README 计数。
+
+### 明确不做
+
+- 不做价格统计/成本估算，不新增 pricing 字段。
+- 库本体不做 HTTP 网关、产品级 UI、fallback/负载均衡、预算/虚拟密钥/配额。
+- 不内置厂商 SDK；请求路径保持 `fetch`。
+- 不提交 `.env`、真实密钥或其他凭据；凭据用 `apiKeyEnv` / `auth.env` 引用。
+
+### 提交
+
+- 现有历史使用 Conventional Commits 风格前缀：`feat:`、`fix:`、`build(dist):`，标题中英文均有；没有提交钩子强制。
+- 提交前确认 `git diff --check`、`pnpm typecheck`、`pnpm test` 通过；不要擅自改写已有历史或推送远端。

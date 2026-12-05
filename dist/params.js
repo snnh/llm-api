@@ -1,5 +1,6 @@
 import { LLMError } from "./errors.js";
-export const CORE_BODY_KEYS = ['model', 'messages', 'stream', 'tools', 'system', 'input'];
+export const PROTECTED_BODY_KEYS = ['model', 'messages', 'stream', 'tools', 'system', 'input', 'contents', 'systemInstruction'];
+export const CORE_BODY_KEYS = [...PROTECTED_BODY_KEYS, 'generationConfig'];
 const NORMALIZED_KEYS = new Set([
     'model', 'provider', 'system', 'systemSuffix', 'messages', 'tools', 'deferredTools', 'thinking', 'effort',
     'thinkingBudgetTokens', 'configurationUpdates', 'maxTokens', 'temperature', 'topP', 'topK', 'stop', 'seed', 'jsonMode',
@@ -29,6 +30,16 @@ export function resolveApiKey(effective, env) {
     }
     return value;
 }
+function setHeader(headers, name, value) {
+    for (const key of Object.keys(headers)) {
+        if (key.toLowerCase() === name.toLowerCase())
+            delete headers[key];
+    }
+    headers[name] = value;
+}
+function hasHeader(headers, name) {
+    return Object.keys(headers).some((key) => key.toLowerCase() === name.toLowerCase());
+}
 export function buildHeaders(effective, apiKey, extraHeaders) {
     const headers = { 'content-type': 'application/json', ...effective.headers };
     if (effective.interfaceType === 'anthropic-messages' && !hasHeader(headers, 'anthropic-version')) {
@@ -36,16 +47,13 @@ export function buildHeaders(effective, apiKey, extraHeaders) {
     }
     if (apiKey) {
         const { header, scheme } = effective.auth;
-        headers[header] = scheme ? `${scheme} ${apiKey}` : apiKey;
+        setHeader(headers, header, scheme ? `${scheme} ${apiKey}` : apiKey);
     }
     if (extraHeaders) {
         for (const [key, value] of Object.entries(extraHeaders))
-            headers[key] = value;
+            setHeader(headers, key, value);
     }
     return headers;
-}
-function hasHeader(headers, name) {
-    return Object.keys(headers).some((key) => key.toLowerCase() === name.toLowerCase());
 }
 /** Request keys that are not normalized: forwarded verbatim. */
 export function passthrough(request) {

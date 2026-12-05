@@ -1,6 +1,7 @@
 import { LLMError } from './errors.ts';
 import {
   EMPTY_USAGE,
+  errorEnvelope,
   joinUrl,
   num,
   obj,
@@ -12,7 +13,7 @@ import {
   type Emit,
 } from './adapter.ts';
 import { buildHeaders, isPresent, maxTokensValue, mergeBody, resolveApiKey } from './params.ts';
-import { classifyStatus, openStream, readSse, requestJson, type RawEvent } from './transport.ts';
+import { classifyStatus, openStream, readResponseText, readSse, requestJson, type RawEvent } from './transport.ts';
 import type { ChatRequest, ContentPart, Usage } from './types.ts';
 
 /**
@@ -186,6 +187,12 @@ function convertMessages(effective: AdapterContext['effective'], request: ChatRe
     if (firstUser) firstUser.parts.unshift(...parts);
     else contents.unshift({ role: 'user', parts });
   }
+  const fields = Object.fromEntries(
+    Object.entries(effective.messageFields).filter(([key]) => key !== 'role' && key !== 'parts' && key !== 'content'),
+  );
+  if (Object.keys(fields).length > 0) {
+    for (const content of contents) Object.assign(content as unknown as Record<string, unknown>, fields);
+  }
   return contents as unknown as Record<string, unknown>[];
 }
 
@@ -240,7 +247,7 @@ function buildGenerationConfig(effective: AdapterContext['effective'], request: 
   const staticConfig = obj(effective.extraBody.generationConfig);
   const config: Record<string, unknown> = { ...(staticConfig ?? {}) };
   const maxTokens = maxTokensValue(effective, request);
-  if (maxTokens !== undefined) config[effective.compat.maxTokensField ?? effective.fieldMap.maxTokens ?? 'maxOutputTokens'] = maxTokens;
+  if (maxTokens !== undefined && !effective.compat.omitMaxTokens) config[effective.compat.maxTokensField ?? effective.fieldMap.maxTokens ?? 'maxOutputTokens'] = maxTokens;
   const temperature = request.temperature ?? effective.defaults.temperature;
   const topP = request.topP ?? effective.defaults.topP;
   const topK = request.topK ?? effective.defaults.topK;
@@ -350,6 +357,7 @@ interface StreamState {
   thinkingSignature?: string;
   toolCalls: number;
   usage: Usage;
+  sawUsage: boolean;
   finishReason?: string;
   sawOutput: boolean;
   blocked?: string;
@@ -361,6 +369,7 @@ function emptyState(): StreamState {
     thinking: '',
     toolCalls: 0,
     usage: { ...EMPTY_USAGE },
+    sawUsage: false,
     sawOutput: false,
   };
 }
@@ -432,11 +441,14 @@ function processCandidate(candidate: Record<string, unknown>, emit: Emit, state:
 }
 
 function processRoot(root: Record<string, unknown>, emit: Emit, state: StreamState): void {
+  const envelope = errorEnvelope(root);
+  if (envelope) throw new LLMError('TRANSPORT', envelope);
   const candidate = obj(Array.isArray(root.candidates) ? root.candidates[0] : undefined);
   if (candidate) processCandidate(candidate, emit, state);
   const feedback = obj(root.promptFeedback);
   const block = str(feedback?.blockReason);
   if (block) state.blocked = block;
+  if (obj(root.usageMetadata)) state.sawUsage = true;
   state.usage = usageFrom(root.usageMetadata, state.usage);
 }
 
@@ -504,7 +516,10 @@ export const geminiAdapter: Adapter = {
       headers,
       body,
       streamIdleTimeoutMs: effective.streamIdleTimeoutMs,
+      bodyIdleTimeoutMs: effective.bodyIdleTimeoutMs,
       connectTimeoutMs: effective.connectTimeoutMs,
+      maxEventBytes: effective.maxEventBytes,
+      maxResponseBytes: effective.maxResponseBytes,
       retry: effective.retry,
       provider: effective.providerId,
       model: effective.id,
@@ -523,8 +538,12 @@ export const geminiAdapter: Adapter = {
     const handle = await openStream(spec);
     const contentType = handle.response.headers.get('content-type') ?? '';
     if (!contentType.includes('text/event-stream')) {
-      const text = await handle.response.text().catch(() => '');
-      handle.close();
+      let text = '';
+      try {
+        text = await readResponseText(handle.response, spec);
+      } finally {
+        handle.close();
+      }
       ctx.onRawEvent?.(text);
       let json: unknown;
       try {
@@ -537,19 +556,47 @@ export const geminiAdapter: Adapter = {
     }
 
     const state = emptyState();
-    const onEvent = (event: RawEvent): void => {
+    // Gemini normally puts finishReason and usageMetadata in the same frame,
+    // but some proxies split them. Keep reading one extra data frame (or until
+    // a short grace timer fires) so a usage-only frame is not lost.
+    let finishTimer: NodeJS.Timeout | undefined;
+    const armFinishTimer = (): void => {
+      if (finishTimer) return;
+      finishTimer = setTimeout(() => {
+        finishTimer = undefined;
+        handle.close();
+      }, 1_000);
+      finishTimer.unref?.();
+    };
+    const clearFinishTimer = (): void => {
+      if (finishTimer) clearTimeout(finishTimer);
+      finishTimer = undefined;
+    };
+    const onEvent = (event: RawEvent): boolean => {
       ctx.onRawEvent?.(event.data);
-      if (event.data === '[DONE]') return;
+      if (event.data === '[DONE]') return false;
       let data: unknown;
       try {
         data = JSON.parse(event.data) as unknown;
       } catch {
-        return;
+        return true;
       }
+      const wasFinishing = state.finishReason !== undefined;
       const root = obj(data);
       if (root) processRoot(root, emit, state);
+      if (!state.finishReason) return true;
+      if (state.sawUsage || wasFinishing) {
+        clearFinishTimer();
+        return false;
+      }
+      armFinishTimer();
+      return true;
     };
-    await readSse(handle, { ...spec }, onEvent);
+    try {
+      await readSse(handle, { ...spec }, onEvent);
+    } finally {
+      clearFinishTimer();
+    }
     finalize(emit, state);
   },
 };

@@ -50,6 +50,8 @@ export interface Compat {
     systemPrompt?: 'field' | 'message';
     maxTokensField?: string;
     omitMaxTokens?: boolean;
+    /** Anthropic tool_use/tool_result pairing policy. Defaults to `error`. */
+    toolPairing?: 'error' | 'drop';
 }
 export interface ProviderConfig {
     id: string;
@@ -73,8 +75,13 @@ export interface ProviderConfig {
     fieldMap?: Record<string, string>;
     family?: string;
     maxConcurrent?: number;
+    maxBufferedEvents?: number;
     streamIdleTimeoutMs?: number;
+    /** Idle watchdog for non-SSE response bodies. Defaults to streamIdleTimeoutMs. */
+    bodyIdleTimeoutMs?: number;
     connectTimeoutMs?: number;
+    maxEventBytes?: number;
+    maxResponseBytes?: number;
     retry?: RetryPolicy;
     discover?: DiscoverConfig;
     embed?: EndpointMapping;
@@ -127,7 +134,17 @@ export interface ModelConfig {
 export interface GlobalDefaults {
     caching?: CachingMode;
     connectTimeoutMs?: number;
+    maxConcurrent?: number;
+    maxBufferedEvents?: number;
     streamIdleTimeoutMs?: number;
+    /** Idle watchdog for non-SSE response bodies. Defaults to streamIdleTimeoutMs. */
+    bodyIdleTimeoutMs?: number;
+    maxEventBytes?: number;
+    maxResponseBytes?: number;
+    /** Default model context window when neither family nor model declares one. */
+    contextWindow?: number;
+    /** Default model output cap when neither family nor model declares one. */
+    maxOutput?: number;
     retry?: RetryPolicy;
 }
 export interface LLMConfig {
@@ -434,6 +451,8 @@ export interface ChangeEvent {
     providers: string[];
     families: string[];
     models: string[];
+    /** Root-level changes such as `version`, `force` or `defaults`. */
+    global?: string[];
 }
 export interface LLM {
     chat(req: ChatRequest): Promise<ChatResult>;

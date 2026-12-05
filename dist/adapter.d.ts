@@ -19,7 +19,8 @@ export declare function mapStopReason(reason: string | null | undefined): StopRe
 export declare function str(value: unknown): string | undefined;
 export declare function num(value: unknown): number | undefined;
 export declare function obj(value: unknown): Record<string, unknown> | undefined;
-export declare function parseJson(text: string): unknown;
+/** Extract a human-readable error from a 200 response envelope. */
+export declare function errorEnvelope(value: unknown): string | undefined;
 /** Parse a base64 `data:` URL; returns undefined for non-data URLs or malformed values. */
 export declare function parseBase64DataUrl(value: string): {
     mediaType: string;

@@ -141,6 +141,7 @@ loadConfig(path: string, opts?): LLMConfig    // .json / .yaml / .yml
 | `family` | 无 | 端点默认家族 |
 | `maxConcurrent` | 不限制 | 超过后排队（M2 实现，M1 只校验） |
 | `streamIdleTimeoutMs` | `300000` | 两个流事件之间的最大间隔 |
+| `bodyIdleTimeoutMs` | 跟随 `streamIdleTimeoutMs` | 非流式响应体的空闲上限 |
 | `connectTimeoutMs` | `30000` | 建立连接超时 |
 | `retry` | `{ maxAttempts: 3, statuses: [429,500,502,503,504] }` | 只对这些状态与 `Retry-After` 生效 |
 | `discover` | 按接口内置 | `{ path, readPath }`，见 5.4 |
@@ -252,7 +253,7 @@ interface Diagnostic {
 2. **未声明不发**：家族/模型没声明的东西不发——`thinking`/`effort` 未声明 → 不发思考参数；`caching: auto | none` → 不发 `cache_control`；`deferLoading` 未声明 → 不发 `defer_loading`；`includeUsage: false` → 不发 `stream_options`；`promptCaching` 未声明 → 一个断点都不打。
 3. **非必需不发**：接口不要求的字段不出现——chat-completions 的 `max_tokens` 只在请求或 `defaults.maxTokens` 给出时发；`temperature` / `top_p` / `stop` / `seed` / `response_format` / `tool_choice` 未给就不发；`system` 为空串不发；`n` / `logprobs` 不在归一集合内，只能经 `extra` 显式传。
 
-**必需字段**：Anthropic Messages 的 `max_tokens` 是协议必需。取值顺序：请求 `maxTokens` → 模型/家族 `defaults.maxTokens` → `maxOutput`；三者都没有 → `INVALID_REQUEST`，**不臆造默认值**。
+**必需字段**：Anthropic Messages 的 `max_tokens` 是协议必需。取值顺序：请求 `maxTokens` → 模型/家族 `defaults.maxTokens` → `maxOutput`；`maxOutput` 未配置时使用库的默认值 65536，绝不省略该字段。
 
 **默认值**：只有配置 `defaults` 里写的值才会补，且只补调用方未给的字段；库不内置任何采样默认（temperature=1、top_p=1 这类一律不写）。
 
@@ -273,6 +274,7 @@ interface Diagnostic {
 | `systemPrompt` | `field` / `message` | system 是独立字段，还是首条 message |
 | `maxTokensField` | `max_tokens` / `max_completion_tokens` / `max_output_tokens` | 输出上限的字段名 |
 | `omitMaxTokens` | `boolean` | 显式不发送输出上限（网关不认该字段时） |
+| `toolPairing` | `error` / `drop` | Anthropic 未回答 `tool_use` 的策略；默认严格报错，`drop` 为兼容宽松模式 |
 
 `omitMaxTokens: true` 与"协议必需"冲突时（Anthropic Messages 必须有 `max_tokens`）在写入处拒绝，而不是发出一个注定被拒的请求。
 
@@ -424,7 +426,7 @@ type ErrorCode =
 ## 8. 传输与运行时语义
 
 - 只用 `fetch` + `AbortSignal`；SSE 用 `eventsource-parser` 分帧，只在数据帧上打点。
-- 超时：连接 `connectTimeoutMs`；流空闲 `streamIdleTimeoutMs`（两次事件之间）。
+- 超时：连接 `connectTimeoutMs`；流空闲 `streamIdleTimeoutMs`（两次事件之间）；非流式响应体空闲 `bodyIdleTimeoutMs`（默认跟随流空闲值）。
 - 重试：仅对配置的状态码，`maxAttempts` 次，指数退避并尊重 `Retry-After`；`400/401/403/404` 不重试。
 - 快照：每次请求解析并冻结一次有效配置（端口、凭据引用、能力），中途 `apply` 不影响在途请求。
 - 凭据：每个请求解析一次 `env`（`opts.env` 优先于 `process.env`），解析不到 → `MISSING_CREDENTIAL`，绝不未认证发请求。
@@ -448,11 +450,11 @@ type ErrorCode =
 - 流：`message_start` / `content_block_start` / `content_block_delta`（`text_delta`、`input_json_delta`、`thinking_delta`、`signature_delta`）/ `message_delta`（`stop_reason`、`usage`）/ `message_stop` / `ping`；`redacted_thinking` 在 `content_block_start.data` 中整体返回，`content_block_stop` 归并为 `thinking_end` 并带 `block`。
 - 末尾 `toolChanges` 在请求校验阶段检查工具名必须出现在 `tools` 中。
 - 缓存：`caching: explicit` 时在 system、工具声明（最后一个）、末条消息打 `cache_control: {type:'ephemeral'}`，最多 4 个；`auto` 不发。
-- 工具配对修复：丢弃已无结果的调用、重复 id 折叠、无人回答的调用补占位结果、并行结果合并为一个 user 回合。
+- 工具配对：默认无 `tool_result` 的 `tool_use` 报 `INVALID_REQUEST`；`compat.toolPairing: drop` 时丢弃无结果/孤立/重复项，并行结果合并为一个 user 回合。
 
 ### 9.3 `openai-responses`（M2）
 
-`input` 扁平 item 列表、`function_call`/`function_call_output`、`reasoning` item 回放、`max_output_tokens` 必发。`promptCacheOptions` 映射为 `prompt_cache_options`，`promptCacheKey` 映射为 `prompt_cache_key`，文本块的 `promptCacheBreakpoint` 映射为 `prompt_cache_breakpoint`；`prewarm` 的空输出不判 `EMPTY_RESPONSE`。
+`input` 扁平 item 列表、`function_call`/`function_call_output`、`reasoning` item 回放；`max_output_tokens` 在配置了请求或 defaults 时发送。`promptCacheOptions` 映射为 `prompt_cache_options`，`promptCacheKey` 映射为 `prompt_cache_key`，文本块的 `promptCacheBreakpoint` 映射为 `prompt_cache_breakpoint`；`prewarm` 的空输出不判 `EMPTY_RESPONSE`。
 
 ### 9.4 `gemini-generate-content`（M4）
 
@@ -507,7 +509,7 @@ presets/
 
 **M1（已实现 ✅）**
 
-- 配置：schema、`loadConfig`、三层解析、`family.match`、模型寻址（`provider/model` + `aliases`）、**按模型覆盖 `interfaceType`/`baseUrl`**、**`models` 补丁语义**、**`compat` 三项**、诊断、`apply/save/describe/validate`、`schema` 导出；`apply` 对未改动坏条目容忍、对新增/修改条目写入处拒绝。
+- 配置：schema、`loadConfig`、三层解析、`family.match`、模型寻址（`provider/model` + `aliases`）、**按模型覆盖 `interfaceType`/`baseUrl`**、**`models` 补丁语义**、**`compat` 四项**、诊断、`apply/save/describe/validate`、`schema` 导出；`apply` 对未改动坏条目容忍、对新增/修改条目写入处拒绝。
 - 接口：`openai-chat-completions`、`anthropic-messages` 全量（流式、工具、usage、缓存、deferLoading），并落实 4.10 的"不瞎传"字段集合。
 - 传输：超时、取消、有限重试、SSE 分帧。
 - 接口方法：`chat` / `chatStream` / `models` / `model` / `providers` / `discover`。

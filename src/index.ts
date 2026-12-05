@@ -12,7 +12,7 @@ import { geminiAdapter } from './gemini.ts';
 import { openaiChatAdapter } from './openai-chat.ts';
 import { responsesAdapter } from './responses.ts';
 import { selectArray, selectPath } from './paths.ts';
-import { buildHeaders, resolveApiKey } from './params.ts';
+import { buildHeaders, PROTECTED_BODY_KEYS, resolveApiKey } from './params.ts';
 import { requestJson } from './transport.ts';
 import { joinUrl, num, obj, parseBase64DataUrl, str } from './adapter.ts';
 import type {
@@ -46,18 +46,49 @@ import type {
 const EMPTY_USAGE: Usage = { inputTokens: 0, outputTokens: 0, cacheRead: 0, cacheWrite: 0 };
 
 class Queue<T> {
-  private readonly items: T[] = [];
+  private items: T[] = [];
+  private head = 0;
   private waiters: (() => void)[] = [];
   private ended = false;
+  private cancelled = false;
+  private maxItems = 0;
+  private overflowItem?: () => T;
+  private onOverflow?: () => void;
+
+  constructor(private readonly onCancel?: () => void) {}
+
+  setOverflow(maxItems: number, overflowItem: () => T, onOverflow?: () => void): void {
+    this.maxItems = maxItems;
+    this.overflowItem = overflowItem;
+    this.onOverflow = onOverflow;
+  }
 
   push(item: T): void {
     if (this.ended) return;
+    if (this.maxItems > 0 && this.items.length - this.head >= this.maxItems && this.overflowItem) {
+      this.ended = true;
+      this.items.push(this.overflowItem());
+      try { this.onOverflow?.(); } catch { /* aborting is best-effort */ }
+      this.wake();
+      return;
+    }
     this.items.push(item);
     this.wake();
   }
 
   end(): void {
+    if (this.ended) return;
     this.ended = true;
+    this.wake();
+  }
+
+  cancel(): void {
+    if (this.ended) return;
+    this.cancelled = true;
+    this.ended = true;
+    this.items = [];
+    this.head = 0;
+    try { this.onCancel?.(); } catch { /* cancellation must not mask the original error */ }
     this.wake();
   }
 
@@ -67,47 +98,151 @@ class Queue<T> {
     for (const wake of waiters) wake();
   }
 
+  private take(): T | undefined {
+    if (this.head >= this.items.length) {
+      this.items = [];
+      this.head = 0;
+      return undefined;
+    }
+    const item = this.items[this.head];
+    this.head += 1;
+    if (this.head > 1024 && this.head * 2 >= this.items.length) {
+      this.items = this.items.slice(this.head);
+      this.head = 0;
+    }
+    return item;
+  }
+
   async *[Symbol.asyncIterator](): AsyncGenerator<T> {
-    for (;;) {
-      const item = this.items.shift();
-      if (item !== undefined) {
-        yield item;
-        continue;
+    try {
+      for (;;) {
+        const item = this.take();
+        if (item !== undefined) {
+          yield item;
+          continue;
+        }
+        if (this.ended) return;
+        await new Promise<void>((resolve) => this.waiters.push(resolve));
       }
-      if (this.ended) return;
-      await new Promise<void>((resolve) => this.waiters.push(resolve));
+    } finally {
+      // A consumer that stops early (break/return/throw) must abort the upstream
+      // request instead of leaving it running in the background.
+      if (!this.ended && !this.cancelled) this.cancel();
     }
   }
 }
 
-function diagnosticsOf(state: ConfigState): Diagnostic[] {
-  const out: Diagnostic[] = [...state.globalDiagnostics];
-  for (let index = 0; index < state.providers().length; index += 1) {
-    const provider = state.providers()[index]!;
-    if (provider.enabled === false) continue;
+function validateRequestShape(request: ChatRequest): void {
+  const fail = (message: string): never => {
+    throw new LLMError('INVALID_REQUEST', message);
+  };
+  if (request === null || typeof request !== 'object' || Array.isArray(request)) fail('请求必须是对象');
+  if (typeof request.model !== 'string' || request.model.trim().length === 0) fail('model 必须是非空字符串');
+  if (request.provider !== undefined && typeof request.provider !== 'string') fail('provider 必须是字符串');
+  if (request.system !== undefined && typeof request.system !== 'string') fail('system 必须是字符串');
+  if (request.systemSuffix !== undefined && typeof request.systemSuffix !== 'string') fail('systemSuffix 必须是字符串');
+  const rawBody = (request as { rawBody?: unknown }).rawBody;
+  if (rawBody !== undefined && (rawBody === null || typeof rawBody !== 'object' || Array.isArray(rawBody))) {
+    fail('rawBody 必须是对象');
   }
-  for (const view of state.views()) {
-    for (const diagnostic of view.diagnostics) {
-      if (!out.some((d) => d.path === diagnostic.path && d.message === diagnostic.message)) out.push(diagnostic);
+  const hasRawBody = rawBody !== undefined;
+  if (!hasRawBody) {
+    if (!Array.isArray(request.messages)) fail('messages 必须是数组');
+    for (const [index, message] of request.messages.entries()) {
+      if (message === null || typeof message !== 'object' || Array.isArray(message)) fail(`messages[${index}] 必须是对象`);
+      const role = (message as { role?: unknown }).role;
+      if (role !== 'user' && role !== 'assistant' && role !== 'tool' && role !== 'system') {
+        fail(`messages[${index}].role 不支持 ${String(role)}`);
+      }
+      const content = (message as { content?: unknown }).content;
+      if (content !== undefined && typeof content !== 'string' && !Array.isArray(content)) {
+        fail(`messages[${index}].content 必须是字符串或内容块数组`);
+      }
+      if ((role === 'user' || role === 'tool') && content === undefined) {
+        fail(`messages[${index}].content 不能为空`);
+      }
+      if (role === 'tool' && typeof (message as { toolCallId?: unknown }).toolCallId !== 'string') {
+        fail(`messages[${index}].toolCallId 必须是字符串`);
+      }
+      if (role === 'assistant') {
+        const calls = (message as { toolCalls?: unknown }).toolCalls;
+        if (calls !== undefined && !Array.isArray(calls)) fail(`messages[${index}].toolCalls 必须是数组`);
+      }
+      if (role === 'system') {
+        const changes = (message as { toolChanges?: unknown }).toolChanges;
+        if (changes !== undefined && (changes === null || typeof changes !== 'object' || Array.isArray(changes))) {
+          fail(`messages[${index}].toolChanges 必须是对象`);
+        }
+        const output = (message as { outputConfig?: unknown }).outputConfig;
+        if (output !== undefined && (output === null || typeof output !== 'object' || Array.isArray(output))) {
+          fail(`messages[${index}].outputConfig 必须是对象`);
+        }
+      }
+    }
+  } else if (request.messages !== undefined && !Array.isArray(request.messages)) {
+    fail('messages 必须是数组');
+  }
+  const maxTokens = (request as { maxTokens?: unknown }).maxTokens;
+  if (maxTokens !== undefined && (typeof maxTokens !== 'number' || !Number.isSafeInteger(maxTokens) || maxTokens <= 0)) {
+    fail('maxTokens 必须是正整数');
+  }
+  for (const key of ['temperature', 'topP', 'topK'] as const) {
+    const value = (request as Record<string, unknown>)[key];
+    if (value !== undefined && (typeof value !== 'number' || !Number.isFinite(value))) fail(`${key} 必须是有限数字`);
+  }
+  if (request.cacheBreakpoints !== undefined &&
+      (!Array.isArray(request.cacheBreakpoints) || request.cacheBreakpoints.some((id) => typeof id !== 'string'))) {
+    fail('cacheBreakpoints 必须是字符串数组');
+  }
+  if (request.extra !== undefined && (request.extra === null || typeof request.extra !== 'object' || Array.isArray(request.extra))) {
+    fail('extra 必须是对象');
+  }
+  for (const key of Object.keys(request.extra ?? {})) {
+    if (PROTECTED_BODY_KEYS.includes(key)) fail(`extra 不允许覆盖核心字段 ${key}`);
+  }
+  if (request.tools !== undefined && !Array.isArray(request.tools)) fail('tools 必须是数组');
+  for (const [index, tool] of (request.tools ?? []).entries()) {
+    if (tool === null || typeof tool !== 'object' || Array.isArray(tool)) fail(`tools[${index}] 必须是对象`);
+    if (typeof (tool as { name?: unknown }).name !== 'string' || (tool as { name: string }).name.length === 0) {
+      fail(`tools[${index}].name 必须是非空字符串`);
+    }
+    const parameters = (tool as { parameters?: unknown }).parameters;
+    if (parameters === null || typeof parameters !== 'object' || Array.isArray(parameters)) {
+      fail(`tools[${index}].parameters 必须是对象`);
     }
   }
+  if (request.deferredTools !== undefined &&
+      (!Array.isArray(request.deferredTools) || request.deferredTools.some((name) => typeof name !== 'string'))) {
+    fail('deferredTools 必须是字符串数组');
+  }
+}
+
+function diagnosticsOf(state: ConfigState): Diagnostic[] {
+  const out: Diagnostic[] = [];
+  const seen = new Set<string>();
+  const add = (diagnostic: Diagnostic): void => {
+    const key = `${diagnostic.path}\u0000${diagnostic.message}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push(diagnostic);
+  };
+  for (const diagnostic of state.globalDiagnostics) add(diagnostic);
+  for (const view of state.views()) {
+    for (const diagnostic of view.diagnostics) add(diagnostic);
+  }
   for (const family of state.raw.families ?? []) {
-    const probe = (family.match ?? []).map((pattern) => pattern.replace(/^\^|\$$/g, '')).find((value) => value.length > 0) ?? family.id;
+    // Regex/anchored patterns cannot be represented by a literal probe; trying
+    // to strip regex syntax produces false NO_MATCH diagnostics.
+    const probe = (family.match ?? []).find((pattern) => !/[\\^$.*+?()[\]{}|]/.test(pattern));
+    if (!probe) continue;
     try {
       const effective = state.resolve(probe, family.provider);
-      for (const diagnostic of effective.diagnostics) {
-        if (!out.some((d) => d.path === diagnostic.path && d.message === diagnostic.message)) out.push(diagnostic);
-      }
+      for (const diagnostic of effective.diagnostics) add(diagnostic);
     } catch {
       // resolution failure is reported by the probe itself through views/global diagnostics
     }
   }
   return out;
-}
-
-function applyEnv(env: Record<string, string | undefined> | undefined, reference: string): string | undefined {
-  if (!env) return process.env[reference];
-  return env[reference];
 }
 
 function aggregate(events: AsyncIterable<LLMEvent>, opts: { allowEmpty?: boolean } = {}): Promise<ChatResult> {
@@ -118,6 +253,7 @@ function aggregate(events: AsyncIterable<LLMEvent>, opts: { allowEmpty?: boolean
     let signature: string | undefined;
     let redacted: string | undefined;
     let encrypted: string | undefined;
+    let thinkingItem: Record<string, unknown> | undefined;
     const thinkingBlocks: ThinkingBlock[] = [];
     const toolCalls: ToolCall[] = [];
     let usage: Usage = { ...EMPTY_USAGE };
@@ -142,6 +278,7 @@ function aggregate(events: AsyncIterable<LLMEvent>, opts: { allowEmpty?: boolean
           if (event.signature !== undefined) signature = event.signature;
           redacted = event.redacted ?? redacted;
           encrypted = event.encrypted ?? encrypted;
+          thinkingItem = event.item ?? thinkingItem;
           break;
         case 'tool_call':
           toolCalls.push({
@@ -180,6 +317,7 @@ function aggregate(events: AsyncIterable<LLMEvent>, opts: { allowEmpty?: boolean
       thinkingBlocks.length === 0 &&
       !signature &&
       !redacted &&
+      !thinkingItem &&
       toolCalls.length === 0
     ) {
       throw new LLMError('EMPTY_RESPONSE', '模型返回了空响应');
@@ -187,7 +325,7 @@ function aggregate(events: AsyncIterable<LLMEvent>, opts: { allowEmpty?: boolean
     return {
       text,
       ...(textSignature ? { textSignature } : {}),
-      ...(effectiveThinking || thinkingBlocks.length > 0 || signature || redacted || encrypted
+      ...(effectiveThinking || thinkingBlocks.length > 0 || signature || redacted || encrypted || thinkingItem
         ? {
             thinking: {
               text: effectiveThinking,
@@ -195,6 +333,7 @@ function aggregate(events: AsyncIterable<LLMEvent>, opts: { allowEmpty?: boolean
               ...(redacted ? { redacted } : {}),
               ...(thinkingBlocks.length > 0 ? { blocks: thinkingBlocks } : {}),
               ...(encrypted ? { encrypted } : {}),
+              ...(thinkingItem ? { item: thinkingItem } : {}),
             },
           }
         : {}),
@@ -236,18 +375,37 @@ export function createLLM(input: LLMConfig | unknown, opts: CreateOptions = {}):
     return current;
   }
 
-  async function acquire(provider: string, limit: number | undefined): Promise<void> {
+  async function acquire(provider: string, limit: number | undefined, signal?: AbortSignal): Promise<void> {
     if (!limit || limit <= 0) return;
     const counters = statsFor(provider);
     while ((active.get(provider) ?? 0) >= limit) {
+      if (signal?.aborted) throw new LLMError('ABORTED', '请求在排队时已取消');
       counters.queued += 1;
-      await new Promise<void>((resolve) => {
-        const queue = waiting.get(provider) ?? [];
-        queue.push(resolve);
-        waiting.set(provider, queue);
-      });
-      counters.queued = Math.max(0, counters.queued - 1);
+      let queued = false;
+      try {
+        await new Promise<void>((resolve, reject) => {
+          const queue = waiting.get(provider) ?? [];
+          const entry = (): void => {
+            signal?.removeEventListener('abort', onAbort);
+            resolve();
+          };
+          const onAbort = (): void => {
+            const index = queue.indexOf(entry);
+            if (index >= 0) queue.splice(index, 1);
+            if (queue.length === 0) waiting.delete(provider);
+            reject(new LLMError('ABORTED', '请求在排队时已取消'));
+          };
+          queue.push(entry);
+          waiting.set(provider, queue);
+          queued = true;
+          signal?.addEventListener('abort', onAbort, { once: true });
+          if (signal?.aborted) onAbort();
+        });
+      } finally {
+        if (queued) counters.queued = Math.max(0, counters.queued - 1);
+      }
     }
+    if (signal?.aborted) throw new LLMError('ABORTED', '请求在排队时已取消');
     const next = (active.get(provider) ?? 0) + 1;
     active.set(provider, next);
     counters.active = next;
@@ -369,6 +527,21 @@ export function createLLM(input: LLMConfig | unknown, opts: CreateOptions = {}):
         model: effective.id,
       });
     }
+    const toolNames = new Set((request.tools ?? []).map((tool) => tool.name));
+    for (const name of request.deferredTools ?? []) {
+      if (!toolNames.has(name)) {
+        throw new LLMError('INVALID_REQUEST', `deferredTools 引用了未声明的工具 ${name}`, {
+          provider: effective.providerId,
+          model: effective.id,
+        });
+      }
+    }
+    if (request.deferredTools?.length && !request.tools?.length) {
+      throw new LLMError('INVALID_REQUEST', 'deferredTools 需要同时提供 tools', {
+        provider: effective.providerId,
+        model: effective.id,
+      });
+    }
     if (effective.interfaceType !== 'openai-responses' && request.tools?.some((tool) => tool.async === true)) {
       throw new LLMError('UNSUPPORTED_FEATURE', '异步工具只在 openai-responses 上可用', {
         provider: effective.providerId,
@@ -408,8 +581,23 @@ export function createLLM(input: LLMConfig | unknown, opts: CreateOptions = {}):
         model: effective.id,
       });
     }
-    if (request.serverWebSearch === true && effective.interfaceType === 'gemini-generate-content') {
-      throw new LLMError('UNSUPPORTED_FEATURE', 'Gemini 原生线暂未映射 serverWebSearch（built-in tools）', {
+    if (request.serverWebSearch === true) {
+      if (effective.interfaceType === 'gemini-generate-content') {
+        throw new LLMError('UNSUPPORTED_FEATURE', 'Gemini 原生线暂未映射 serverWebSearch（built-in tools）', {
+          provider: effective.providerId,
+          model: effective.id,
+        });
+      }
+      if (effective.interfaceType !== 'openai-responses') {
+        throw new LLMError('UNSUPPORTED_FEATURE', 'serverWebSearch 只在 openai-responses 上可用', {
+          provider: effective.providerId,
+          model: effective.id,
+        });
+      }
+    }
+    if (effective.interfaceType === 'openai-responses' &&
+        (request.deferredTools?.length || request.tools?.some((tool) => tool.deferLoading))) {
+      throw new LLMError('UNSUPPORTED_FEATURE', 'Responses API 不支持延迟加载工具', {
         provider: effective.providerId,
         model: effective.id,
       });
@@ -422,6 +610,31 @@ export function createLLM(input: LLMConfig | unknown, opts: CreateOptions = {}):
         provider: effective.providerId,
         model: effective.id,
       });
+    }
+    for (const message of request.messages) {
+      if (!Array.isArray(message.content)) continue;
+      for (const part of message.content) {
+        if (part.type !== 'text' || !part.promptCacheBreakpoint) continue;
+        const breakpoint = part.promptCacheBreakpoint;
+        if (breakpoint === null || typeof breakpoint !== 'object') {
+          throw new LLMError('INVALID_REQUEST', 'promptCacheBreakpoint 必须是对象', {
+            provider: effective.providerId,
+            model: effective.id,
+          });
+        }
+        if (breakpoint.mode !== 'explicit') {
+          throw new LLMError('INVALID_REQUEST', 'promptCacheBreakpoint.mode 只支持 explicit', {
+            provider: effective.providerId,
+            model: effective.id,
+          });
+        }
+        if (breakpoint.ttl !== undefined && breakpoint.ttl !== '30m' && breakpoint.ttl !== '12h') {
+          throw new LLMError('INVALID_REQUEST', `promptCacheBreakpoint.ttl 不支持 ${String(breakpoint.ttl)}`, {
+            provider: effective.providerId,
+            model: effective.id,
+          });
+        }
+      }
     }
     if (request.promptCacheKey !== undefined) {
       if (effective.interfaceType !== 'openai-responses') {
@@ -492,8 +705,8 @@ export function createLLM(input: LLMConfig | unknown, opts: CreateOptions = {}):
           force: state.raw.force ?? false,
           upstream: candidate.id,
           interfaceType: provider.interfaceType,
-          contextWindow: candidate.contextWindow ?? 256_000,
-          maxOutput: candidate.maxOutput ?? 65_536,
+          contextWindow: candidate.contextWindow ?? state.raw.defaults?.contextWindow ?? 256_000,
+          maxOutput: candidate.maxOutput ?? state.raw.defaults?.maxOutput ?? 65_536,
           capabilities: {},
           defaults: {},
           caching: state.raw.defaults?.caching ?? 'auto',
@@ -534,7 +747,10 @@ export function createLLM(input: LLMConfig | unknown, opts: CreateOptions = {}):
       headers,
       body,
       streamIdleTimeoutMs: effective.streamIdleTimeoutMs,
+      bodyIdleTimeoutMs: effective.bodyIdleTimeoutMs,
       connectTimeoutMs: effective.connectTimeoutMs,
+      maxEventBytes: effective.maxEventBytes,
+      maxResponseBytes: effective.maxResponseBytes,
       retry: effective.retry,
       provider: effective.providerId,
       model: effective.id,
@@ -542,8 +758,14 @@ export function createLLM(input: LLMConfig | unknown, opts: CreateOptions = {}):
       ...(opts.fetch ? { fetch: opts.fetch } : {}),
       ...(signal ? { signal } : {}),
     };
-    const { json } = await requestJson(spec);
-    return { json };
+    const limit = effective.maxConcurrent;
+    await acquire(effective.providerId, limit, signal);
+    try {
+      const { json } = await requestJson(spec);
+      return { json };
+    } finally {
+      release(effective.providerId);
+    }
   }
 
   function usageOf(json: unknown): Usage {
@@ -568,17 +790,27 @@ export function createLLM(input: LLMConfig | unknown, opts: CreateOptions = {}):
       for (const id of before.keys()) if (!after.has(id)) out.push(`${section}:${id}:remove`);
       for (const [id, json] of after) if (before.get(id) !== undefined && before.get(id) !== json) out.push(`${section}:${id}:update`);
     }
+    if (JSON.stringify({ version: previous.version, force: previous.force, defaults: previous.defaults }) !==
+        JSON.stringify({ version: next.version, force: next.force, defaults: next.defaults })) {
+      out.push('config:global:update');
+    }
     return out;
   }
 
   function eventsFor(request: ChatRequest, streamOpts: ChatStreamOptions, stream: boolean): AsyncIterable<LLMEvent> {
-      const queue = new Queue<LLMEvent>();
-      const snapshot = state;
-      const signal = request.signal && streamOpts.signal
-        ? AbortSignal.any([request.signal, streamOpts.signal])
-        : (streamOpts.signal ?? request.signal);
+    const controller = new AbortController();
+    const queue = new Queue<LLMEvent>(() => controller.abort(new Error('stream cancelled')));
+    const snapshot = state;
+    const requestSignal = (request as ChatRequest | null | undefined)?.signal;
+    const signals = [controller.signal, ...(requestSignal ? [requestSignal] : []), ...(streamOpts.signal ? [streamOpts.signal] : [])];
+    const signal = signals.length === 1 ? signals[0] : AbortSignal.any(signals);
+    let started = false;
+    const start = (): void => {
+      if (started) return;
+      started = true;
       void (async () => {
         try {
+          validateRequestShape(request);
           const effective = snapshot.resolve(request.model, request.provider);
           if (effective.state === 'error') {
             throw new LLMError('INVALID_CONFIG', effective.diagnostics.map((d) => `${d.path}: ${d.message}`).join('; '), {
@@ -586,21 +818,34 @@ export function createLLM(input: LLMConfig | unknown, opts: CreateOptions = {}):
               model: effective.id,
             });
           }
-          validateRequest(effective, request);
+          if (!request.rawBody) validateRequest(effective, request);
+          if (effective.maxBufferedEvents > 0) {
+            queue.setOverflow(
+              effective.maxBufferedEvents,
+              () => ({
+                type: 'error',
+                error: new LLMError('TRANSPORT', `事件缓冲区超过 ${effective.maxBufferedEvents} 条上限`, {
+                  provider: effective.providerId,
+                  model: effective.id,
+                }),
+              }),
+              () => controller.abort(new Error('event buffer overflow')),
+            );
+          }
           const adapter = adapterFor(effective);
-          const limit = effective.provider.maxConcurrent;
-          await acquire(effective.providerId, limit);
+          const limit = effective.maxConcurrent;
+          await acquire(effective.providerId, limit, signal);
           try {
             await adapter.run(
-            {
-              effective,
-              request,
-              stream,
-              env: opts.env,
-              ...(opts.fetch ? { fetch: opts.fetch } : {}),
-              ...(signal ? { signal } : {}),
-              ...(streamOpts.onRawEvent ? { onRawEvent: streamOpts.onRawEvent } : {}),
-            },
+              {
+                effective,
+                request,
+                stream,
+                env: opts.env,
+                ...(opts.fetch ? { fetch: opts.fetch } : {}),
+                ...(signal ? { signal } : {}),
+                ...(streamOpts.onRawEvent ? { onRawEvent: streamOpts.onRawEvent } : {}),
+              },
               (event) => queue.push(event),
             );
           } finally {
@@ -612,12 +857,19 @@ export function createLLM(input: LLMConfig | unknown, opts: CreateOptions = {}):
           queue.end();
         }
       })();
-      return queue;
+    };
+    return {
+      [Symbol.asyncIterator]() {
+        start();
+        return queue[Symbol.asyncIterator]();
+      },
+    };
   }
 
+  let schemaCache: unknown;
   const llm: LLM = {
     async chat(request: ChatRequest): Promise<ChatResult> {
-      return aggregate(eventsFor(request, {}, false), { allowEmpty: request.promptCacheOptions?.prewarm === true });
+      return aggregate(eventsFor(request, {}, false), { allowEmpty: request?.promptCacheOptions?.prewarm === true });
     },
 
     chatStream(request: ChatRequest, streamOpts: ChatStreamOptions = {}): AsyncIterable<LLMEvent> {
@@ -632,7 +884,9 @@ export function createLLM(input: LLMConfig | unknown, opts: CreateOptions = {}):
       const declared = (state.raw.models ?? []).some((item) => item.id === id || (item.aliases ?? []).includes(id));
       const found = discoveredViews().find((view) => view.id === id && (!provider || view.provider === provider));
       if (found && !declared) return found;
-      return state.modelView(id, provider) ?? found;
+      const view = state.modelView(id, provider) ?? found;
+      if (view && provider && view.provider !== provider) return undefined;
+      return view;
     },
 
     providers(): ProviderView[] {
@@ -674,12 +928,19 @@ export function createLLM(input: LLMConfig | unknown, opts: CreateOptions = {}):
       if (blocking.length > 0) return { ok: false, changed: [], diagnostics };
       config = parsedConfig.config;
       state = candidateState;
-      const event: ChangeEvent = { providers: [], families: [], models: [] };
+      discovered.clear();
+      const event: ChangeEvent = { providers: [], families: [], models: [], global: [] };
       for (const item of delta) {
+        if (item.startsWith('config:')) {
+          event.global!.push(item);
+          continue;
+        }
         const [section] = item.split(':') as ['providers' | 'families' | 'models'];
         event[section].push(item);
       }
-      for (const listener of listeners) listener(event);
+      for (const listener of listeners) {
+        try { listener(event); } catch { /* config is already applied; a bad listener must not roll it back */ }
+      }
       return { ok: true, changed: delta, diagnostics };
     },
 
@@ -696,10 +957,20 @@ export function createLLM(input: LLMConfig | unknown, opts: CreateOptions = {}):
     async discover(providerId: string): Promise<ModelCandidate[]> {
       const provider = state.providers().find((p) => p.id === providerId);
       if (!provider) throw new LLMError('INVALID_CONFIG', `provider 不存在：${providerId}`);
+      if (provider.enabled === false) throw new LLMError('INVALID_CONFIG', `provider 已停用：${providerId}`);
       const effective = state.resolve(
         (state.raw.models ?? []).find((m) => m.provider === providerId)?.id ?? `${providerId}/discover`,
         providerId,
       );
+      const discoveryErrors = effective.diagnostics.filter(
+        (diagnostic) => diagnostic.severity === 'error' && diagnostic.code !== 'NO_MATCH' && diagnostic.code !== 'AMBIGUOUS_MATCH',
+      );
+      if (discoveryErrors.length > 0) {
+        throw new LLMError('INVALID_CONFIG', discoveryErrors.map((d) => `${d.path}: ${d.message}`).join('; '), {
+          provider: effective.providerId,
+          model: effective.id,
+        });
+      }
       const apiKey = resolveApiKey(effective, opts.env);
       const headers = buildHeaders(effective, apiKey);
       const path = provider.discover?.path ?? '/models';
@@ -709,15 +980,23 @@ export function createLLM(input: LLMConfig | unknown, opts: CreateOptions = {}):
         method: 'GET',
         headers,
         streamIdleTimeoutMs: effective.streamIdleTimeoutMs,
+        bodyIdleTimeoutMs: effective.bodyIdleTimeoutMs,
         connectTimeoutMs: effective.connectTimeoutMs,
+        maxEventBytes: effective.maxEventBytes,
+        maxResponseBytes: effective.maxResponseBytes,
         retry: effective.retry,
         provider: providerId,
         model: effective.id,
         errors: effective.errors,
         ...(opts.fetch ? { fetch: opts.fetch } : {}),
       };
-      const { json, text } = await requestJson(spec);
-      void text;
+      await acquire(providerId, effective.maxConcurrent);
+      let json: unknown;
+      try {
+        ({ json } = await requestJson(spec));
+      } finally {
+        release(providerId);
+      }
       return readCandidates(json, provider.discover?.readPath, {
         stripModelsPrefix: provider.interfaceType === 'gemini-generate-content',
       });
@@ -792,7 +1071,9 @@ export function createLLM(input: LLMConfig | unknown, opts: CreateOptions = {}):
       return out;
     },
 
-    schema: configJsonSchema(),
+    get schema() {
+      return schemaCache ??= configJsonSchema();
+    },
   };
 
   return llm;

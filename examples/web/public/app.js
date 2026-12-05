@@ -12,6 +12,10 @@ function setStatus(text, kind = 'muted') {
   $('status').style.color = kind === 'error' ? 'var(--danger)' : kind === 'ok' ? 'var(--ok)' : 'var(--muted)';
 }
 
+const escapeHtml = (value) => String(value).replace(/[&<>"']/g, (char) => ({
+  '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+}[char]));
+
 function renderDiagnostics(diagnostics) {
   const list = $('diagnostics');
   list.innerHTML = '';
@@ -38,7 +42,7 @@ function renderModels(state) {
   const rows = state.models.length ? state.models : [];
   for (const model of rows) {
     const tr = document.createElement('tr');
-    tr.innerHTML = `<td>${model.id}</td><td>${model.provider}</td><td>${model.interfaceType}</td><td>${model.contextWindow}</td><td>${model.source}</td><td class="${model.state === 'ok' ? 'state-ok' : 'state-error'}">${model.state}</td>`;
+    tr.innerHTML = `<td>${escapeHtml(model.id)}</td><td>${escapeHtml(model.provider)}</td><td>${escapeHtml(model.interfaceType)}</td><td>${escapeHtml(model.contextWindow)}</td><td>${escapeHtml(model.source)}</td><td class="${model.state === 'ok' ? 'state-ok' : 'state-error'}">${escapeHtml(model.state)}</td>`;
     body.append(tr);
     const option = document.createElement('option');
     option.value = model.id;
@@ -104,6 +108,7 @@ $('apply').addEventListener('click', async () => {
     renderDiagnostics(result.diagnostics ?? []);
     if (result.ok) {
       setStatus(`已应用：${result.changed.join(', ') || '无变化'}`, 'ok');
+      editorDirty = false;
       await loadState();
     } else {
       setStatus('应用失败，旧配置保持不变', 'error');
@@ -112,9 +117,21 @@ $('apply').addEventListener('click', async () => {
 });
 
 $('save').addEventListener('click', async () => {
-  const response = await fetch('/api/save', { method: 'POST' });
-  const result = await response.json();
-  setStatus(result.ok ? `已写回 ${result.configPath}` : '写回失败', result.ok ? 'ok' : 'error');
+  try {
+    const config = readEditor();
+    const response = await fetch('/api/save', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ config }),
+    });
+    const result = await response.json();
+    if (result.diagnostics) renderDiagnostics(result.diagnostics);
+    setStatus(result.ok ? `已写回 ${result.configPath}` : '写回失败', result.ok ? 'ok' : 'error');
+    if (result.ok) {
+      editorDirty = false;
+      await loadState();
+    }
+  } catch { /* readEditor already reported the error */ }
 });
 
 $('discover').addEventListener('click', async () => {
@@ -137,7 +154,10 @@ $('discover').addEventListener('click', async () => {
           const config = JSON.parse($('editor').value);
           config.models = config.models ?? [];
           if (!config.models.some((model) => model.id === candidate.id)) {
-            config.models.push({ id: candidate.id, provider });
+            const family = (config.families ?? []).find((item) =>
+              (item.match ?? []).some((pattern) => !/[\\^$.*+?()[\]{}|]/.test(pattern) && candidate.id.startsWith(pattern)),
+            );
+            config.models.push({ id: candidate.id, provider, ...(family ? { family: family.id } : {}) });
             $('editor').value = JSON.stringify(config, null, 2);
             editorDirty = true;
             setStatus(`已加入草稿：${candidate.id}（记得校验并应用）`, 'ok');
@@ -150,13 +170,16 @@ $('discover').addEventListener('click', async () => {
       list.append(item);
     }
   } catch (error) {
-    list.innerHTML = `<li class="error">${error.message}</li>`;
+    const item = document.createElement('li');
+    item.className = 'error';
+    item.textContent = error.message;
+    list.replaceChildren(item);
   }
 });
 
 function appendLog(text, className = '') {
   const log = $('chat-log');
-  if (!className) log.textContent += text;
+  if (!className) log.append(document.createTextNode(text));
   else {
     const span = document.createElement('span');
     span.className = className;

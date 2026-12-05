@@ -2,7 +2,8 @@ import { LLMError } from './errors.ts';
 import type { EffectiveModel } from './config.ts';
 import type { ChatRequest } from './types.ts';
 
-export const CORE_BODY_KEYS = ['model', 'messages', 'stream', 'tools', 'system', 'input'];
+export const PROTECTED_BODY_KEYS = ['model', 'messages', 'stream', 'tools', 'system', 'input', 'contents', 'systemInstruction'];
+export const CORE_BODY_KEYS = [...PROTECTED_BODY_KEYS, 'generationConfig'];
 
 const NORMALIZED_KEYS = new Set([
   'model', 'provider', 'system', 'systemSuffix', 'messages', 'tools', 'deferredTools', 'thinking', 'effort',
@@ -31,6 +32,17 @@ export function resolveApiKey(effective: EffectiveModel, env: Record<string, str
   return value;
 }
 
+function setHeader(headers: Record<string, string>, name: string, value: string): void {
+  for (const key of Object.keys(headers)) {
+    if (key.toLowerCase() === name.toLowerCase()) delete headers[key];
+  }
+  headers[name] = value;
+}
+
+function hasHeader(headers: Record<string, string>, name: string): boolean {
+  return Object.keys(headers).some((key) => key.toLowerCase() === name.toLowerCase());
+}
+
 export function buildHeaders(
   effective: EffectiveModel,
   apiKey: string | undefined,
@@ -42,16 +54,12 @@ export function buildHeaders(
   }
   if (apiKey) {
     const { header, scheme } = effective.auth;
-    headers[header] = scheme ? `${scheme} ${apiKey}` : apiKey;
+    setHeader(headers, header, scheme ? `${scheme} ${apiKey}` : apiKey);
   }
   if (extraHeaders) {
-    for (const [key, value] of Object.entries(extraHeaders)) headers[key] = value;
+    for (const [key, value] of Object.entries(extraHeaders)) setHeader(headers, key, value);
   }
   return headers;
-}
-
-function hasHeader(headers: Record<string, string>, name: string): boolean {
-  return Object.keys(headers).some((key) => key.toLowerCase() === name.toLowerCase());
 }
 
 /** Request keys that are not normalized: forwarded verbatim. */

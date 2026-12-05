@@ -6,6 +6,7 @@ import {
   num,
   obj,
   str,
+  errorEnvelope,
   videoDetailOptions,
   videoUrl,
   type Adapter,
@@ -13,8 +14,8 @@ import {
   type Emit,
 } from './adapter.ts';
 import { applyThinking, buildHeaders, maxTokensField, maxTokensValue, mergeBody, resolveApiKey, samplingBody } from './params.ts';
-import { classifyStatus, openStream, readSse, requestJson, type RawEvent } from './transport.ts';
-import type { ChatRequest, ContentPart, Message, Usage } from './types.ts';
+import { classifyStatus, openStream, readResponseText, readSse, requestJson, type RawEvent } from './transport.ts';
+import type { ChatRequest, ContentPart, Usage } from './types.ts';
 
 interface PendingTool {
   id: string;
@@ -33,10 +34,18 @@ function convertContent(effective: AdapterContext['effective'], content: string 
   });
 }
 
+function systemText(request: ChatRequest): string | undefined {
+  const base = request.system ?? '';
+  const suffix = request.systemSuffix?.trim() ?? '';
+  const text = [base, suffix].filter(Boolean).join('\n\n');
+  return text || undefined;
+}
+
 function convertMessages(effective: AdapterContext['effective'], request: ChatRequest): Record<string, unknown>[] {
   const out: Record<string, unknown>[] = [];
-  if (request.system && effective.compat.systemPrompt !== 'field') {
-    out.push({ role: 'system', content: request.system });
+  const system = systemText(request);
+  if (system && effective.compat.systemPrompt !== 'field') {
+    out.push({ role: 'system', content: system });
   }
   for (const message of request.messages) {
     if (message.role === 'user') {
@@ -109,10 +118,11 @@ function buildBody(ctx: AdapterContext): Record<string, unknown> {
     model: effective.upstream,
     messages: convertMessages(effective, request),
   };
-  if (request.system && effective.compat.systemPrompt === 'field') core.system = request.system;
+  const system = systemText(request);
+  if (system && effective.compat.systemPrompt === 'field') core.system = system;
   if (stream) core.stream = true;
   const maxTokens = maxTokensValue(effective, request);
-  if (maxTokens !== undefined) core[maxTokensField(effective)] = maxTokens;
+  if (maxTokens !== undefined && !effective.compat.omitMaxTokens) core[maxTokensField(effective)] = maxTokens;
   Object.assign(core, samplingBody(effective, request));
   const tools = convertTools(effective, request);
   if (tools) {
@@ -136,35 +146,38 @@ function usageFrom(value: unknown): Usage | undefined {
 }
 
 interface StreamState {
-  done: boolean;
   sawStreamEnd: boolean;
   sawOutput: boolean;
+  sawRefusal: boolean;
   usage?: Usage;
   finishReason?: string;
   text: string;
   thinking: string;
 }
 
-function parseChunk(effective: AdapterContext['effective'], data: string, emit: Emit, pending: Map<number, PendingTool>, state: StreamState) {
+function parseChunk(effective: AdapterContext['effective'], data: string, emit: Emit, pending: Map<number, PendingTool>, state: StreamState): boolean {
   if (data === '[DONE]') {
-    state.done = true;
     state.sawStreamEnd = true;
-    return;
+    return false;
   }
   let parsed: unknown;
   try {
     parsed = JSON.parse(data) as unknown;
   } catch {
-    return;
+    return true;
   }
   const json = obj(parsed);
-  if (!json) return;
+  if (!json) return true;
+  const envelope = errorEnvelope(json);
+  if (envelope) {
+    throw new LLMError('TRANSPORT', envelope, { provider: effective.providerId, model: effective.id });
+  }
   const usage = usageFrom(json.usage);
   if (usage) state.usage = usage;
   const choices = json.choices;
-  if (!Array.isArray(choices) || choices.length === 0) return;
+  if (!Array.isArray(choices) || choices.length === 0) return true;
   const choice = obj(choices[0]);
-  if (!choice) return;
+  if (!choice) return true;
   const delta = obj(choice.delta) ?? {};
   const content = delta.content;
   if (typeof content === 'string' && content.length > 0) {
@@ -177,6 +190,13 @@ function parseChunk(effective: AdapterContext['effective'], data: string, emit: 
     state.sawOutput = true;
     state.thinking += reasoning;
     emit({ type: 'thinking_delta', text: reasoning });
+  }
+  const refusal = str(delta.refusal);
+  if (refusal) {
+    state.sawOutput = true;
+    state.sawRefusal = true;
+    state.text += refusal;
+    emit({ type: 'text_delta', text: refusal });
   }
   const calls = delta.tool_calls;
   if (Array.isArray(calls)) {
@@ -202,7 +222,7 @@ function parseChunk(effective: AdapterContext['effective'], data: string, emit: 
   }
   const finish = str(choice.finish_reason);
   if (finish) state.finishReason = finish;
-  void effective;
+  return true;
 }
 
 /** finish_reason 缺失/未知：有 [DONE] 且已有产出按正常收尾，否则判 error 交给重试层。 */
@@ -211,10 +231,11 @@ function mapChatStopReason(
   sawStreamEnd: boolean,
   sawOutput: boolean,
   hasToolCalls: boolean,
+  sawRefusal: boolean,
 ): 'end_turn' | 'tool_use' | 'max_tokens' | 'refusal' | 'error' {
   if (reason === 'tool_calls' || reason === 'function_call') return 'tool_use';
   if (reason === 'length') return 'max_tokens';
-  if (reason === 'content_filter') return 'refusal';
+  if (reason === 'content_filter' || reason === 'refusal' || sawRefusal) return 'refusal';
   if (reason === 'stop') return 'end_turn';
   if (sawStreamEnd && sawOutput) return hasToolCalls ? 'tool_use' : 'end_turn';
   return 'error';
@@ -241,6 +262,13 @@ function flushTools(effective: AdapterContext['effective'], emit: Emit, pending:
 async function emitNonStream(ctx: AdapterContext, emit: Emit, json: unknown) {
   const root = obj(json);
   if (!root) throw new LLMError('TRANSPORT', '响应不是对象', { provider: ctx.effective.providerId, model: ctx.effective.id });
+  const envelope = errorEnvelope(root);
+  if (envelope) {
+    throw new LLMError('TRANSPORT', envelope, {
+      provider: ctx.effective.providerId,
+      model: ctx.effective.id,
+    });
+  }
   const choice = obj(Array.isArray(root.choices) ? root.choices[0] : undefined);
   if (!choice) throw new LLMError('EMPTY_RESPONSE', '响应没有 choices', { provider: ctx.effective.providerId, model: ctx.effective.id });
   const message = obj(choice.message) ?? {};
@@ -248,6 +276,11 @@ async function emitNonStream(ctx: AdapterContext, emit: Emit, json: unknown) {
   if (text) {
     emit({ type: 'text_delta', text });
     emit({ type: 'text_end', text });
+  }
+  const refusal = str(message.refusal);
+  if (refusal) {
+    emit({ type: 'text_delta', text: refusal });
+    emit({ type: 'text_end', text: refusal });
   }
   const reasoning = str(message.reasoning_content) ?? str(message.reasoning);
   if (reasoning) {
@@ -274,7 +307,11 @@ async function emitNonStream(ctx: AdapterContext, emit: Emit, json: unknown) {
   }
   const usage = usageFrom(root.usage) ?? EMPTY_USAGE;
   emit({ type: 'usage', ...usage });
-  emit({ type: 'done', stopReason: mapStopReason(str(choice.finish_reason)) });
+  const finish = str(choice.finish_reason);
+  emit({
+    type: 'done',
+    stopReason: str(message.refusal) || finish === 'refusal' || finish === 'content_filter' ? 'refusal' : mapStopReason(finish),
+  });
 }
 
 export const openaiChatAdapter: Adapter = {
@@ -291,7 +328,10 @@ export const openaiChatAdapter: Adapter = {
       headers,
       body,
       streamIdleTimeoutMs: effective.streamIdleTimeoutMs,
+      bodyIdleTimeoutMs: effective.bodyIdleTimeoutMs,
       connectTimeoutMs: effective.connectTimeoutMs,
+      maxEventBytes: effective.maxEventBytes,
+      maxResponseBytes: effective.maxResponseBytes,
       retry: effective.retry,
       provider: effective.providerId,
       model: effective.id,
@@ -310,8 +350,12 @@ export const openaiChatAdapter: Adapter = {
     const handle = await openStream(spec);
     const contentType = handle.response.headers.get('content-type') ?? '';
     if (!contentType.includes('text/event-stream')) {
-      const text = await handle.response.text().catch(() => '');
-      handle.close();
+      let text = '';
+      try {
+        text = await readResponseText(handle.response, spec);
+      } finally {
+        handle.close();
+      }
       ctx.onRawEvent?.(text);
       const json = (() => {
         try {
@@ -329,15 +373,15 @@ export const openaiChatAdapter: Adapter = {
 
     const pending = new Map<number, PendingTool>();
     const state: StreamState = {
-      done: false,
       sawStreamEnd: false,
       sawOutput: false,
+      sawRefusal: false,
       text: '',
       thinking: '',
     };
-    const onEvent = (event: RawEvent): void => {
+    const onEvent = (event: RawEvent): boolean => {
       ctx.onRawEvent?.(event.data);
-      parseChunk(effective, event.data, emit, pending, state);
+      return parseChunk(effective, event.data, emit, pending, state);
     };
     await readSse(handle, { ...spec }, onEvent);
     const hadToolCalls = pending.size > 0;
@@ -348,7 +392,7 @@ export const openaiChatAdapter: Adapter = {
     emit({ type: 'usage', ...usage });
     emit({
       type: 'done',
-      stopReason: mapChatStopReason(state.finishReason, state.sawStreamEnd, state.sawOutput, hadToolCalls),
+      stopReason: mapChatStopReason(state.finishReason, state.sawStreamEnd, state.sawOutput, hadToolCalls, state.sawRefusal),
     });
   },
 };
