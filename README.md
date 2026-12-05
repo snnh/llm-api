@@ -114,7 +114,7 @@ await llm.chat({
 DeepSeek 的 Responses 线用请求级 effort 切换，并回放纯文本 reasoning：
 
 ```ts
-const llm = createLLM(loadConfig('presets/mainstream-2026-11.config.yaml'));
+const llm = createLLM(loadConfig('presets/mainstream-2026-12.config.yaml'));
 await llm.chat({
   model: 'deepseek-flash',           // 或 deepseek-v4-pro-responses
   messages: [{ role: 'user', content: '继续。' }],
@@ -289,13 +289,13 @@ node --test tests/dialects.test.mjs   # 国内模型方言矩阵：只改配置
 
 `tests/dialects.test.mjs` 用同一份配置打 mock 上游，逐字断言请求体——这就是"加模型不改代码"的证据。
 
-## 内置主流配置（2026-11-21 核对）
+## 内置主流配置（2026-12-05 核对）
 
-`presets/mainstream-2026-11.config.yaml`：19 个端点、35 个家族、26 个旗舰模型条目，开箱即用。
+`presets/mainstream-2026-12.config.yaml`：21 个端点、38 个家族、29 个旗舰模型条目，开箱即用。
 
 ```ts
-const config = loadConfig('presets/mainstream-2026-11.config.yaml');
-const llm = createLLM(config, { source: 'presets/mainstream-2026-11.config.yaml' });
+const config = loadConfig('presets/mainstream-2026-12.config.yaml');
+const llm = createLLM(config, { source: 'presets/mainstream-2026-12.config.yaml' });
 await llm.chat({ model: 'claude-opus-5-5', messages: [...] });
 ```
 
@@ -307,7 +307,7 @@ await llm.chat({ model: 'claude-opus-5-5', messages: [...] });
 | Qwen | qwen3.8-max / qwen3.8-flash / qwen3.7 | 1M / 64K | 顶层 `enable_thinking` |
 | 智谱 GLM | glm-5.3 / 5.2 / 5 | 1M / 128K | Anthropic 协议；5.3 思考恒开（`output_config.effort`），服务端自动缓存 |
 | Kimi | kimi-k3 / k2.6 / k2.7 / for-coding | 1M、256K / 128K | k3 只收 `reasoning_effort`，动态工具加载 |
-| MiniMax | M3.1-Flash / M3 / M2 | 1M、256K / 128K | `max_completion_tokens`；M3.1 用 `reasoning_effort` |
+| MiniMax | M4（Anthropic / OpenAI / Responses）、M3.1-Flash / M3 / M2 | 1M / 256K（M4，Anthropic 默认 128K）；1M、256K / 128K | M4 三条线；Anthropic 用 `thinking: adaptive` + `output_config.effort`，OpenAI 用 `reasoning_effort` + `reasoning_content`，Responses 用 `reasoning.effort`；M3.1 用 `reasoning_effort` |
 | 百度 | ernie-5 / 4.5-vl | 256K / 64K | `thinking:{type}`，视频输入 |
 | 腾讯 / 豆包 / 阶跃 | hy3 / hy4、doubao-*、step-* | 256K / 64K | family 前缀匹配，具体 ID 用 `discover()` 取 |
 | OpenAI | gpt-6.2-astra / 6.2-sol、6-astra / 6.1-sol / 6-luna | 1.05M / 128K | Responses；`reasoning.effort`（6.2 不收 `none` / `minimal`，且建议移除 `temperature` / `top_p` / `top_logprobs`）+ `prompt_cache_options` + 加密推理回放 + 异步工具 |
@@ -326,6 +326,7 @@ await llm.chat({ model: 'claude-opus-5-5', messages: [...] });
 - 模型下线只改 `match` / `models`，不用改代码。
 - **GPT-6.2**：工具调用只能走 Responses，preset 的 `openai` 端点即 Responses；`none` / `minimal` 会被服务端 400，preset 只声明 `low`–`max`；官方要求 reasoning effort 非 `none` 时移除 `temperature` / `top_p` / `top_logprobs`（Chat 还要移除 `logprobs`），本地只把这些写进 `unsupportedParams` 建议、不拦截，原样发给上游，400 也原样返回。
 - **GPT-6.2 的推理项**会因前缀编辑、`safety_identifier` 变化或跨模型家族被服务端丢弃；多轮请保持前缀不变并回放完整输出项。会话中改思考深度用 `configurationUpdates`（插在最新 user 消息前）；prompt cache 生命周期用 `promptCacheOptions`。WebSocket 的 mid-turn steering 尚未封装。
+- **MiniMax M4** 默认裸名 `MiniMax-M4` 走官方推荐的 Anthropic Messages（Bearer 鉴权）；`MiniMax-M4-openai` 与 `MiniMax-M4-responses` 分别走另外两条线。思考恒开，只接受 `enabled` / `adaptive`，`disabled` 会被本地拒绝；`effort` 支持 `low`–`max`。视频输入暂未进入统一 `ContentPart`，需要时用 `rawBody` 透传。
 - **DeepSeek 没有 `configuration_update`**：Responses API 是 stateless 的，input item 里的其他类型会被忽略；改思考深度直接改请求级 `reasoning.effort`（`none` / `low` / `high` / `max`）。**Anthropic Messages 线**则用末尾 `role: 'system'` 消息更新工具与逐消息 effort。`deepseek-flash` 支持图片，`deepseek-v4-pro` 不支持。
 
 ## 支持范围

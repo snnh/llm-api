@@ -2,13 +2,14 @@
 
 ## 未发布
 
-### 协议
+### 协议与模型适配
 
 - 新增原生 `gemini-generate-content`：`generateContent` / `streamGenerateContent?alt=sse`、`contents/parts`、`systemInstruction`、function calling、`generationConfig`、thinkingConfig、usage 与 `discover()`。
 - Gemini thought signature 进入统一模型：文本 part 的 `ContentPart.signature` / `ChatResult.textSignature`、function call 的 `ToolCall.signature`；流式对应 `text_end.signature` / `tool_call.signature`，可原样回放多轮工具调用。provider 的 `functionCall.id` 保留为 `ToolCall.providerId`，并回放到 `functionResponse.id`。
 - Gemini 原生线拒绝 `deferLoading`、`enable_thinking`、`caching: explicit`、异步工具和会话中 system 工具/effort 更新；缺少工具描述时补空字符串，`effort_only` + `thinking: disabled` 拒绝，`streamFunctionCallArguments` / `partialArgs` 暂不支持并结构性拒绝。
 - `serverWebSearch` 在 Gemini 原生线上结构性拒绝（built-in tools 尚未映射）；其他 wire 保持原行为。
-- preset 保留 Google OpenAI 兼容端点，新增 `google-native` 与两个 `*-native` 模型（19 端点 / 35 家族 / 26 模型）。
+- preset 保留 Google OpenAI 兼容端点，新增 `google-native` 与两个 `*-native` 模型（Gemini 适配后为 19 端点 / 35 家族 / 26 模型）。
+- MiniMax M4 三线适配：新增 `minimax-anthropic`（Bearer 鉴权）与 `minimax-responses`；`MiniMax-M4` 默认走 Anthropic，`MiniMax-M4-openai` / `MiniMax-M4-responses` 走另外两条线。M4 思考恒开，支持 `effort: low..max`；Anthropic 默认 `max_tokens` 为 128K，显式可到 256K。preset 更名为 `mainstream-2026-12.config.yaml`（当前 21 端点 / 38 家族 / 29 模型）。
 
 ### 传输与事件
 
@@ -28,7 +29,7 @@
 - 模型寻址：`provider/model`、模型 id、别名、家族前缀/正则回退。
 - 配置接口：`schema`、`describe`、`validate`、`apply`、`save`、`onConfigChange`。
 - 声明式能力校验：图片、thinking、tools、deferLoading，支持 `force` 覆盖。
-- 内置 `presets/mainstream-2026-11.config.yaml`：18 端点 / 35 家族 / 24 模型。
+- 内置 `presets/mainstream-2026-11.config.yaml`（现为 `mainstream-2026-12.config.yaml`）：18 端点 / 35 家族 / 24 模型。
 
 ### 接口
 

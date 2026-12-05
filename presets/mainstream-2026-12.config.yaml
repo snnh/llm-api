@@ -1,12 +1,12 @@
-# 主流模型配置（核对日期：2026-11-21）
+# 主流模型配置（核对日期：2026-12-05）
 #
-# 覆盖：DeepSeek V4、Qwen3.8、GLM-5.3、Kimi K3、MiniMax M3、ERNIE 5、腾讯混元、
+# 覆盖：DeepSeek V4、Qwen3.8、GLM-5.3、Kimi K3、MiniMax M4 / M3.1、ERNIE 5、腾讯混元、
 #      豆包（Ark）、StepFun、OpenAI GPT-6.2 / 6 / 6.1、Anthropic Claude 5.5、Google Gemini 4/3.8、
-#      DeepSeek Chat + Responses + Anthropic Messages、
+#      DeepSeek Chat + Responses + Anthropic Messages、MiniMax Chat + Responses + Anthropic Messages、
 #      xAI Grok 4.7、Mistral Large 4，以及 OpenRouter 聚合与本地 Ollama。
 #
 # 用法：
-#   const config = loadConfig('presets/mainstream-2026-11.config.yaml')
+#   const config = loadConfig('presets/mainstream-2026-12.config.yaml')
 #   const llm = createLLM(config, { source: ... })
 #   llm.chat({ model: 'claude-opus-5-5', messages: [...] })
 #   也可写 'anthropic/claude-opus-5-5' 指定端点。
@@ -14,8 +14,9 @@
 # 注意：
 # - 只声明已知事实；不确定的上下文/输出上限取保守值并在注释里标注。
 # - 本库不做价格统计，因此这里没有任何价格字段。
-# - 模型名以各家 2026-11 在售为准；下线后改 match/model 即可，不用改代码。
+# - 模型名以各家 2026-12 在售为准；下线后改 match/model 即可，不用改代码。
 # - `effort` 是 UI 提示，库不会做档位映射；请求里给什么就发什么。
+# - MiniMax M4 的视频输入暂未进入统一 ContentPart；需要时用 rawBody 透传。
 
 version: 1
 
@@ -69,12 +70,27 @@ providers:
     includeUsage: true
 
   - id: minimax
-    displayName: MiniMax
+    displayName: MiniMax（OpenAI 兼容）
     interfaceType: openai-chat-completions
     baseUrl: https://api.minimax.io/v1
     apiKeyEnv: MINIMAX_API_KEY
     includeUsage: true
     compat: { maxTokensField: max_completion_tokens }   # 新版推荐字段
+
+  - id: minimax-anthropic
+    displayName: MiniMax（Anthropic Messages）
+    interfaceType: anthropic-messages
+    baseUrl: https://api.minimax.io/anthropic
+    path: /v1/messages
+    apiKeyEnv: MINIMAX_API_KEY
+    # MiniMax 的 Anthropic 兼容线用 Bearer，而不是 Anthropic 官方的 x-api-key。
+    auth: { header: authorization, scheme: Bearer }
+
+  - id: minimax-responses
+    displayName: MiniMax（Responses）
+    interfaceType: openai-responses
+    baseUrl: https://api.minimax.io/v1
+    apiKeyEnv: MINIMAX_API_KEY
 
   - id: baidu
     displayName: 百度千帆 ERNIE
@@ -354,6 +370,47 @@ families:
     maxOutput: 65536
     capabilities: { tools: true, modalities: [text, image], reasoningContent: true }
 
+  # M4 三条线共用模型能力；裸名按官方推荐走 Anthropic Messages。
+  - id: minimax-m4
+    match: ['MiniMax-M4']
+    provider: minimax-anthropic
+    contextWindow: 1000000
+    maxOutput: 262144
+    defaults: { maxTokens: 131072 }   # 官方推荐 128K；显式 maxTokens 可到 256K
+    capabilities:
+      tools: true
+      modalities: [text, image]       # 视频需 rawBody 透传，统一层暂未建模
+      thinking: [enabled, adaptive]
+      effort: [low, medium, high, xhigh, max]
+      thinkingStyle: adaptive
+      outputConfigEffort: true
+
+  - id: minimax-m4-openai
+    match: ['MiniMax-M4-openai']
+    provider: minimax
+    contextWindow: 1000000
+    maxOutput: 262144
+    capabilities:
+      tools: true
+      modalities: [text, image]
+      thinking: [enabled, adaptive]
+      effort: [low, medium, high, xhigh, max]
+      thinkingStyle: effort_only
+      reasoningContent: true
+
+  - id: minimax-m4-responses
+    match: ['MiniMax-M4-responses']
+    provider: minimax-responses
+    contextWindow: 1000000
+    maxOutput: 262144
+    capabilities:
+      tools: true
+      modalities: [text, image]
+      thinking: [enabled, adaptive]
+      effort: [low, medium, high, xhigh, max]
+      thinkingStyle: effort_only
+      reasoningContent: true
+
   # ---------------------------------------------------------------- 百度
   - id: ernie-5
     match: ['ernie-5']
@@ -587,6 +644,21 @@ models:
     provider: minimax
     family: minimax-m3.1
     upstream: MiniMax-M3.1-Flash
+
+  - id: MiniMax-M4
+    provider: minimax-anthropic
+    family: minimax-m4
+    upstream: MiniMax-M4
+
+  - id: MiniMax-M4-openai
+    provider: minimax
+    family: minimax-m4-openai
+    upstream: MiniMax-M4
+
+  - id: MiniMax-M4-responses
+    provider: minimax-responses
+    family: minimax-m4-responses
+    upstream: MiniMax-M4
 
   - id: claude-opus-5-5
     provider: anthropic

@@ -3,13 +3,16 @@ import assert from 'node:assert/strict';
 import { createLLM, loadConfig } from '../dist/index.js';
 import { sendJson, sendSse, startMock } from './helpers/mock.mjs';
 
-const PRESET = 'presets/mainstream-2026-11.config.yaml';
+const PRESET = 'presets/mainstream-2026-12.config.yaml';
 
 test('mainstream preset loads clean and resolves every flagship', () => {
   const config = loadConfig(PRESET);
   const llm = createLLM(config);
   const diagnostics = llm.validate();
   assert.deepEqual(diagnostics.filter((d) => d.severity === 'error'), []);
+  assert.equal(config.providers.length, 21);
+  assert.equal(config.families?.length, 38);
+  assert.equal(config.models?.length, 29);
 
   const expectations = [
     ['deepseek-v4-pro', 'deepseek', 1000000, 384000],
@@ -23,6 +26,9 @@ test('mainstream preset loads clean and resolves every flagship', () => {
     ['glm-5.3', 'zhipu', 1000000, 128000],
     ['kimi-k3', 'moonshot', 1000000, 128000],
     ['MiniMax-M3.1-Flash', 'minimax', 1000000, 128000],
+    ['MiniMax-M4', 'minimax-anthropic', 1000000, 262144],
+    ['MiniMax-M4-openai', 'minimax', 1000000, 262144],
+    ['MiniMax-M4-responses', 'minimax-responses', 1000000, 262144],
     ['claude-opus-5-5', 'anthropic', 1000000, 128000],
     ['claude-sonnet-5-5', 'anthropic', 1000000, 128000],
     ['gpt-6-astra', 'openai', 1050000, 128000],
@@ -60,6 +66,15 @@ test('preset declares each vendor dialect exactly once', () => {
   assert.equal(llm.model('deepseek-flash').capabilities.reasoningContent, true);
   assert.equal(llm.model('deepseek-flash-anthropic').capabilities.outputConfigEffort, true);
   assert.equal(llm.model('MiniMax-M3.1-Flash').capabilities.thinkingStyle, 'effort_only');
+  assert.equal(llm.model('MiniMax-M4').interfaceType, 'anthropic-messages');
+  assert.equal(llm.model('MiniMax-M4').capabilities.thinkingStyle, 'adaptive');
+  assert.equal(llm.model('MiniMax-M4').defaults.maxTokens, 131072);
+  assert.deepEqual(llm.model('MiniMax-M4').capabilities.thinking, ['enabled', 'adaptive']);
+  assert.equal(llm.model('MiniMax-M4-openai').interfaceType, 'openai-chat-completions');
+  assert.equal(llm.model('MiniMax-M4-openai').capabilities.thinkingStyle, 'effort_only');
+  assert.equal(llm.model('MiniMax-M4-openai').capabilities.reasoningContent, true);
+  assert.equal(llm.model('MiniMax-M4-responses').interfaceType, 'openai-responses');
+  assert.equal(llm.model('MiniMax-M4-responses').capabilities.thinkingStyle, 'effort_only');
   assert.equal(llm.model('claude-opus-5-5').capabilities.thinkingStyle, 'adaptive');
   assert.equal(llm.model('gpt-6-astra').capabilities.responsesEncryptedReplay, true);
   assert.equal(llm.model('gemini-4-argon').interfaceType, 'openai-chat-completions');
@@ -172,6 +187,58 @@ test('preset requests hit the right wire shapes', async (t) => {
   assert.equal(lastBody().reasoning_effort, 'max');
   await ask('MiniMax-M3.1-Flash', { effort: 'max', maxTokens: 1024 });
   assert.equal(lastBody().max_completion_tokens, 1024);
+
+  // MiniMax M4：裸名走 Anthropic，Bearer 鉴权 + adaptive thinking + 128K 默认上限
+  await ask('MiniMax-M4', {
+    effort: 'max',
+    thinking: 'adaptive',
+    tools: [{ name: 'clock', description: 'read clock', parameters: { type: 'object' } }],
+  });
+  assert.ok(mock.captured.at(-1).path.endsWith('/v1/messages'));
+  assert.equal(mock.captured.at(-1).headers.authorization, 'Bearer test-key');
+  assert.equal(mock.captured.at(-1).headers['x-api-key'], undefined);
+  assert.deepEqual(lastBody().thinking, { type: 'adaptive' });
+  assert.deepEqual(lastBody().output_config, { effort: 'max' });
+  assert.equal(lastBody().max_tokens, 131072);
+  assert.equal(lastBody().tools[0].name, 'clock');
+  assert.deepEqual(lastBody().tools[0].input_schema, { type: 'object' });
+  await ask('MiniMax-M4', { maxTokens: 262144 });
+  assert.equal(lastBody().max_tokens, 262144);
+  await assert.rejects(
+    ask('MiniMax-M4', { thinking: 'disabled' }),
+    (error) => error.code === 'INVALID_REQUEST' && /不支持思考模式/.test(error.message),
+  );
+
+  // MiniMax M4 OpenAI：reasoning_effort + reasoning_content，不默认发上限
+  await ask('MiniMax-M4-openai', { effort: 'high', thinking: 'enabled' });
+  assert.ok(mock.captured.at(-1).path.endsWith('/chat/completions'));
+  assert.equal(lastBody().reasoning_effort, 'high');
+  assert.equal(lastBody().thinking, undefined);
+  assert.equal(lastBody().max_completion_tokens, undefined);
+  await ask('MiniMax-M4-openai', { maxTokens: 1024 });
+  assert.equal(lastBody().max_completion_tokens, 1024);
+  await llm.chat({
+    model: 'MiniMax-M4-openai',
+    messages: [{ role: 'assistant', reasoning: { text: 'plan' }, content: 'a' }],
+  });
+  assert.equal(lastBody().messages[0].reasoning_content, 'plan');
+  await assert.rejects(
+    ask('MiniMax-M4-openai', { thinking: 'disabled' }),
+    (error) => error.code === 'INVALID_REQUEST',
+  );
+
+  // MiniMax M4 Responses：reasoning.effort，不默认发上限
+  await ask('MiniMax-M4-responses', { effort: 'high' });
+  assert.ok(mock.captured.at(-1).path.endsWith('/responses'));
+  assert.equal(mock.captured.at(-1).headers.authorization, 'Bearer test-key');
+  assert.deepEqual(lastBody().reasoning, { effort: 'high' });
+  assert.equal(lastBody().max_output_tokens, undefined);
+  await ask('MiniMax-M4-responses', { maxTokens: 1024 });
+  assert.equal(lastBody().max_output_tokens, 1024);
+  await assert.rejects(
+    ask('MiniMax-M4-responses', { thinking: 'disabled' }),
+    (error) => error.code === 'INVALID_REQUEST',
+  );
 
   // Claude 5.5：adaptive + output_config.effort + 显式缓存断点
   await ask('claude-opus-5-5', { effort: 'xhigh', system: 'prefix' });

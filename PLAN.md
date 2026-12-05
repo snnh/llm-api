@@ -59,7 +59,7 @@
 | 30 | 未履行的开关 | 不保留：移除 `imageOutput` / `strictTools`（没有行为就不放进能力表） | 留着当占位（违背"声明即承诺"） |
 | 31 | 家族匹配 | **最长匹配优先**；只有同等具体度才算歧义 | 一有多个匹配就报错（`glm-5.3` 会被 `glm-5` 拖成歧义） |
 | 32 | deferLoading | chat-completions 与 anthropic-messages 都支持（DeepSeek 也认 `defer_loading`）；responses 拒绝 | 只限 Anthropic（会漏掉 DeepSeek/Kimi） |
-| 33 | 内置主流配置 | 提供 `presets/mainstream-2026-11.config.yaml`（19 端点 / 35 家族 / 26 模型），上下文按官方值、不确定的取保守值 | 不做价格表（决策 29） |
+| 33 | 内置主流配置 | 提供 `presets/mainstream-2026-12.config.yaml`（21 端点 / 38 家族 / 29 模型），上下文按官方值、不确定的取保守值 | 不做价格表（决策 29） |
 | 34 | 模型拒绝的参数 | 新增 `capabilities.unsupportedParams`：仅作建议元数据，列出模型可能拒绝的字段，供 UI/调用方参考；库不据此拦截请求 | 每家电硬编码参数黑名单（必然过时） |
 | 35 | GPT-6.2 | 新增 `gpt-6.2-astra` / `gpt-6.2-sol` 家族：1.05M / 128K、`thinking` 恒开、`effort` 只列 `low`–`max`、工具只走 Responses | 挂到 `gpt-6` 家族（会继承旧的宽松声明） |
 | 36 | 异步工具 | Responses 函数工具支持 `async: true`，输出 `tool_call.async` 可回放；其他 wire 声明即报错。WebSocket mid-turn steering 不做（属于流式控制面） | 全做（库变成 agent runtime） |
@@ -497,7 +497,7 @@ examples/
   llm-api.config.yaml        # 示例配置
   domestic.config.yaml       # 国内方言矩阵配置
 presets/
-  mainstream-2026-11.config.yaml
+  mainstream-2026-12.config.yaml
 ```
 
 > 这是落地后的实际结构；早期设计里的 `config/`、`core/`、`interfaces/` 子目录没有采用，避免为 11 个文件制造层级。
@@ -536,7 +536,8 @@ presets/
 **M2（已实现 ✅）**：`openai-responses`（非流式 + SSE）、`embed` / `rerank`（端点映射可配）、`refresh()`（发现候选进内存缓存）、`maxConcurrent`（按 provider 排队）、strict 模式。
 **M3（已实现 ✅，价格除外）**：`image()`、Responses 加密推理回放（`encrypted_content` + item id 原样回传）、`concurrency()` 队列诊断。**价格统计按要求不做**。
 **2026-11 官方文档补丁（已实现 ✅）**：Responses `prompt_cache_options` / `prompt_cache_breakpoint`（含 prewarm 空输出）、Anthropic `redacted_thinking` 与空 `thinking` + `signature` 回放、GPT-6.2 Astra 的 1.05M / 128K / 922K 输入上限与 `unsupportedParams` 清单。
-**主流配置（已实现 ✅）**：`presets/mainstream-2026-11.config.yaml` 覆盖 DeepSeek V4 / Qwen3.8 / GLM-5.3 / Kimi K3 / MiniMax M3.1 / ERNIE 5 / 混元 / 豆包 / StepFun / GPT-6 / Claude 5.5 / Gemini 4 / Grok 4.7 / Mistral Large 4，含 OpenRouter 与 Ollama；`tests/preset-mainstream.test.mjs` 断言解析与请求体。
+**2026-12 官方文档补丁（已实现 ✅）**：MiniMax M4 三线适配（Anthropic / OpenAI / Responses）、Bearer 鉴权、M4 恒开思考与 `low..max` effort、Anthropic 默认 128K / 显式 256K；preset 更名并更新为 2026-12。
+**主流配置（已实现 ✅）**：`presets/mainstream-2026-12.config.yaml` 覆盖 DeepSeek V4 / Qwen3.8 / GLM-5.3 / Kimi K3 / MiniMax M4 / ERNIE 5 / 混元 / 豆包 / StepFun / GPT-6 / Claude 5.5 / Gemini 4 / Grok 4.7 / Mistral Large 4，含 OpenRouter 与 Ollama；`tests/preset-mainstream.test.mjs` 断言解析与请求体。
 **方言矩阵（已实现 ✅）**：`examples/domestic.config.yaml` 用同一套代码覆盖 deepseek / glm（Anthropic 协议 + 自动缓存）/ qwen / kimi 四种思考方言，由 `tests/dialects.test.mjs` 逐字断言。
 
 ## 12. 测试策略（已落地）
@@ -632,7 +633,7 @@ presets/
 4. **`models()` 只列已声明条目**：家族-only 的模型通过 `model(id)` 解析；网页把 `families` 单独展示，避免伪造条目。
 5. **`compat.maxTokensField` 在 Anthropic 上生效**（`max_tokens → max_output_tokens` 等）；chat-completions 的落名仍走 `fieldMap.maxTokens`。
 6. **并发队列**：`maxConcurrent` 按 provider 排队，`concurrency()` 暴露 active / queued / peak。
-7. **已补齐**：`openai-responses`、`embed` / `rerank` / `image`、`refresh()`、`maxConcurrent` + `concurrency()` 队列诊断、Responses 加密推理回放、国内方言矩阵、主流模型 preset（2026-11）。**价格统计按决策 29 不做**。仍未做：真实浏览器人工点检、真实供应商联调。
+7. **已补齐**：`openai-responses`、`embed` / `rerank` / `image`、`refresh()`、`maxConcurrent` + `concurrency()` 队列诊断、Responses 加密推理回放、国内方言矩阵、主流模型 preset（2026-12）。**价格统计按决策 29 不做**。仍未做：真实浏览器人工点检、真实供应商联调。
 8. **家族匹配改为最长匹配优先**：`glm-5.3` 与 `glm-5` 同时命中时取更具体者，同等具体度才报 `AMBIGUOUS_MATCH`。
 9. **思考深度**：`thinking` / `fixed` 在 chat 上随 `reasoning_effort` 下发；Anthropic 的 adaptive/fixed/extended 在给了 `effort` 时下发 `output_config.effort`。
 10. **deferLoading 覆盖 chat + anthropic**：DeepSeek / Kimi 的动态工具加载走 chat 线，`defer_loading` 同样生效。
@@ -649,3 +650,4 @@ presets/
 21. **redacted thinking**：Anthropic 的 `redacted_thinking` 块映射为 `thinking.redacted` 与 `thinking.blocks`；回放时按 `blocks` 原样发回。`display: "omitted"` 产生的空 `thinking` + `signature` 也会回放。
 22. **prompt cache**：Responses `promptCacheOptions` 映射为 `prompt_cache_options`，`promptCacheKey` 映射为 `prompt_cache_key`，文本块的 `promptCacheBreakpoint` 映射为 `prompt_cache_breakpoint`；其他 wire 与不支持的值结构性拒绝。
 23. **Gemini 原生线**：`contents/parts`、`systemInstruction`、`functionDeclarations`、`generationConfig` 由适配器映射；`thoughtSignature` 通过 `ContentPart.signature` / `ToolCall.signature` / `textSignature` 保留并回放，`functionCall.id` 通过 `ToolCall.providerId` 回放到 `functionResponse.id`。`system` / `systemSuffix` 与所有 system 消息折进 `systemInstruction`，原生线没有会话中 system 语义；延迟/异步工具、显式缓存、`enable_thinking`、`effort_only + disabled`、`streamFunctionCallArguments` / built-in tools 结构性拒绝。preset 同时保留 `google` OpenAI 兼容线与 `google-native` 原生线。
+24. **MiniMax M4**：新增 `minimax-anthropic` / `minimax-responses` 两个 provider；M4 三条线分别使用 `thinking: adaptive` + `output_config.effort`、`reasoning_effort`、`reasoning.effort`。`maxOutput` 记 262144，Anthropic 模型用 `defaults.maxTokens: 131072` 把默认请求限制在官方推荐值。思考恒开，`thinking` 只声明 `enabled` / `adaptive`，`disabled` 由请求校验拒绝。视频输入未进入统一 `ContentPart`，文档标注用 `rawBody`。
