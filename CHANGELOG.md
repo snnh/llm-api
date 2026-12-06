@@ -25,7 +25,7 @@
 
 - 传输层补齐响应体上限（`maxResponseBytes`，默认 64 MiB）、SSE 事件上限（`maxEventBytes`）与非流式响应体空闲超时（`bodyIdleTimeoutMs`，默认跟随 `streamIdleTimeoutMs`）；`openStream()` 不再让 SSE watchdog 误伤非 SSE fallback。
 - SSE 流取消、`[DONE]` 收尾、空闲超时、消费者异常和缓冲区溢出统一收尾；事件队列支持 `maxBufferedEvents` 上限并中止慢消费者。
-- `rawBody` 可省略 `messages`，并跳过对应的映射/能力校验；Anthropic 的 raw-body beta 判定不再依赖 `messages`。
+- `rawBody` 可省略 `messages`，TypeScript 的 `ChatRequest.messages` 也改为可选；跳过对应的映射/能力校验，Anthropic 的 raw-body beta 判定不再依赖 `messages`。
 - Anthropic 工具配对默认严格：未回答的 `tool_use` 抛 `INVALID_REQUEST`；`compat.toolPairing: drop` 保留宽松丢弃模式。
 - 配置上限、全局 defaults、`enabled:false`、错误 envelope、refusal、Responses reasoning item、Anthropic 采样参数与缓存断点等行为补齐；`messageFields` 不再覆盖 `role`/`content`/`parts`/`type`/`call_id` 等 wire 核心字段。
 - Web 参考实现补 Save 当前草稿、密钥掩码恢复、XSS 防护、断连取消、请求体上限与同源 API 校验；`/api/state` 不再返回未消费的 schema。

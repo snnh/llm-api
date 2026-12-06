@@ -15,7 +15,7 @@ import {
 } from './adapter.ts';
 import { applyThinking, buildHeaders, maxTokensField, maxTokensValue, mergeBody, mergeMessageFields, resolveApiKey, samplingBody } from './params.ts';
 import { classifyStatus, openStream, readResponseText, readSse, requestJson, type RawEvent } from './transport.ts';
-import type { ChatRequest, ContentPart, Usage } from './types.ts';
+import type { ChatRequest, ContentPart, NormalizedChatRequest, Usage } from './types.ts';
 
 interface PendingTool {
   id: string;
@@ -41,7 +41,7 @@ function systemText(request: ChatRequest): string | undefined {
   return text || undefined;
 }
 
-function convertMessages(effective: AdapterContext['effective'], request: ChatRequest): Record<string, unknown>[] {
+function convertMessages(effective: AdapterContext['effective'], request: NormalizedChatRequest): Record<string, unknown>[] {
   const out: Record<string, unknown>[] = [];
   const system = systemText(request);
   if (system && effective.compat.systemPrompt !== 'field') {

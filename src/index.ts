@@ -19,6 +19,7 @@ import type {
   ApplyResult,
   ChangeEvent,
   ChatRequest,
+  NormalizedChatRequest,
   ChatResult,
   ChatStreamOptions,
   CreateOptions,
@@ -147,8 +148,9 @@ function validateRequestShape(request: ChatRequest): void {
   }
   const hasRawBody = rawBody !== undefined;
   if (!hasRawBody) {
-    if (!Array.isArray(request.messages)) fail('messages 必须是数组');
-    for (const [index, message] of request.messages.entries()) {
+    const messages = request.messages;
+    if (!Array.isArray(messages)) return fail('messages 必须是数组');
+    for (const [index, message] of messages.entries()) {
       if (message === null || typeof message !== 'object' || Array.isArray(message)) fail(`messages[${index}] 必须是对象`);
       const role = (message as { role?: unknown }).role;
       if (role !== 'user' && role !== 'assistant' && role !== 'tool' && role !== 'system') {
@@ -430,7 +432,7 @@ export function createLLM(input: LLMConfig | unknown, opts: CreateOptions = {}):
     return id ? `${section}:${id}` : undefined;
   }
 
-  function validateRequest(effective: EffectiveModel, request: ChatRequest): void {
+  function validateRequest(effective: EffectiveModel, request: NormalizedChatRequest): void {
     for (const message of request.messages) {
       if (message.role === 'user' || !Array.isArray(message.content)) continue;
       if (message.content.some((part) => part.type === 'video')) {
@@ -811,14 +813,15 @@ export function createLLM(input: LLMConfig | unknown, opts: CreateOptions = {}):
       void (async () => {
         try {
           validateRequestShape(request);
-          const effective = snapshot.resolve(request.model, request.provider);
+          const normalized: NormalizedChatRequest = { ...request, messages: request.messages ?? [] };
+          const effective = snapshot.resolve(normalized.model, normalized.provider);
           if (effective.state === 'error') {
             throw new LLMError('INVALID_CONFIG', effective.diagnostics.map((d) => `${d.path}: ${d.message}`).join('; '), {
               provider: effective.providerId,
               model: effective.id,
             });
           }
-          if (!request.rawBody) validateRequest(effective, request);
+          if (!normalized.rawBody) validateRequest(effective, normalized);
           if (effective.maxBufferedEvents > 0) {
             queue.setOverflow(
               effective.maxBufferedEvents,
@@ -839,7 +842,7 @@ export function createLLM(input: LLMConfig | unknown, opts: CreateOptions = {}):
             await adapter.run(
               {
                 effective,
-                request,
+                request: normalized,
                 stream,
                 env: opts.env,
                 ...(opts.fetch ? { fetch: opts.fetch } : {}),

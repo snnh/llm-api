@@ -1,8 +1,8 @@
 import type { EffectiveModel } from './config.ts';
-import type { ChatRequest, LLMEvent, StopReason, Usage, VideoPart } from './types.ts';
+import type { LLMEvent, NormalizedChatRequest, StopReason, Usage, VideoPart } from './types.ts';
 export interface AdapterContext {
     effective: EffectiveModel;
-    request: ChatRequest;
+    request: NormalizedChatRequest;
     stream: boolean;
     env?: Record<string, string | undefined> | undefined;
     fetch?: typeof fetch | undefined;

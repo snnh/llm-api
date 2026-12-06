@@ -286,7 +286,8 @@ export interface ChatRequest {
     system?: string;
     /** Dynamic system tail: stable prefix must stay byte-identical for prompt caching. */
     systemSuffix?: string;
-    messages: Message[];
+    /** Optional only for rawBody requests; normal requests are validated at runtime. */
+    messages?: Message[];
     tools?: ToolDef[];
     deferredTools?: string[];
     thinking?: ThinkingMode;
@@ -320,6 +321,10 @@ export interface ChatRequest {
     /** Any other key is passed through to the request body verbatim. */
     [key: string]: unknown;
 }
+/** Internal request shape after validation; normal adapters always see messages. */
+export type NormalizedChatRequest = ChatRequest & {
+    messages: Message[];
+};
 export interface Usage {
     inputTokens: number;
     outputTokens: number;

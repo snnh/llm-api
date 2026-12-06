@@ -14,7 +14,7 @@ import {
 } from './adapter.ts';
 import { buildHeaders, isPresent, maxTokensValue, mergeBody, mergeMessageFields, resolveApiKey } from './params.ts';
 import { classifyStatus, openStream, readResponseText, readSse, requestJson, type RawEvent } from './transport.ts';
-import type { ChatRequest, ContentPart, Usage } from './types.ts';
+import type { ChatRequest, ContentPart, NormalizedChatRequest, Usage } from './types.ts';
 
 /**
  * Native Gemini `generateContent` / `streamGenerateContent` wire.
@@ -69,7 +69,7 @@ function contentParts(effective: AdapterContext['effective'], content: string | 
   });
 }
 
-function systemTexts(effective: AdapterContext['effective'], request: ChatRequest): string[] {
+function systemTexts(effective: AdapterContext['effective'], request: NormalizedChatRequest): string[] {
   const texts: string[] = [];
   if (request.system?.length) texts.push(request.system);
   for (const message of request.messages) {
@@ -137,7 +137,7 @@ function toolResponse(context: ErrorContext, content: string | ContentPart[], is
   return { result: value };
 }
 
-function convertMessages(effective: AdapterContext['effective'], request: ChatRequest, systemAsMessage: boolean, texts: string[]): Record<string, unknown>[] {
+function convertMessages(effective: AdapterContext['effective'], request: NormalizedChatRequest, systemAsMessage: boolean, texts: string[]): Record<string, unknown>[] {
   const contents: { role: 'user' | 'model'; parts: Record<string, unknown>[] }[] = [];
   const toolNames = new Map<string, string>();
   const toolProviderIds = new Map<string, string>();

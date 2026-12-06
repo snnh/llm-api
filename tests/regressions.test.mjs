@@ -606,6 +606,28 @@ test('event buffer limit is configurable and aborts slow consumers', async (t) =
   assert.ok(events.some((event) => event.type === 'error' && /缓冲区超过/.test(event.error.message)));
 });
 
+test('maxBufferedEvents: 0 disables the event buffer cap', async (t) => {
+  const mock = await startMock(({ res }) => {
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    for (let index = 0; index < 8; index += 1) {
+      res.write(`data: {"choices":[{"delta":{"content":"${index}"}}]}\n\n`);
+    }
+    res.write('data: [DONE]\n\n');
+    res.end();
+  });
+  t.after(() => mock.close());
+  const config = chatConfig(mock.url);
+  config.providers[0].maxBufferedEvents = 0;
+  const llm = createLLM(config);
+  const events = [];
+  for await (const event of llm.chatStream({ model: 'chat-1', messages: [{ role: 'user', content: 'x' }] })) {
+    events.push(event);
+    if (event.type === 'text_delta') await new Promise((resolve) => setTimeout(resolve, 2));
+  }
+  assert.equal(events.some((event) => event.type === 'error'), false);
+  assert.equal(events.filter((event) => event.type === 'text_delta').length, 8);
+});
+
 test('SSE event size limit is configurable', async (t) => {
   const mock = await startMock(({ res }) => {
     res.writeHead(200, { 'content-type': 'text/event-stream' });

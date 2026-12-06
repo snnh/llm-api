@@ -13,7 +13,7 @@ import {
 } from './adapter.ts';
 import { buildHeaders, maxTokensValue, mergeBody, mergeMessageFields, resolveApiKey } from './params.ts';
 import { classifyStatus, openStream, readResponseText, readSse, requestJson, type RawEvent } from './transport.ts';
-import type { ChatRequest, ContentPart } from './types.ts';
+import type { ChatRequest, ContentPart, NormalizedChatRequest } from './types.ts';
 
 /** OpenAI Responses rejects max_output_tokens values below 16. */
 export const MIN_OUTPUT_TOKENS = 16;
@@ -63,7 +63,7 @@ function systemText(request: ChatRequest): string | undefined {
   return text || undefined;
 }
 
-function convertInput(effective: AdapterContext['effective'], request: ChatRequest): Record<string, unknown>[] {
+function convertInput(effective: AdapterContext['effective'], request: NormalizedChatRequest): Record<string, unknown>[] {
   const items: Record<string, unknown>[] = [];
   const system = systemText(request);
   if (system && effective.compat.systemPrompt === 'message') {
@@ -207,7 +207,12 @@ interface UsageState {
   seen: boolean;
 }
 
-function usageFrom(value: unknown): UsageState {
+interface ErrorContext {
+  provider: string;
+  model: string;
+}
+
+function usageFrom(value: unknown, context?: ErrorContext): UsageState {
   const usage = obj(value);
   const inputTokens = num(usage?.input_tokens);
   const outputTokens = num(usage?.output_tokens);
@@ -217,10 +222,10 @@ function usageFrom(value: unknown): UsageState {
   const cached = num(obj(usage?.input_tokens_details)?.cached_tokens) ?? 0;
   const cacheWrite = num(obj(usage?.input_tokens_details)?.cache_write_tokens) ?? 0;
   if (!Number.isSafeInteger(cached) || cached < 0) {
-    throw new LLMError('TRANSPORT', 'Responses 返回了非法的 cached_tokens');
+    throw new LLMError('TRANSPORT', 'Responses 返回了非法的 cached_tokens', context);
   }
   if (!Number.isSafeInteger(cacheWrite) || cacheWrite < 0) {
-    throw new LLMError('TRANSPORT', 'Responses 返回了非法的 cache_write_tokens');
+    throw new LLMError('TRANSPORT', 'Responses 返回了非法的 cache_write_tokens', context);
   }
   return {
     inputTokens: inputTokens ?? 0,
@@ -301,13 +306,13 @@ function rememberCall(
   return call;
 }
 
-function emitCall(emit: Emit, call: PendingCall): void {
+function emitCall(emit: Emit, call: PendingCall, context?: ErrorContext): void {
   let input: Record<string, unknown> = {};
   if (call.args.trim()) {
     try {
       input = obj(JSON.parse(call.args)) ?? {};
     } catch {
-      throw new LLMError('INVALID_REQUEST', `工具 ${call.name} 的参数不是合法 JSON（流可能被截断）`);
+      throw new LLMError('INVALID_REQUEST', `工具 ${call.name} 的参数不是合法 JSON（流可能被截断）`, context);
     }
   }
   emit({
@@ -418,10 +423,10 @@ function handleOutputItem(
   }
 }
 
-function handleCompleted(emit: Emit, state: StreamState, response: Record<string, unknown>): void {
+function handleCompleted(emit: Emit, state: StreamState, response: Record<string, unknown>, context?: ErrorContext): void {
   state.finalStatus = str(response.status) ?? state.finalStatus;
   state.incompleteReason = str(obj(response.incomplete_details)?.reason) ?? state.incompleteReason;
-  const usage = usageFrom(response.usage);
+  const usage = usageFrom(response.usage, context);
   if (usage.seen) state.usage = usage;
   const output = Array.isArray(response.output) ? response.output : [];
   for (const raw of output) {
@@ -496,8 +501,9 @@ function emitNonStream(ctx: AdapterContext, emit: Emit, json: unknown): void {
     textEndEmitted: false,
     endedTextIds: new Set(),
   };
-  handleCompleted(emit, state, root);
-  for (const call of state.calls.values()) emitCall(emit, call);
+  const context = { provider: ctx.effective.providerId, model: ctx.effective.id };
+  handleCompleted(emit, state, root, context);
+  for (const call of state.calls.values()) emitCall(emit, call, context);
   if (state.usage.seen) emit({ type: 'usage', ...state.usage });
   else emit({ type: 'usage', ...EMPTY_USAGE });
   emit({ type: 'done', stopReason: doneReason(state) });
@@ -695,7 +701,7 @@ export const responsesAdapter: Adapter = {
       }
       if (type === 'response.completed' || type === 'response.incomplete') {
         const response = obj(json?.response);
-        if (response) handleCompleted(emit, state, response);
+        if (response) handleCompleted(emit, state, response, { provider: effective.providerId, model: effective.id });
         state.sawStreamEnd = true;
         return false;
       }
@@ -716,7 +722,7 @@ export const responsesAdapter: Adapter = {
     for (const call of state.calls.values()) {
       if (emittedIds.has(call.callId)) continue;
       emittedIds.add(call.callId);
-      emitCall(emit, call);
+      emitCall(emit, call, { provider: effective.providerId, model: effective.id });
     }
     // 端点只给 delta、没有 message item 收尾时，仍给出一条权威 text_end（OWC 落盘 textSignature 用）。
     if (!state.textEndEmitted && state.sawText) {

@@ -15,7 +15,7 @@ import {
 } from './adapter.ts';
 import { applyThinking, buildHeaders, isPresent, maxTokensValue, mergeBody, mergeMessageFields, resolveApiKey } from './params.ts';
 import { classifyStatus, openStream, readResponseText, readSse, requestJson, type RawEvent } from './transport.ts';
-import type { ChatRequest, ContentPart, ThinkingBlock, Usage } from './types.ts';
+import type { ChatRequest, ContentPart, NormalizedChatRequest, ThinkingBlock, Usage } from './types.ts';
 
 const MAX_CACHE_BREAKPOINTS = 4;
 
@@ -60,7 +60,7 @@ function systemText(request: ChatRequest): string | undefined {
 
 function convertMessages(
   effective: AdapterContext['effective'],
-  request: ChatRequest,
+  request: NormalizedChatRequest,
   explicitCaching: boolean,
   maxMessageBreakpoints: number,
 ): Record<string, unknown>[] {

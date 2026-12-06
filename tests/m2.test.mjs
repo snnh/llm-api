@@ -57,6 +57,23 @@ test('Responses messageFields cannot override input item core fields', async (t)
   assert.deepEqual(item.content, [{ type: 'input_text', text: 'hello' }]);
 });
 
+test('Responses invalid usage errors carry provider and model context', async (t) => {
+  const mock = await startMock(({ res }) => sendJson(res, {
+    status: 'completed',
+    output: [{ type: 'message', content: [{ type: 'output_text', text: 'ok' }] }],
+    usage: { input_tokens: 1, output_tokens: 1, input_tokens_details: { cached_tokens: -1 } },
+  }));
+  t.after(() => mock.close());
+  const llm = createLLM(responsesConfig(mock.url));
+  await assert.rejects(
+    () => llm.chat({ model: 'r-1', messages: [{ role: 'user', content: 'x' }] }),
+    (error) => error.code === 'TRANSPORT' &&
+      error.provider === 'resp' &&
+      error.model === 'r-1' &&
+      /cached_tokens/.test(error.message),
+  );
+});
+
 test('jsonMode maps to Responses text.format', async (t) => {
   const mock = await startMock(({ res }) => sendJson(res, {
     status: 'completed',
