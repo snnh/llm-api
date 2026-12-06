@@ -39,7 +39,7 @@ JSON/YAML 配置
 pnpm install
 pnpm build       # tsc -p tsconfig.build.json -> dist/
 pnpm typecheck   # tsc --noEmit
-pnpm test        # 先 build，再 node --test tests/*.test.mjs（当前 119 个测试）
+pnpm test        # 先 build，再 node --test tests/*.test.mjs（当前 120 个测试）
 node --test tests/dialects.test.mjs   # 单个测试文件；需已有最新 dist
 pnpm example     # examples/basic.mjs
 pnpm web         # examples/web/server.mjs，默认 http://127.0.0.1:8788
@@ -47,7 +47,7 @@ pnpm web         # examples/web/server.mjs，默认 http://127.0.0.1:8788
 
 说明：
 
-- 没有 CI、lint、formatter 脚本；提交前至少运行 `pnpm typecheck` 和 `pnpm test`。
+- 有基础 CI（`typecheck` / `test` / `npm pack --dry-run`）；没有 lint、formatter 脚本，提交前至少运行 `pnpm typecheck` 和 `pnpm test`。
 - 测试和示例都导入 `dist/index.js`，不是直接导入 `src/`。只跑 `node --test` 前先确认 `dist/` 已由最新源码构建。
 - Node 24 专属（`node:fs`、`fetch`），不做浏览器/同构构建。
 

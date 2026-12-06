@@ -29,3 +29,4 @@ export function selectArray(root, expression) {
         return out[0];
     return out;
 }
+//# sourceMappingURL=paths.js.map

@@ -57,3 +57,4 @@ export interface RawEvent {
 export declare const DEFAULT_MAX_EVENT_BYTES: number;
 export declare const DEFAULT_MAX_RESPONSE_BYTES: number;
 export declare function readSse(handle: StreamHandle, spec: RequestSpec, onEvent: (event: RawEvent) => boolean | void): Promise<void>;
+//# sourceMappingURL=transport.d.ts.map

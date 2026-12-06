@@ -278,6 +278,9 @@ test('disabled providers and models are rejected, but remain visible for repair'
   const llm = createLLM(config);
   assert.equal(llm.model('chat-1').enabled, false);
   assert.equal(llm.model('chat-1').state, 'error');
+  const provider = llm.providers().find((item) => item.id === 'mock-chat');
+  assert.equal(provider.enabled, false);
+  assert.equal(provider.state, 'ok');
   await assert.rejects(
     () => llm.chat({ model: 'chat-1', messages: [{ role: 'user', content: 'x' }] }),
     (error) => error.code === 'INVALID_CONFIG' && /已停用/.test(error.message),

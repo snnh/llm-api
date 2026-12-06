@@ -427,6 +427,7 @@ export interface ProviderView {
     id: string;
     interfaceType: InterfaceType;
     baseUrl?: string;
+    /** Disabled entries stay visible so they can be repaired; this alone is not a config error. */
     enabled: boolean;
     family?: string;
     state: EntryState;
@@ -537,3 +538,4 @@ export interface ChatStreamOptions {
     /** Debug hook: raw SSE frames (or raw JSON body for non-stream calls). */
     onRawEvent?: (raw: string) => void;
 }
+//# sourceMappingURL=types.d.ts.map

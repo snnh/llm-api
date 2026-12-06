@@ -8,3 +8,4 @@ export type * from './types.ts';
 export type { EffectiveModel } from './config.ts';
 export { ConfigState } from './config.ts';
 export type { ProviderConfig, ProviderView, ModelView, Diagnostic, ApplyResult, ChangeEvent };
+//# sourceMappingURL=index.d.ts.map

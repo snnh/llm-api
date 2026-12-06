@@ -476,11 +476,13 @@ function bestFamily(families, id) {
 }
 export class ConfigState {
     raw;
-    diagnostics = [];
-    globalDiagnostics = [];
+    /** Global diagnostics snapshot; retained as a compatibility alias. */
+    diagnostics;
+    globalDiagnostics;
     constructor(raw, _opts = {}) {
         this.raw = raw;
         this.globalDiagnostics = this.inspectGlobal();
+        this.diagnostics = this.globalDiagnostics;
     }
     inspectGlobal() {
         const out = [];
@@ -955,3 +957,4 @@ export function redact(value) {
     }
     return clone;
 }
+//# sourceMappingURL=config.js.map

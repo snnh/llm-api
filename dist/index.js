@@ -1115,3 +1115,4 @@ function readCandidates(json, readPath, options = {}) {
 export { loadConfig, configJsonSchema, saveConfigFile, parseConfig };
 export { LLMError, isLLMError } from "./errors.js";
 export { ConfigState } from "./config.js";
+//# sourceMappingURL=index.js.map

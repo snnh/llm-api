@@ -369,3 +369,4 @@ export async function readSse(handle, spec, onEvent) {
         handle.close();
     }
 }
+//# sourceMappingURL=transport.js.map

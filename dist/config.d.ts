@@ -309,6 +309,7 @@ export interface EffectiveModel {
 }
 export declare class ConfigState {
     readonly raw: LLMConfig;
+    /** Global diagnostics snapshot; retained as a compatibility alias. */
     readonly diagnostics: Diagnostic[];
     readonly globalDiagnostics: Diagnostic[];
     constructor(raw: LLMConfig, _opts?: CreateOptions);
@@ -325,3 +326,4 @@ export declare class ConfigState {
     describe(): unknown;
 }
 export declare function redact(value: unknown): unknown;
+//# sourceMappingURL=config.d.ts.map

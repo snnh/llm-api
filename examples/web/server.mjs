@@ -90,6 +90,8 @@ const staticFiles = {
 };
 
 function sameOrigin(req) {
+  const site = req.headers['sec-fetch-site'];
+  if (site && site !== 'same-origin' && site !== 'none') return false;
   const origin = req.headers.origin;
   if (!origin) return true;
   const host = req.headers.host;
@@ -196,6 +198,8 @@ const server = http.createServer(async (req, res) => {
 });
 
 server.listen(port, '127.0.0.1', () => {
-  console.log(`llm-api web reference: http://127.0.0.1:${port}`);
+  const address = server.address();
+  const actualPort = typeof address === 'object' && address ? address.port : port;
+  console.log(`llm-api web reference: http://127.0.0.1:${actualPort}`);
   console.log(`config: ${configPath}`);
 });

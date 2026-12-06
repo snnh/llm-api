@@ -87,3 +87,4 @@ export function videoDetailOptions(effective, part) {
         ...(detail !== undefined ? { detail } : {}),
     };
 }
+//# sourceMappingURL=adapter.js.map

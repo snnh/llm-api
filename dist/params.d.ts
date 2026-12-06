@@ -24,3 +24,4 @@ export declare function applyThinking(effective: EffectiveModel, request: ChatRe
     openai?: Record<string, unknown>;
     anthropic?: Record<string, unknown>;
 };
+//# sourceMappingURL=params.d.ts.map

@@ -2,3 +2,4 @@
 export declare function selectPath(root: unknown, expression: string): unknown[];
 /** Like selectPath, but unwraps a single array result so `$.results` and `$.data[*]` both work. */
 export declare function selectArray(root: unknown, expression: string): unknown[];
+//# sourceMappingURL=paths.d.ts.map

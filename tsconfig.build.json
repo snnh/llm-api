@@ -4,6 +4,8 @@
     "noEmit": false,
     "outDir": "dist",
     "declaration": true,
+    "sourceMap": true,
+    "declarationMap": true,
     "allowImportingTsExtensions": false,
     "rewriteRelativeImportExtensions": true,
     "rootDir": "src"

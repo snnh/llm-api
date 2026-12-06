@@ -15,3 +15,4 @@ export declare class LLMError extends Error {
     constructor(code: ErrorCode, message: string, options?: LLMErrorOptions);
 }
 export declare function isLLMError(value: unknown): value is LLMError;
+//# sourceMappingURL=errors.d.ts.map

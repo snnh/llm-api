@@ -35,3 +35,4 @@ export declare function videoDetailOptions(effective: EffectiveModel, part: Vide
     fps?: number;
     detail?: string;
 };
+//# sourceMappingURL=adapter.d.ts.map

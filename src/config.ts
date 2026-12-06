@@ -566,12 +566,14 @@ function bestFamily(families: FamilyConfig[], id: string): { family?: FamilyConf
 
 export class ConfigState {
   readonly raw: LLMConfig;
-  readonly diagnostics: Diagnostic[] = [];
-  readonly globalDiagnostics: Diagnostic[] = [];
+  /** Global diagnostics snapshot; retained as a compatibility alias. */
+  readonly diagnostics: Diagnostic[];
+  readonly globalDiagnostics: Diagnostic[];
 
   constructor(raw: LLMConfig, _opts: CreateOptions = {}) {
     this.raw = raw;
     this.globalDiagnostics = this.inspectGlobal();
+    this.diagnostics = this.globalDiagnostics;
   }
 
   private inspectGlobal(): Diagnostic[] {

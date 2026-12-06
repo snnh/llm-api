@@ -459,6 +459,7 @@ export interface ProviderView {
   id: string;
   interfaceType: InterfaceType;
   baseUrl?: string;
+  /** Disabled entries stay visible so they can be repaired; this alone is not a config error. */
   enabled: boolean;
   family?: string;
   state: EntryState;
