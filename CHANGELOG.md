@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.0 — 2026-12-06
+
+- provider/family/model 的 `id` 和 `aliases` 现在接受汉字（CJK 统一表意文字、扩展 A、兼容表意文字及 `〇`），仍拒绝空白、emoji 和超长值。
+- 暂不支持的能力声明（如 `deferLoading`、`thinkingStyle`、`parallelToolCalls`、`caching: explicit`）不再在配置期报错；声明保留，只有请求实际使用到该能力时才返回 `UNSUPPORTED_FEATURE`，消息为“暂不支持该功能”。
+- 请求构造默认只发送调用方显式传入的可选参数：`families/models[].defaults` / `maxOutput` 是推荐 fallback，不是用户意图的替代；只有上游必填（Anthropic `max_tokens`：请求 → defaults.maxTokens → maxOutput）或用户显式启用的能力（如 `tools`、`thinkingStyle`、`caching: explicit`、`includeUsage`）需要相关字段时才发送。请求里显式给出的值优先，配置 defaults 不得覆盖；`capabilities` 仍用于声明上游可接受范围，超出声明会明确报错。
+- 明确 `rawBody` 不会自动注入 `model` 字段，并补回归测试。
+
 ## 0.2.0 — 2026-12-06
 
 ### 协议与模型适配

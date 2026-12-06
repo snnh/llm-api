@@ -10,7 +10,7 @@ const jsonResponse = (res, overrides = {}) => sendJson(res, {
   ...overrides,
 });
 
-test('max_tokens falls back from request to defaults to maxOutput', async (t) => {
+test('Anthropic keeps the required max_tokens fallback but not sampling defaults', async (t) => {
   const mock = await startMock(({ res }) => jsonResponse(res));
   t.after(() => mock.close());
   const config = baseConfig(mock.url);
@@ -20,10 +20,13 @@ test('max_tokens falls back from request to defaults to maxOutput', async (t) =>
   await llm.chat({ model: 'claude-1', messages: [{ role: 'user', content: 'x' }] });
   assert.equal(mock.captured.at(-1).body.max_tokens, 65536);
 
-  config.families[1].defaults = { maxTokens: 1024 };
+  config.families[1].defaults = { maxTokens: 1024, temperature: 0.2, topP: 0.9, topK: 5 };
   const llm2 = createLLM(config);
   await llm2.chat({ model: 'claude-1', messages: [{ role: 'user', content: 'x' }] });
   assert.equal(mock.captured.at(-1).body.max_tokens, 1024);
+  assert.equal(mock.captured.at(-1).body.temperature, undefined);
+  assert.equal(mock.captured.at(-1).body.top_p, undefined);
+  assert.equal(mock.captured.at(-1).body.top_k, undefined);
 
   await llm2.chat({ model: 'claude-1', messages: [{ role: 'user', content: 'x' }], maxTokens: 2048 });
   assert.equal(mock.captured.at(-1).body.max_tokens, 2048);

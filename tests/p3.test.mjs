@@ -54,16 +54,16 @@ test('regex-only family errors are visible to validate and block apply', () => {
     id: 'rx',
     match: ['^chat-\\d+$'],
     provider: 'mock-chat',
-    caching: 'explicit',
+    fieldMap: { topP: 'messages' },
   }];
 
   const diagnostics = llm.validate(next);
   assert.ok(diagnostics.some((item) =>
-    item.severity === 'error' && item.path === 'families[rx].caching' && /explicit/.test(item.message)));
+    item.severity === 'error' && item.path === 'families[rx].fieldMap.topP' && /核心字段/.test(item.message)));
 
   const applied = llm.apply(next);
   assert.equal(applied.ok, false);
-  assert.ok(applied.diagnostics.some((item) => item.path === 'families[rx].caching'));
+  assert.ok(applied.diagnostics.some((item) => item.path === 'families[rx].fieldMap.topP'));
 });
 
 test('apply rejects newly inherited errors and reports root-level unknown changes', () => {

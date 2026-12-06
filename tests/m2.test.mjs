@@ -23,7 +23,10 @@ test('responses non-stream maps items to text and tools, and omits unconfigured 
     usage: { input_tokens: 4, output_tokens: 2 },
   }));
   t.after(() => mock.close());
-  const llm = createLLM(responsesConfig(mock.url));
+  const config = responsesConfig(mock.url);
+  config.families[0].defaults = { temperature: 0.5, topP: 0.7, maxTokens: 1024 };
+  config.families[0].maxOutput = 4096;
+  const llm = createLLM(config);
   const result = await llm.chat({ model: 'r-1', system: 'be terse', messages: [{ role: 'user', content: 'x' }] });
   assert.equal(result.text, 'resp ok');
   assert.deepEqual(result.toolCalls[0].input, { tz: 'UTC' });
@@ -36,6 +39,10 @@ test('responses non-stream maps items to text and tools, and omits unconfigured 
   assert.equal(body.input[0].role, 'user');
   assert.equal(body.input[0].content[0].text, 'x');
   assert.equal(body.temperature, undefined);
+
+  await llm.chat({ model: 'r-1', messages: [{ role: 'user', content: 'x' }], maxTokens: 32, temperature: 0 });
+  assert.equal(mock.captured[1].body.max_output_tokens, 32);
+  assert.equal(mock.captured[1].body.temperature, 0);
 });
 
 test('Responses messageFields cannot override input item core fields', async (t) => {

@@ -27,7 +27,7 @@ test('null deletes inherited map keys instead of reaching the wire', async (t) =
   assert.equal(view.defaults.temperature, undefined);
   assert.equal(view.defaults.topP, 0.9);
 
-  await llm.chat({ model: 'chat-1', messages: [{ role: 'user', content: 'x' }] });
+  await llm.chat({ model: 'chat-1', messages: [{ role: 'user', content: 'x' }], topP: 0.9 });
   const body = mock.captured[0].body;
   assert.equal(body.temperature, undefined);
   assert.equal(body.custom_top_p, undefined);

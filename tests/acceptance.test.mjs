@@ -11,6 +11,19 @@ test('aliases resolve to the same declared model', () => {
   assert.equal(llm.model('cheap').upstream, 'chat-upstream');
 });
 
+test('Chinese model ids and aliases round-trip to the wire', async (t) => {
+  const mock = await startMock(({ res }) => sendJson(res, {
+    choices: [{ message: { content: 'ok' }, finish_reason: 'stop' }],
+    usage: { prompt_tokens: 1, completion_tokens: 1 },
+  }));
+  t.after(() => mock.close());
+  const config = baseConfig(mock.url);
+  config.models = [{ id: '通义千问', aliases: ['千问'], provider: 'mock-chat', family: 'chat' }];
+  const llm = createLLM(config);
+  await llm.chat({ model: '千问', messages: [{ role: 'user', content: 'x' }] });
+  assert.equal(mock.captured[0].body.model, '通义千问');
+});
+
 test('a model can override the provider protocol (mixed-protocol endpoint)', async (t) => {
   const mock = await startMock(({ res, req }) => {
     if (req.url.endsWith('/messages')) {

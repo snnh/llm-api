@@ -235,7 +235,7 @@ test('preset requests hit the right wire shapes', async (t) => {
   assert.equal(lastBody().messages[0].reasoning_content, 'plan');
   await assert.rejects(
     ask('MiniMax-M4-openai', { thinking: 'disabled' }),
-    (error) => error.code === 'INVALID_REQUEST',
+    (error) => error.code === 'UNSUPPORTED_FEATURE' && /暂不支持该功能/.test(error.message),
   );
 
   // MiniMax M4 Responses：reasoning.effort，不默认发上限

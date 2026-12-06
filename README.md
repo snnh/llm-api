@@ -68,12 +68,12 @@ for await (const event of llm.chatStream({
 | `families[]` | 没写 model 时用什么 | `match`（前缀/正则）、`contextWindow`、`maxOutput`、`defaults`、`capabilities` |
 | `models[]` | 单个模型的差异 | `upstream`、`aliases`、`interfaceType`、`capabilities`、`defaults` 等 |
 
-解析顺序：`model > family > provider`。`models` 是可选的补丁：标量替换、映射字段按 key 合并、`null` 删除。模型/端点 id 允许字母、数字、点、下划线、短横线、冒号和斜杠（最长 64）；精确声明 id/alias 优先于 `provider/model` 解析，原始厂商名建议写入 `upstream`。
+解析顺序：`model > family > provider`。`models` 是可选的补丁：标量替换、映射字段按 key 合并、`null` 删除。provider/family/model 的 `id` 与 `aliases` 允许汉字、字母、数字、点、下划线、短横线、冒号和斜杠（最长 64）；精确声明 id/alias 优先于 `provider/model` 解析，原始厂商名建议写入 `upstream`。`families[].defaults` / `models[].defaults` / `maxOutput` 是推荐 fallback，不是用户意图的替代；请求构造只采用请求显式传入的 `maxTokens` / `temperature` / `topP` / `topK`，且请求值优先于配置默认值；只有上游必填（Anthropic 的 `max_tokens`）或用户显式启用的能力需要相关字段时才发送。`capabilities` 仍用于声明上游可接受范围，超出声明会明确报错，而不是静默套用家族默认值。
 `fieldMap` / `compat.maxTokensField` / `toolFields` 只能重命名厂商字段，不能覆盖适配器拥有的 `model` / `messages` / `tools` / `role` / `content` 等 wire 核心字段；危险映射会在 `validate()` 中报错，`force` 不会绕过。`compat.maxTokensField` 仍可正常命名为 `max_tokens` / `max_output_tokens` / `maxOutputTokens`。
 顶层 `defaults` 提供生产环境可调的兜底项：`caching`、`connectTimeoutMs`、`streamIdleTimeoutMs`、`bodyIdleTimeoutMs`（非流式响应体空闲，默认跟随 `streamIdleTimeoutMs`）、`maxEventBytes`（单个 SSE 事件，默认 8 MiB）、`maxResponseBytes`（非流式响应体，默认 64 MiB）、`maxConcurrent`（默认不限制）、`maxBufferedEvents`（流式事件缓冲条数，默认 100000，0 表示不限制）、`maxBufferedBytes`（流式事件缓冲字节数，默认 64 MiB，0 表示不限制）、`contextWindow`（默认 256000）、`maxOutput`（默认 65536）和 `retry`。provider 上的 `connectTimeoutMs` / `streamIdleTimeoutMs` / `bodyIdleTimeoutMs` / `maxEventBytes` / `maxResponseBytes` / `maxConcurrent` / `maxBufferedEvents` / `maxBufferedBytes` / `retry` 可逐端点覆盖全局值；模型和家族仍可覆盖 `contextWindow` / `maxOutput`。`retry.maxAttempts` 是**包含首次请求的总尝试次数**（`1` 表示不重试，默认 `3`）；`retry.networkErrors: true` 才会重试连接/DNS 等 fetch 阶段错误；`Retry-After` 最长等待 60 秒，退避带随机抖动。
 
 
-能力声明（`capabilities`）：`modalities`、`videoQuality`、`tools`、`thinking`、`thinkingStyle`（沿用 openwebcode 六值）、`effort`（仅 UI 提示，不映射）、`unsupportedParams`（模型可能拒绝的请求字段，仅建议）、`reasoningContent`、`outputConfigEffort`（Anthropic：thinking 形态也发 `output_config.effort`）、`deferLoading`、`parallelToolCalls`、`responsesEncryptedReplay`。默认按声明校验：`modalities` 声明后带未列出的图片/视频、思考模式不在列表会报错；`thinking` / `thinkingStyle` / `effort` 的不一致组合在配置期报错（例如 Responses 不接受 `thinking`、`effort_only` 不消费 `thinking`）；`unsupportedParams` 不拦截——参数原样下发，上游错误原样返回。
+能力声明（`capabilities`）：`modalities`、`videoQuality`、`tools`、`thinking`、`thinkingStyle`（沿用 openwebcode 六值）、`effort`（仅 UI 提示，不映射）、`unsupportedParams`（模型可能拒绝的请求字段，仅建议）、`reasoningContent`、`outputConfigEffort`（Anthropic：thinking 形态也发 `output_config.effort`）、`deferLoading`、`parallelToolCalls`、`responsesEncryptedReplay`。当前 wire 暂不支持的能力组合**可以照常声明**，配置期不再因此拒绝；只有请求实际使用到该能力时，才返回 `UNSUPPORTED_FEATURE`，消息为“暂不支持该功能”。`modalities` 声明后带未列出的图片/视频、思考模式不在列表仍会在请求期报错；`unsupportedParams` 不拦截——参数原样下发，上游错误原样返回。
 
 ### 强制模式
 
@@ -87,7 +87,7 @@ models:
     force: true          # 只放开这一条
 ```
 
-强制模式不绕过配置 schema、wire 结构校验（`cacheBreakpoints` 只能 Anthropic、异步工具只能 Responses、Gemini 不支持延迟工具/显式缓存）和缓存/思考形态等配置期诊断；`thinking` 的字段映射仍由 `thinkingStyle` 决定。
+强制模式不绕过配置 schema、wire 结构校验（`cacheBreakpoints` 只能 Anthropic、异步工具只能 Responses、Gemini 不支持延迟工具/显式缓存）；暂不支持的能力声明仍可保留，真正使用时才报“暂不支持该功能”，不会因为声明本身把模型标成 error。
 
 Responses 线改思考深度用 `configurationUpdates`，不必改请求级 `reasoning.effort`：
 
@@ -191,7 +191,7 @@ await llm.chat({
 - 顶层 `system`、所有 `role: 'system'` 消息和 `systemSuffix` → `systemInstruction.parts`；原生协议没有会话中 system 角色，`toolChanges` / `outputConfig` 仍结构性拒绝。`compat.systemPrompt: message` 则折进第一条 user 内容。
 - `tools` → `tools[0].functionDeclarations`；缺少 `description` 时补空字符串（官方 proto 标记为 required）。`tool` 消息 → `functionResponse`，工具结果必须是文本或可解析为 JSON 对象。本库未映射 Gemini 的延迟加载/异步工具，`deferredTools` 与 `async: true` 会拒绝。
 - `maxTokens` → `maxOutputTokens`；`topP` / `topK` / `stop` / `seed` / `jsonMode` → `generationConfig.topP` / `topK` / `stopSequences` / `seed` / `responseMimeType: "application/json"`。
-- `thinkingStyle` 决定思考字段：`thinking` / `extended` / `fixed` 映射 `thinkingConfig.thinkingBudget`（调用方给 `thinkingBudgetTokens`，库不臆造），`effort_only` / `adaptive` 把 `effort` 原样映射 `thinkingLevel`；`enable_thinking` 在 Gemini 上配置期报错，`effort_only` + `thinking: disabled` 会拒绝。额外的 `generationConfig` 字段可用 `extraBody.generationConfig` 或 `extra.generationConfig` 合并。
+- `thinkingStyle` 决定思考字段：`thinking` / `extended` / `fixed` 映射 `thinkingConfig.thinkingBudget`（调用方给 `thinkingBudgetTokens`，库不臆造），`effort_only` / `adaptive` 把 `effort` 原样映射 `thinkingLevel`；`enable_thinking` 在 Gemini 上可以声明，但请求实际使用 thinking/effort 时返回“暂不支持该功能”；`effort_only` + `thinking: disabled` 会拒绝。额外的 `generationConfig` 字段可用 `extraBody.generationConfig` 或 `extra.generationConfig` 合并。
 - 原生端点自动缓存；`caching: explicit` 与 `cacheBreakpoints` 不适用。
 
 **Thought signatures**：Gemini 3+ 的多轮工具调用需要回放 `thoughtSignature`。库把 function call 上的签名放到 `ToolCall.signature`（流式事件 `tool_call.signature`），把 text part 上的签名放到 `ContentPart.signature`（流式事件 `text_end.signature`；聚合结果 `ChatResult.textSignature`）；provider 返回的 `functionCall.id` 保留在 `ToolCall.providerId`，回放时同时写入 `functionCall.id` 与 `functionResponse.id`。原样放回 assistant 消息即可：
@@ -299,9 +299,9 @@ wire 不支持的结构会抛 `UNSUPPORTED_FEATURE`，`force: true` 不绕过这
 ## 不瞎传
 
 1. `undefined` / `null` / 空数组 / 空对象不写进请求；
-2. 没声明的不发：`caching: auto|none` 不打 `cache_control`、未声明 `thinkingStyle` 不发思考参数、`includeUsage: false` 不发 `stream_options`；
-3. 非必需的不发：`max_tokens` 只在请求或 `defaults.maxTokens` 给出时发；`temperature` / `top_p` / `stop` / `seed` / `response_format` 未给就不发；
-4. Anthropic 的 `max_tokens` 按 `请求 → defaults → maxOutput` 取值；`maxOutput` 未配置时使用库的保守默认值 65536；
+2. 没声明的不发：`caching: auto|none` 不打 `cache_control`、未声明 `thinkingStyle` 不发思考参数、`includeUsage: false` 不发 `stream_options`；请求显式使用暂不支持的思考/能力字段时返回“暂不支持该功能”，而不是静默忽略；
+3. 非必需的不发：`max_tokens` / `temperature` / `top_p` / `top_k` / `stop` / `seed` / `response_format` 只在请求显式给出时发；`families[].defaults` / `models[].defaults` 不会替请求补这些字段；上游必填或显式启用的能力字段是例外；
+4. Anthropic 的 `max_tokens` 是上游必填，按 `请求 → defaults.maxTokens → maxOutput` 取值；`maxOutput` 未配置时使用库的保守默认值 65536；
 5. `effort` / `thinking` / `thinkingBudgetTokens` 原样下发，库不做档位映射。
 
 ## 配置接口
@@ -342,7 +342,7 @@ pnpm web        # http://127.0.0.1:8788
 ```sh
 export DEEPSEEK_API_KEY=...
 pnpm example    # 流式打印，展示生效模型视图
-pnpm test       # 197 个契约测试（node:test + 本地 mock 上游）
+pnpm test       # 204 个契约测试（node:test + 本地 mock 上游）
 # CI 会同时执行 typecheck、test 和 npm pack --dry-run
 # 发布包包含 source map / declaration map，并保留 src/ 供映射回源码
 node --test tests/dialects.test.mjs   # 国内模型方言矩阵：只改配置

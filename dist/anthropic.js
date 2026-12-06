@@ -252,7 +252,9 @@ function buildSystem(effective, request, explicitCaching) {
 function buildBody(ctx) {
     const { effective, request, stream } = ctx;
     const explicitCaching = effective.caching === 'explicit';
-    const maxTokens = maxTokensValue(effective, request) ?? effective.maxOutput;
+    // `max_tokens` is required by Anthropic Messages. Keep the existing
+    // request -> model defaults -> maxOutput fallback only for this wire.
+    const maxTokens = maxTokensValue(request) ?? effective.defaults.maxTokens ?? effective.maxOutput;
     const system = buildSystem(effective, request, explicitCaching);
     const tools = buildTools(effective, request, explicitCaching);
     const reserved = explicitCaching ? (system !== undefined ? 1 : 0) + (tools !== undefined ? 1 : 0) : 0;
@@ -274,9 +276,9 @@ function buildBody(ctx) {
         core.system = system;
     if (tools)
         core.tools = tools;
-    const temperature = request.temperature ?? effective.defaults.temperature;
-    const topP = request.topP ?? effective.defaults.topP;
-    const topK = request.topK ?? effective.defaults.topK;
+    const temperature = request.temperature;
+    const topP = request.topP;
+    const topK = request.topK;
     if (isPresent(temperature))
         core.temperature = temperature;
     if (isPresent(topP))

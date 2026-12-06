@@ -190,7 +190,7 @@ test('chat refusal is surfaced instead of EMPTY_RESPONSE', async (t) => {
   assert.equal(events.at(-1).stopReason, 'refusal');
 });
 
-test('Anthropic maps sampling, defaults, stop and systemSuffix', async (t) => {
+test('Anthropic maps explicit sampling, stop and required max_tokens fallback', async (t) => {
   const mock = await startMock(({ res }) => sendJson(res, {
     content: [{ type: 'text', text: 'ok' }],
     stop_reason: 'end_turn',
@@ -198,7 +198,7 @@ test('Anthropic maps sampling, defaults, stop and systemSuffix', async (t) => {
   }));
   t.after(() => mock.close());
   const config = chatConfig(mock.url);
-  config.families[1].defaults = { temperature: 0.2, topP: 0.9, topK: 5, maxTokens: 123 };
+  config.families[1].defaults = { temperature: 0.2, topP: 0.1, topK: 2, maxTokens: 123 };
   const llm = createLLM(config);
   await llm.chat({
     model: 'claude-1',
@@ -206,15 +206,24 @@ test('Anthropic maps sampling, defaults, stop and systemSuffix', async (t) => {
     systemSuffix: 'tail',
     messages: [{ role: 'user', content: 'x' }],
     temperature: 0,
+    topP: 0.9,
+    topK: 5,
     stop: ['END'],
   });
-  const body = mock.captured[0].body;
+  let body = mock.captured[0].body;
   assert.equal(body.temperature, 0);
   assert.equal(body.top_p, 0.9);
   assert.equal(body.top_k, 5);
   assert.equal(body.max_tokens, 123);
   assert.deepEqual(body.stop_sequences, ['END']);
   assert.equal(body.system, 'base\n\ntail');
+
+  await llm.chat({ model: 'claude-1', messages: [{ role: 'user', content: 'x' }] });
+  body = mock.captured[1].body;
+  assert.equal(body.temperature, undefined);
+  assert.equal(body.top_p, undefined);
+  assert.equal(body.top_k, undefined);
+  assert.equal(body.max_tokens, 123);
 });
 
 test('Anthropic explicit caching applies up to four breakpoints and merges parallel tool results', async (t) => {
@@ -334,6 +343,20 @@ test('rawBody requests can omit messages and bypass request-level mapping', asyn
   const result = await llm.chat({ model: 'chat-1', rawBody });
   assert.equal(result.text, 'raw-ok');
   assert.deepEqual(mock.captured[0].body, rawBody);
+});
+
+test('rawBody does not inject an upstream model field', async (t) => {
+  const mock = await startMock(({ res }) => sendJson(res, {
+    choices: [{ message: { content: 'raw-ok' }, finish_reason: 'stop' }],
+    usage: { prompt_tokens: 1, completion_tokens: 1 },
+  }));
+  t.after(() => mock.close());
+  const llm = createLLM(chatConfig(mock.url));
+  const rawBody = { messages: [{ role: 'user', content: 'raw' }], custom: true };
+  const result = await llm.chat({ model: 'chat-1', rawBody });
+  assert.equal(result.text, 'raw-ok');
+  assert.deepEqual(mock.captured[0].body, rawBody);
+  assert.equal('model' in mock.captured[0].body, false);
 });
 
 test('messageFields cannot override wire core fields', async (t) => {

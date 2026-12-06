@@ -39,7 +39,7 @@ JSON/YAML 配置
 pnpm install
 pnpm build       # tsc -p tsconfig.build.json -> dist/
 pnpm typecheck   # tsc --noEmit
-pnpm test        # 先 build，再 node --test tests/*.test.mjs（当前 197 个测试）
+pnpm test        # 先 build，再 node --test tests/*.test.mjs（当前 204 个测试）
 node --test tests/dialects.test.mjs   # 单个测试文件；需已有最新 dist
 pnpm example     # examples/basic.mjs
 pnpm web         # examples/web/server.mjs，默认 http://127.0.0.1:8788
@@ -72,13 +72,25 @@ pnpm web         # examples/web/server.mjs，默认 http://127.0.0.1:8788
 | `dist/` | `tsc` 构建产物，仓库跟踪并随源码提交 |
 | `README.md` / `CHANGELOG.md` | 使用文档、版本记录；`PLAN.md` 为本地设计记录，不提交 |
 
+## 核心原则
+
+- **轻量、简洁**：优先用配置和现有调用层解决；不引入不必要的抽象、依赖、特判或兼容层。
+- **最简请求**：上游必填字段必须发送；在保证上游接受的前提下，只发当前请求真正需要的字段，未提供、未声明、非必需的一律省略。
+- **用户设定优先**：请求显式值 > model > family > provider > 全局 defaults；用户显式给出的值不被库的内置默认值或自动推断覆盖。上游硬性结构冲突时让上游错误原样暴露，库不静默改写用户值。
+- **家族配置与 presets 是推荐**：`defaults` / `maxOutput` 是推荐 fallback，不是用户意图的替代；请求值优先。`capabilities` 用于声明上游可接受范围，不能用来静默覆盖请求值；请求超出声明时明确报错。
+- **按条件发送**：请求里显式给出的可映射字段按用户值发送；普通可选字段不自动下发。只有上游必填（Anthropic `max_tokens`）或用户显式启用相关能力（`tools`、`thinkingStyle`、`caching: explicit`、`includeUsage`）需要该字段时才发送；`defaults` / `maxOutput` 不作为普通可选字段的自动补全。
+- **不支持的能力可以声明**：当前 wire 暂时无法映射的 capability 仍可写进配置；声明本身不把模型/路由标成 error。只有请求实际使用到该能力时，才抛 `UNSUPPORTED_FEATURE`，消息以“暂不支持该功能”开头。
+
 ## 约定与边界
 
 ### 配置驱动
 
 - 新增模型/端点优先改配置（`providers` / `families` / `models`）和 preset，不在源码里按模型 ID 写特判。
 - 能力声明是承诺：`capabilities`（`modalities`、`tools`、`thinking`、`deferLoading` 等）未声明时不要暗自发送对应字段。
-- `force: true` 只跳过运行时能力声明校验；配置 schema、wire 结构校验和配置期诊断仍然有效。
+- 当前 wire 暂不支持的能力组合允许声明；不要把它们升级成配置错误。只有请求实际用到时才返回 `UNSUPPORTED_FEATURE`（“暂不支持该功能”）。
+- 请求参数默认只来自调用方显式传参；`families/models[].defaults` 不作为普通可选字段的自动补全。只有上游必填（Anthropic `max_tokens`：请求 → defaults.maxTokens → maxOutput）或用户显式启用的相关能力（如 `tools`、`thinkingStyle`、`caching: explicit`、`includeUsage`）需要相关字段时才发送。请求里显式给出的值优先，配置 defaults 不得覆盖。
+- provider/family/model 的 `id` 与 `aliases` 允许汉字、字母、数字、点、下划线、短横线、冒号和斜杠；不要用空白、emoji 或超过 64 的值。
+- `force: true` 只跳过运行时能力声明校验；配置 schema、wire 结构校验和其它配置期诊断仍然有效。
 - “不瞎传”：`undefined` / `null` / 空数组 / 空对象不写入请求；未提供、未声明、非必需的字段不发送。
 - `effort`、`unsupportedParams` 等是提示/透传语义，库不自行做厂商档位映射。
 

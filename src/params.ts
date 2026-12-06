@@ -200,9 +200,12 @@ export function mergeBody(
   return body;
 }
 
-export function maxTokensValue(effective: EffectiveModel, request: ChatRequest): number | undefined {
-  const value = request.maxTokens ?? effective.defaults.maxTokens;
-  return typeof value === 'number' ? value : undefined;
+/**
+ * Only an explicit request value is sent for optional max-token fields.
+ * Anthropic's required `max_tokens` has its own fallback in the adapter.
+ */
+export function maxTokensValue(request: ChatRequest): number | undefined {
+  return typeof request.maxTokens === 'number' ? request.maxTokens : undefined;
 }
 
 export function maxTokensField(effective: EffectiveModel): string {
@@ -211,9 +214,9 @@ export function maxTokensField(effective: EffectiveModel): string {
 
 export function samplingBody(effective: EffectiveModel, request: ChatRequest): Record<string, unknown> {
   const body: Record<string, unknown> = {};
-  const temperature = request.temperature ?? effective.defaults.temperature;
-  const topP = request.topP ?? effective.defaults.topP;
-  const topK = request.topK ?? effective.defaults.topK;
+  const temperature = request.temperature;
+  const topP = request.topP;
+  const topK = request.topK;
   if (isPresent(temperature)) body.temperature = temperature;
   if (isPresent(topP)) body[effective.fieldMap.topP ?? 'top_p'] = topP;
   if (isPresent(topK)) body[effective.fieldMap.topK ?? 'top_k'] = topK;

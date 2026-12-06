@@ -268,7 +268,9 @@ function buildSystem(effective: AdapterContext['effective'], request: ChatReques
 function buildBody(ctx: AdapterContext): Record<string, unknown> {
   const { effective, request, stream } = ctx;
   const explicitCaching = effective.caching === 'explicit';
-  const maxTokens = maxTokensValue(effective, request) ?? effective.maxOutput;
+  // `max_tokens` is required by Anthropic Messages. Keep the existing
+  // request -> model defaults -> maxOutput fallback only for this wire.
+  const maxTokens = maxTokensValue(request) ?? effective.defaults.maxTokens ?? effective.maxOutput;
   const system = buildSystem(effective, request, explicitCaching);
   const tools = buildTools(effective, request, explicitCaching);
   const reserved = explicitCaching ? (system !== undefined ? 1 : 0) + (tools !== undefined ? 1 : 0) : 0;
@@ -292,9 +294,9 @@ function buildBody(ctx: AdapterContext): Record<string, unknown> {
   }
   if (system !== undefined) core.system = system;
   if (tools) core.tools = tools;
-  const temperature = request.temperature ?? effective.defaults.temperature;
-  const topP = request.topP ?? effective.defaults.topP;
-  const topK = request.topK ?? effective.defaults.topK;
+  const temperature = request.temperature;
+  const topP = request.topP;
+  const topK = request.topK;
   if (isPresent(temperature)) core.temperature = temperature;
   if (isPresent(topP)) core[effective.fieldMap.topP ?? 'top_p'] = topP;
   if (isPresent(topK)) core[effective.fieldMap.topK ?? 'top_k'] = topK;

@@ -23,6 +23,7 @@ export interface Capabilities {
     deferLoading?: boolean;
     parallelToolCalls?: boolean;
 }
+/** Model-view defaults. Request bodies only use values explicitly passed by the caller (except Anthropic's required max_tokens). */
 export interface Defaults {
     temperature?: number;
     topP?: number;

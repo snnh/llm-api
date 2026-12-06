@@ -99,7 +99,7 @@ function buildBody(ctx) {
         core.system = system;
     if (stream)
         core.stream = true;
-    const maxTokens = maxTokensValue(effective, request);
+    const maxTokens = maxTokensValue(request);
     if (maxTokens !== undefined && !effective.compat.omitMaxTokens)
         core[maxTokensField(effective)] = maxTokens;
     Object.assign(core, samplingBody(effective, request));

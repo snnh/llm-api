@@ -181,7 +181,7 @@ function buildBody(ctx) {
         core.instructions = system;
     if (stream)
         core.stream = true;
-    const maxTokens = maxTokensValue(effective, request);
+    const maxTokens = maxTokensValue(request);
     if (maxTokens !== undefined && !effective.compat.omitMaxTokens) {
         if (maxTokens < MIN_OUTPUT_TOKENS) {
             throw new LLMError('INVALID_REQUEST', `Responses API 的 maxTokens 至少为 ${MIN_OUTPUT_TOKENS}`, {
@@ -214,8 +214,8 @@ function buildBody(ctx) {
     }
     if (request.promptCacheKey)
         core.prompt_cache_key = request.promptCacheKey;
-    const temperature = request.temperature ?? effective.defaults.temperature;
-    const topP = request.topP ?? effective.defaults.topP;
+    const temperature = request.temperature;
+    const topP = request.topP;
     if (temperature !== undefined)
         core.temperature = temperature;
     if (topP !== undefined)

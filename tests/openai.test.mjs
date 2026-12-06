@@ -12,6 +12,29 @@ test('chat() sends only model + messages when nothing else is configured', async
   await mock.close();
 });
 
+test('config defaults are not force-sent; only explicit request values reach the wire', async (t) => {
+  const mock = await startMock(({ res }) => sendJson(res, { choices: [{ message: { content: 'hi' }, finish_reason: 'stop' }] }));
+  t.after(() => mock.close());
+  const config = baseConfig(mock.url);
+  config.families[0].defaults = { temperature: 0.5, topP: 0.7, topK: 5, maxTokens: 1024 };
+  config.families[0].maxOutput = 4096;
+  const llm = createLLM(config);
+
+  await llm.chat({ model: 'chat-1', messages: [{ role: 'user', content: 'x' }] });
+  assert.deepEqual(Object.keys(mock.captured[0].body).sort(), ['messages', 'model']);
+
+  await llm.chat({
+    model: 'chat-1',
+    messages: [{ role: 'user', content: 'x' }],
+    temperature: 0,
+    topP: 0.2,
+    maxTokens: 64,
+  });
+  assert.equal(mock.captured[1].body.temperature, 0);
+  assert.equal(mock.captured[1].body.top_p, 0.2);
+  assert.equal(mock.captured[1].body.max_tokens, 64);
+});
+
 test('chatStream assembles tool arguments across frames and reports usage', async () => {
   const mock = await startMock(({ res }) => sendSse(res, [
     { data: { choices: [{ delta: { content: 'Hel' } }] } },

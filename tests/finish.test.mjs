@@ -5,18 +5,18 @@ import { baseConfig, sendJson, startMock } from './helpers/mock.mjs';
 
 test('apply tolerates unchanged broken entries and rejects changes to them', () => {
   const config = baseConfig('http://127.0.0.1:1');
-  config.families.push({ id: 'bad', match: ['bad-'], provider: 'mock-chat', caching: 'explicit' });
+  config.families.push({ id: 'bad', match: ['bad-'], provider: 'mock-chat', baseUrl: 'ftp://nope' });
   const llm = createLLM(config);
 
   const unrelated = structuredClone(config);
   unrelated.providers[0].headers = { 'x-tenant': 'acme' };
   const tolerated = llm.apply(unrelated);
   assert.equal(tolerated.ok, true);
-  assert.ok(tolerated.diagnostics.some((d) => d.code === 'UNSUPPORTED_FEATURE' && d.path.includes('caching')));
+  assert.ok(tolerated.diagnostics.some((d) => d.code === 'INVALID_URL' && d.path.includes('families[2].baseUrl')));
   assert.equal(llm.model('bad-1').state, 'error');
 
   const fixing = structuredClone(unrelated);
-  fixing.families.at(-1).caching = 'auto';
+  delete fixing.families.at(-1).baseUrl;
   const fixed = llm.apply(fixing);
   assert.equal(fixed.ok, true);
   assert.equal(llm.model('bad-1').state, 'ok');
@@ -180,7 +180,7 @@ test('unsupportedParams is advisory: unsupported parameters pass through', async
   withDefaults.families[0].capabilities = { unsupportedParams: ['temperature'] };
   withDefaults.families[0].defaults = { temperature: 0.5 };
   await createLLM(withDefaults).chat({ model: 'chat-1', messages: message });
-  assert.equal(mock.captured.at(-1).body.temperature, 0.5);
+  assert.equal(mock.captured.at(-1).body.temperature, undefined);
 });
 
 test('messageFields are injected into every chat message', async (t) => {
@@ -193,10 +193,17 @@ test('messageFields are injected into every chat message', async (t) => {
   for (const message of mock.captured[0].body.messages) assert.equal(message.tenant, 'acme');
 });
 
-test('parallelToolCalls is rejected on non-chat interfaces at validation time', () => {
+test('parallelToolCalls is rejected at request time on non-chat interfaces', async () => {
   const config = baseConfig('http://127.0.0.1:1');
   config.families[1].capabilities = { parallelToolCalls: false, thinkingStyle: 'extended' };
   const llm = createLLM(config);
-  const diagnostics = llm.validate();
-  assert.ok(diagnostics.some((d) => d.code === 'UNSUPPORTED_FEATURE' && d.path.includes('parallelToolCalls')));
+  assert.equal(llm.validate().some((d) => d.code === 'UNSUPPORTED_FEATURE'), false);
+  await assert.rejects(
+    () => llm.chat({
+      model: 'claude-1',
+      messages: [{ role: 'user', content: 'x' }],
+      tools: [{ name: 'a', parameters: { type: 'object' } }],
+    }),
+    (error) => error.code === 'UNSUPPORTED_FEATURE' && /parallelToolCalls/.test(error.message),
+  );
 });

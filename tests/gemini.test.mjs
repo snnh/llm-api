@@ -29,6 +29,24 @@ const geminiConfig = (url) => ({
   ],
 });
 
+test('Gemini does not force unrequested generationConfig defaults', async (t) => {
+  const mock = await startMock(({ res }) => sendJson(res, {
+    candidates: [{ content: { role: 'model', parts: [{ text: 'ok' }] }, finishReason: 'STOP' }],
+    usageMetadata: { promptTokenCount: 1, candidatesTokenCount: 1 },
+  }));
+  t.after(() => mock.close());
+  const config = geminiConfig(mock.url);
+  config.families[0].defaults = { temperature: 0.5, topP: 0.7, topK: 5, maxTokens: 1024 };
+  config.families[0].maxOutput = 4096;
+  const llm = createLLM(config);
+
+  await llm.chat({ model: 'gemini-4-argon', messages: [{ role: 'user', content: 'x' }] });
+  assert.equal(mock.captured[0].body.generationConfig, undefined);
+
+  await llm.chat({ model: 'gemini-4-argon', messages: [{ role: 'user', content: 'x' }], temperature: 0, maxTokens: 32 });
+  assert.deepEqual(mock.captured[1].body.generationConfig, { maxOutputTokens: 32, temperature: 0 });
+});
+
 test('Gemini non-stream maps contents, systemInstruction, generationConfig and usage', async (t) => {
   const mock = await startMock(({ res }) => sendJson(res, {
     candidates: [
@@ -284,15 +302,28 @@ test('Gemini rawBody and path placeholders are preserved', async (t) => {
   assert.deepEqual(mock.captured[0].body, rawBody);
 });
 
-test('Gemini config rejects unsupported capabilities and deferLoading at request time', async () => {
+test('Gemini keeps unsupported capability declarations until used', async () => {
   const config = geminiConfig('http://127.0.0.1:1');
   config.providers[0].caching = 'explicit';
   config.families[0].capabilities = { deferLoading: true, thinkingStyle: 'enable_thinking' };
   const llm = createLLM(config);
   const diagnostics = llm.validate();
-  assert.ok(diagnostics.some((d) => d.code === 'UNSUPPORTED_FEATURE' && d.path.includes('caching')));
-  assert.ok(diagnostics.some((d) => d.code === 'UNSUPPORTED_FEATURE' && d.path.includes('deferLoading')));
-  assert.ok(diagnostics.some((d) => d.code === 'UNSUPPORTED_FEATURE' && d.path.includes('thinkingStyle')));
+  assert.equal(diagnostics.some((d) => d.code === 'UNSUPPORTED_FEATURE'), false);
+  assert.equal(llm.model('gemini-4-argon').state, 'ok');
+
+  await assert.rejects(
+    () => llm.chat({
+      model: 'gemini-4-argon',
+      messages: [{ role: 'user', content: 'x' }],
+      tools: [{ name: 'a', parameters: { type: 'object' } }],
+      deferredTools: ['a'],
+    }),
+    (error) => error.code === 'UNSUPPORTED_FEATURE' && /暂不支持该功能/.test(error.message),
+  );
+  await assert.rejects(
+    () => llm.chat({ model: 'gemini-4-argon', messages: [{ role: 'user', content: 'x' }], thinking: 'enabled' }),
+    (error) => error.code === 'UNSUPPORTED_FEATURE' && /暂不支持该功能/.test(error.message),
+  );
 
   const clean = createLLM(geminiConfig('http://127.0.0.1:1'));
   await assert.rejects(

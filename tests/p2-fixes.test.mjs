@@ -61,7 +61,7 @@ test('provider views include family-level configuration errors', () => {
       id: 'f',
       match: ['r-'],
       provider: 'p',
-      capabilities: { deferLoading: true },
+      fieldMap: { topP: 'messages' },
     }],
   };
   const llm = createLLM(config);
@@ -80,7 +80,7 @@ test('empty provider.path and model.upstream are configuration errors', () => {
   assert.ok(diagnostics.some((item) => item.severity === 'error' && item.path.includes('upstream')));
 });
 
-test('capability declarations that adapters cannot honor are config errors', () => {
+test('unsupported capability declarations stay valid until a request uses them', async () => {
   const config = {
     version: 1,
     providers: [{ id: 'p', interfaceType: 'openai-responses', baseUrl: 'http://127.0.0.1:1' }],
@@ -91,9 +91,23 @@ test('capability declarations that adapters cannot honor are config errors', () 
       capabilities: { thinking: ['enabled'], thinkingStyle: 'effort_only' },
     }],
   };
-  const errors = createLLM(config).validate().filter((item) => item.severity === 'error');
-  assert.ok(errors.some((item) => item.path.endsWith('.capabilities.thinking')));
-  assert.ok(errors.some((item) => /effort_only|Responses/.test(item.message)));
+  const llm = createLLM(config);
+  assert.equal(llm.validate().filter((item) => item.severity === 'error').length, 0);
+  await assert.rejects(
+    () => llm.chat({ model: 'r-1', messages: [{ role: 'user', content: 'x' }], thinking: 'enabled' }),
+    (error) => error.code === 'UNSUPPORTED_FEATURE' && /暂不支持该功能/.test(error.message),
+  );
+});
+
+test('request-level thinking without a style is allowed at config time and fails when used', async () => {
+  const config = baseConfig('http://127.0.0.1:1');
+  config.families[0].capabilities = { thinking: ['enabled'] };
+  const llm = createLLM(config);
+  assert.equal(llm.model('chat-1').state, 'ok');
+  await assert.rejects(
+    () => llm.chat({ model: 'chat-1', messages: [{ role: 'user', content: 'x' }], thinking: 'enabled' }),
+    (error) => error.code === 'UNSUPPORTED_FEATURE' && /暂不支持该功能/.test(error.message),
+  );
 });
 
 test('Gemini tool image results are rejected before transport', async () => {

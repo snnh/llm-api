@@ -789,6 +789,12 @@ export function createLLM(input, opts = {}) {
         wakeWaiters(provider);
     }
     function validateRequest(effective, request) {
+        const unsupported = (detail) => {
+            throw new LLMError('UNSUPPORTED_FEATURE', `暂不支持该功能：${detail}`, {
+                provider: effective.providerId,
+                model: effective.id,
+            });
+        };
         for (const message of request.messages) {
             if (!Array.isArray(message.content))
                 continue;
@@ -919,7 +925,7 @@ export function createLLM(input, opts = {}) {
             });
         }
         if (effective.interfaceType === 'gemini-generate-content' && (request.deferredTools?.length || request.tools?.some((tool) => tool.deferLoading))) {
-            throw new LLMError('UNSUPPORTED_FEATURE', 'Gemini generateContent 不支持延迟加载工具', {
+            throw new LLMError('UNSUPPORTED_FEATURE', '暂不支持该功能：Gemini generateContent 不支持延迟加载工具', {
                 provider: effective.providerId,
                 model: effective.id,
             });
@@ -968,7 +974,7 @@ export function createLLM(input, opts = {}) {
         }
         if (effective.interfaceType === 'openai-responses' &&
             (request.deferredTools?.length || request.tools?.some((tool) => tool.deferLoading))) {
-            throw new LLMError('UNSUPPORTED_FEATURE', 'Responses API 不支持延迟加载工具', {
+            throw new LLMError('UNSUPPORTED_FEATURE', '暂不支持该功能：Responses API 不支持延迟加载工具', {
                 provider: effective.providerId,
                 model: effective.id,
             });
@@ -1042,35 +1048,70 @@ export function createLLM(input, opts = {}) {
                 });
             }
         }
-        if (!effective.force && request.thinking &&
-            effective.interfaceType === 'openai-chat-completions' &&
-            effective.capabilities.thinkingStyle === 'effort_only') {
-            throw new LLMError('INVALID_REQUEST', `模型 ${effective.id} 使用 effort_only，不能发送 thinking 开关`, {
-                provider: effective.providerId,
-                model: effective.id,
-            });
+        const thinkingStyle = effective.capabilities.thinkingStyle;
+        const usesThinking = request.thinking !== undefined ||
+            request.effort !== undefined ||
+            request.thinkingBudgetTokens !== undefined;
+        if (usesThinking) {
+            if (!thinkingStyle)
+                unsupported('模型没有声明 thinkingStyle');
+            const styleUnsupported = (effective.interfaceType === 'anthropic-messages' &&
+                (thinkingStyle === 'enable_thinking' || thinkingStyle === 'effort_only')) ||
+                (effective.interfaceType === 'gemini-generate-content' && thinkingStyle === 'enable_thinking') ||
+                (effective.interfaceType === 'openai-chat-completions' &&
+                    (thinkingStyle === 'extended' || thinkingStyle === 'adaptive'));
+            if (styleUnsupported)
+                unsupported(`thinkingStyle=${thinkingStyle} 不适用于 ${effective.interfaceType}`);
+            if (request.thinking !== undefined && effective.interfaceType === 'openai-responses') {
+                unsupported('Responses 不支持 request.thinking');
+            }
         }
-        if (!effective.force && request.thinking === 'disabled' && effective.capabilities.thinkingStyle === 'fixed') {
-            throw new LLMError('UNSUPPORTED_FEATURE', `模型 ${effective.id} 的 fixed 思考形态不支持 disabled`, {
-                provider: effective.providerId,
-                model: effective.id,
-            });
-        }
-        if (!effective.force && request.thinking && effective.capabilities.thinking && !effective.capabilities.thinking.includes(request.thinking)) {
-            throw new LLMError('INVALID_REQUEST', `模型 ${effective.id} 不支持思考模式 ${request.thinking}`, {
-                provider: effective.providerId,
-                model: effective.id,
-            });
-        }
-        if (request.cacheBreakpoints?.length) {
-            if (effective.interfaceType !== 'anthropic-messages') {
-                throw new LLMError('UNSUPPORTED_FEATURE', 'cacheBreakpoints 只在 anthropic-messages 上可用', {
+        if (!effective.force && usesThinking) {
+            if (request.thinking && effective.interfaceType === 'openai-chat-completions' && thinkingStyle === 'effort_only') {
+                unsupported('effort_only 不能发送 thinking 开关');
+            }
+            if (request.thinking === 'disabled' && thinkingStyle === 'fixed') {
+                unsupported('fixed 思考形态不支持 disabled');
+            }
+            if (request.thinking && effective.capabilities.thinking && !effective.capabilities.thinking.includes(request.thinking)) {
+                throw new LLMError('INVALID_REQUEST', `模型 ${effective.id} 不支持思考模式 ${request.thinking}`, {
                     provider: effective.providerId,
                     model: effective.id,
                 });
             }
+            if (request.thinking === 'adaptive' && thinkingStyle === 'thinking' &&
+                effective.interfaceType === 'openai-chat-completions') {
+                unsupported('chat-completions 的 thinking 形态不支持 adaptive');
+            }
+            if (request.effort && effective.interfaceType === 'anthropic-messages' &&
+                thinkingStyle === 'thinking' && !effective.capabilities.outputConfigEffort) {
+                unsupported('Anthropic thinking 形态需要 outputConfigEffort 才能发送 effort');
+            }
+            if (request.effort && effective.interfaceType === 'gemini-generate-content' &&
+                thinkingStyle !== 'effort_only' && thinkingStyle !== 'adaptive') {
+                unsupported('Gemini 的 extended/fixed 思考形态不接受 effort');
+            }
+            if (request.effort && effective.interfaceType === 'openai-chat-completions' &&
+                thinkingStyle === 'enable_thinking') {
+                unsupported('enable_thinking 形态不接受 effort');
+            }
+            if (request.thinkingBudgetTokens !== undefined) {
+                const budgetSupported = (effective.interfaceType === 'anthropic-messages' && thinkingStyle === 'extended') ||
+                    effective.interfaceType === 'gemini-generate-content';
+                if (!budgetSupported)
+                    unsupported(`${effective.interfaceType} 不支持 thinkingBudgetTokens`);
+            }
+        }
+        if (!effective.force && effective.capabilities.parallelToolCalls === false &&
+            effective.interfaceType !== 'openai-chat-completions' && request.tools?.length) {
+            unsupported('parallelToolCalls 开关只在 chat-completions 上可用');
+        }
+        if (request.cacheBreakpoints?.length) {
+            if (effective.interfaceType !== 'anthropic-messages') {
+                unsupported('cacheBreakpoints 只在 anthropic-messages 上可用');
+            }
             if (effective.caching !== 'explicit') {
-                throw new LLMError('UNSUPPORTED_FEATURE', 'cacheBreakpoints 需要 caching: explicit', {
+                throw new LLMError('UNSUPPORTED_FEATURE', '暂不支持该功能：cacheBreakpoints 需要 caching: explicit', {
                     provider: effective.providerId,
                     model: effective.id,
                 });

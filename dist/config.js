@@ -19,7 +19,7 @@ const interfaceType = z.enum([
 const caching = z.enum(['explicit', 'auto', 'none']);
 const thinkingStyle = z.enum(['thinking', 'enable_thinking', 'effort_only', 'fixed', 'extended', 'adaptive']);
 const stringMap = z.record(z.string(), z.unknown());
-const idSchema = z.string().regex(/^[A-Za-z0-9._:/-]{1,64}$/, 'id 只能包含字母、数字、点、下划线、短横线、冒号和斜杠，长度 1-64');
+const idSchema = z.string().regex(/^[A-Za-z0-9._:/\-\u3007\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF]{1,64}$/, 'id 只能包含汉字、字母、数字、点、下划线、短横线、冒号和斜杠，长度 1-64');
 const capabilities = z
     .object({
     modalities: z.array(z.enum(['text', 'image', 'video'])).nullable().optional(),
@@ -1104,61 +1104,10 @@ export class ConfigState {
             state: 'ok',
             diagnostics,
         };
-        if (capabilities.deferLoading && (interfaceType === 'openai-responses' || interfaceType === 'gemini-generate-content')) {
-            diagnostics.push({ path: `${this.entryPath(model, family, provider)}.capabilities.deferLoading`, code: 'UNSUPPORTED_FEATURE', severity: 'error', message: `deferLoading 不适用于 ${interfaceType}` });
-        }
-        if (caching === 'explicit' && interfaceType !== 'anthropic-messages') {
-            diagnostics.push({ path: `${this.entryPath(model, family, provider)}.caching`, code: 'UNSUPPORTED_FEATURE', severity: 'error', message: 'explicit 缓存断点只在 anthropic-messages 上可用' });
-        }
-        if (capabilities.outputConfigEffort && interfaceType !== 'anthropic-messages') {
-            diagnostics.push({ path: `${this.entryPath(model, family, provider)}.capabilities.outputConfigEffort`, code: 'UNSUPPORTED_FEATURE', severity: 'error', message: 'outputConfigEffort 只属于 anthropic-messages' });
-        }
-        if (capabilities.thinkingStyle === 'enable_thinking' || capabilities.thinkingStyle === 'effort_only') {
-            if (interfaceType === 'anthropic-messages') {
-                diagnostics.push({ path: `${this.entryPath(model, family, provider)}.capabilities.thinkingStyle`, code: 'UNSUPPORTED_FEATURE', severity: 'error', message: `${capabilities.thinkingStyle} 不是 Messages 的思考形态` });
-            }
-        }
-        if (capabilities.thinkingStyle === 'enable_thinking' && interfaceType === 'gemini-generate-content') {
-            diagnostics.push({ path: `${this.entryPath(model, family, provider)}.capabilities.thinkingStyle`, code: 'UNSUPPORTED_FEATURE', severity: 'error', message: 'enable_thinking 不是 Gemini generateContent 的思考形态' });
-        }
-        if (capabilities.thinkingStyle === 'extended' || capabilities.thinkingStyle === 'adaptive') {
-            if (interfaceType === 'openai-chat-completions') {
-                diagnostics.push({ path: `${this.entryPath(model, family, provider)}.capabilities.thinkingStyle`, code: 'UNSUPPORTED_FEATURE', severity: 'error', message: `${capabilities.thinkingStyle} 不是 chat-completions 的思考形态` });
-            }
-        }
-        if (capabilities.parallelToolCalls === false && interfaceType !== 'openai-chat-completions') {
-            diagnostics.push({ path: `${this.entryPath(model, family, provider)}.capabilities.parallelToolCalls`, code: 'UNSUPPORTED_FEATURE', severity: 'error', message: 'parallelToolCalls 开关只在 chat-completions 上可用' });
-        }
-        const thinkingModes = capabilities.thinking ?? [];
-        const effortModes = Array.isArray(capabilities.effort) ? capabilities.effort : [];
-        const capabilityPath = `${this.entryPath(model, family, provider)}.capabilities`;
-        if (thinkingModes.length > 0 && !capabilities.thinkingStyle) {
-            diagnostics.push({ path: `${capabilityPath}.thinking`, code: 'INVALID_VALUE', severity: 'error', message: '声明了 thinking 但没有 thinkingStyle，思考模式不会下发' });
-        }
-        if (effortModes.length > 0 && !capabilities.thinkingStyle) {
-            diagnostics.push({ path: `${capabilityPath}.effort`, code: 'INVALID_VALUE', severity: 'error', message: '声明了 effort 但没有 thinkingStyle，effort 不会下发' });
-        }
-        if (capabilities.thinkingStyle === 'effort_only' && thinkingModes.length > 0) {
-            diagnostics.push({ path: `${capabilityPath}.thinking`, code: 'INVALID_VALUE', severity: 'error', message: 'effort_only 只消费 effort，不消费 thinking' });
-        }
-        if (capabilities.thinkingStyle === 'fixed' && thinkingModes.includes('disabled')) {
-            diagnostics.push({ path: `${capabilityPath}.thinking`, code: 'INVALID_VALUE', severity: 'error', message: 'fixed 思考形态不支持 disabled' });
-        }
-        if (interfaceType === 'openai-responses' && thinkingModes.length > 0) {
-            diagnostics.push({ path: `${capabilityPath}.thinking`, code: 'UNSUPPORTED_FEATURE', severity: 'error', message: 'Responses 不支持 request.thinking，请使用 effort' });
-        }
-        if (interfaceType === 'openai-chat-completions' && capabilities.thinkingStyle === 'thinking' && thinkingModes.includes('adaptive')) {
-            diagnostics.push({ path: `${capabilityPath}.thinking`, code: 'UNSUPPORTED_FEATURE', severity: 'error', message: 'chat-completions 的 thinking 形态不支持 adaptive' });
-        }
-        if (interfaceType === 'anthropic-messages' && capabilities.thinkingStyle === 'thinking' &&
-            effortModes.length > 0 && !capabilities.outputConfigEffort) {
-            diagnostics.push({ path: `${capabilityPath}.effort`, code: 'UNSUPPORTED_FEATURE', severity: 'error', message: 'Anthropic thinking 形态需要 outputConfigEffort 才能下发 effort' });
-        }
+        // Unsupported capability declarations are allowed at config time. They are
+        // rejected only when a request actually needs them; see validateRequest().
         if (compat.omitMaxTokens && interfaceType === 'anthropic-messages') {
             diagnostics.push({ path: `${this.entryPath(model, family, provider)}.compat.omitMaxTokens`, code: 'UNSUPPORTED_FEATURE', severity: 'error', message: 'Anthropic Messages 必须发送 max_tokens，omitMaxTokens 不适用' });
-        }
-        if (capabilities.responsesEncryptedReplay && interfaceType !== 'openai-responses') {
-            diagnostics.push({ path: `${this.entryPath(model, family, provider)}.capabilities.responsesEncryptedReplay`, code: 'UNSUPPORTED_FEATURE', severity: 'error', message: 'responsesEncryptedReplay 只属于 openai-responses' });
         }
         const providerIndex = this.raw.providers.indexOf(provider);
         const familyIndex = family ? (this.raw.families ?? []).indexOf(family) : -1;

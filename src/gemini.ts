@@ -255,11 +255,11 @@ function thinkingConfig(effective: AdapterContext['effective'], request: ChatReq
 function buildGenerationConfig(effective: AdapterContext['effective'], request: ChatRequest): Record<string, unknown> | undefined {
   const staticConfig = obj(effective.extraBody.generationConfig);
   const config: Record<string, unknown> = { ...(staticConfig ?? {}) };
-  const maxTokens = maxTokensValue(effective, request);
+  const maxTokens = maxTokensValue(request);
   if (maxTokens !== undefined && !effective.compat.omitMaxTokens) config[effective.compat.maxTokensField ?? effective.fieldMap.maxTokens ?? 'maxOutputTokens'] = maxTokens;
-  const temperature = request.temperature ?? effective.defaults.temperature;
-  const topP = request.topP ?? effective.defaults.topP;
-  const topK = request.topK ?? effective.defaults.topK;
+  const temperature = request.temperature;
+  const topP = request.topP;
+  const topK = request.topK;
   if (isPresent(temperature)) config.temperature = temperature;
   if (isPresent(topP)) config[effective.fieldMap.topP ?? 'topP'] = topP;
   if (isPresent(topK)) config[effective.fieldMap.topK ?? 'topK'] = topK;

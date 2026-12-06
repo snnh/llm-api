@@ -118,7 +118,7 @@ function buildBody(ctx: AdapterContext): Record<string, unknown> {
   const system = systemText(request);
   if (system && effective.compat.systemPrompt === 'field') core.system = system;
   if (stream) core.stream = true;
-  const maxTokens = maxTokensValue(effective, request);
+  const maxTokens = maxTokensValue(request);
   if (maxTokens !== undefined && !effective.compat.omitMaxTokens) core[maxTokensField(effective)] = maxTokens;
   Object.assign(core, samplingBody(effective, request));
   const tools = convertTools(effective, request);

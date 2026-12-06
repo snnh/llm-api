@@ -182,18 +182,21 @@ export function mergeBody(effective, request, core) {
     }
     return body;
 }
-export function maxTokensValue(effective, request) {
-    const value = request.maxTokens ?? effective.defaults.maxTokens;
-    return typeof value === 'number' ? value : undefined;
+/**
+ * Only an explicit request value is sent for optional max-token fields.
+ * Anthropic's required `max_tokens` has its own fallback in the adapter.
+ */
+export function maxTokensValue(request) {
+    return typeof request.maxTokens === 'number' ? request.maxTokens : undefined;
 }
 export function maxTokensField(effective) {
     return effective.compat.maxTokensField ?? effective.fieldMap.maxTokens ?? 'max_tokens';
 }
 export function samplingBody(effective, request) {
     const body = {};
-    const temperature = request.temperature ?? effective.defaults.temperature;
-    const topP = request.topP ?? effective.defaults.topP;
-    const topK = request.topK ?? effective.defaults.topK;
+    const temperature = request.temperature;
+    const topP = request.topP;
+    const topK = request.topK;
     if (isPresent(temperature))
         body.temperature = temperature;
     if (isPresent(topP))

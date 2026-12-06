@@ -251,12 +251,12 @@ function thinkingConfig(effective, request) {
 function buildGenerationConfig(effective, request) {
     const staticConfig = obj(effective.extraBody.generationConfig);
     const config = { ...(staticConfig ?? {}) };
-    const maxTokens = maxTokensValue(effective, request);
+    const maxTokens = maxTokensValue(request);
     if (maxTokens !== undefined && !effective.compat.omitMaxTokens)
         config[effective.compat.maxTokensField ?? effective.fieldMap.maxTokens ?? 'maxOutputTokens'] = maxTokens;
-    const temperature = request.temperature ?? effective.defaults.temperature;
-    const topP = request.topP ?? effective.defaults.topP;
-    const topK = request.topK ?? effective.defaults.topK;
+    const temperature = request.temperature;
+    const topP = request.topP;
+    const topK = request.topK;
     if (isPresent(temperature))
         config.temperature = temperature;
     if (isPresent(topP))

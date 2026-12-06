@@ -39,6 +39,35 @@ test('invalid regex family patterns are reported instead of silently ignored', (
   assert.match(diagnostic.message, /无效正则/);
 });
 
+test('provider, family, model ids and aliases accept Chinese characters', () => {
+  const config = {
+    version: 1,
+    providers: [{ id: '端点一', interfaceType: 'openai-chat-completions', baseUrl: 'https://chat.example/v1' }],
+    families: [{ id: '家族一', match: ['qwen-'], provider: '端点一' }],
+    models: [{ id: '通义千问', aliases: ['千问'], provider: '端点一', family: '家族一', upstream: 'qwen-plus' }],
+  };
+  const parsed = parseConfig(config);
+  assert.ok(parsed.config);
+  assert.deepEqual(parsed.diagnostics, []);
+
+  const llm = createLLM(config);
+  assert.equal(llm.model('通义千问').id, '通义千问');
+  assert.equal(llm.model('千问').upstream, 'qwen-plus');
+  assert.equal(llm.model('端点一/通义千问').id, '通义千问');
+  assert.equal(llm.model('端点一/通义千问').provider, '端点一');
+});
+
+test('ids still reject whitespace, emoji and overlength values', () => {
+  for (const id of ['模型 名', '模型🙂', 'a'.repeat(65)]) {
+    const parsed = parseConfig({ ...base, models: [{ id, provider: 'chat' }] });
+    assert.equal(parsed.config, undefined);
+    assert.ok(parsed.diagnostics.some((item) => /id 只能包含汉字/.test(item.message)));
+  }
+  const alias = parseConfig({ ...base, models: [{ id: 'ok', aliases: ['bad alias'], provider: 'chat' }] });
+  assert.equal(alias.config, undefined);
+  assert.ok(alias.diagnostics.some((item) => /id 只能包含汉字/.test(item.message)));
+});
+
 test('family match supplies context, defaults and capabilities', () => {
   const llm = createLLM(base);
   const view = llm.model('deepseek-chat');
@@ -64,7 +93,7 @@ test('undeclared model without family match and without provider is ambiguous', 
   assert.equal(createLLM(base).model('unknown-model'), undefined);
 });
 
-test('deferLoading is honored on chat-completions and rejected on responses', () => {
+test('deferLoading is honored on chat-completions and enforced on responses at request time', async () => {
   const parsed = parseConfig({
     ...base,
     families: [{ id: 'ds', match: ['deepseek-'], provider: 'chat', capabilities: { deferLoading: true } }],
@@ -81,8 +110,17 @@ test('deferLoading is honored on chat-completions and rejected on responses', ()
   };
   const responsesState = new ConfigState(parseConfig(responsesConfig).config);
   const effective = responsesState.resolve('gpt-6-astra');
-  assert.equal(effective.state, 'error');
-  assert.ok(effective.diagnostics.some((d) => d.path.includes('deferLoading') && d.code === 'UNSUPPORTED_FEATURE'));
+  assert.equal(effective.state, 'ok');
+  assert.equal(effective.diagnostics.some((d) => d.path.includes('deferLoading')), false);
+  await assert.rejects(
+    () => createLLM(responsesConfig).chat({
+      model: 'gpt-6-astra',
+      messages: [{ role: 'user', content: 'x' }],
+      tools: [{ name: 'a', parameters: { type: 'object' } }],
+      deferredTools: ['a'],
+    }),
+    (error) => error.code === 'UNSUPPORTED_FEATURE' && /暂不支持该功能/.test(error.message),
+  );
 });
 
 test('omitMaxTokens is rejected on anthropic-messages', () => {
