@@ -347,6 +347,8 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 
 interface YamlNode {
   items?: { key?: { value?: unknown } }[];
+  toJSON?(): unknown;
+  resolve?(doc: YamlDocument): unknown;
 }
 
 interface YamlDocument {
@@ -387,6 +389,18 @@ function yamlPatch(path: string, value: unknown): string | undefined {
   if (!doc.contents || !isPlainObject(value)) return undefined;
 
   const patch = (nodePath: (string | number)[], next: unknown, current: unknown): void => {
+    // Keep anchors/aliases and comments when the semantic value is unchanged.
+    try {
+      const node = current as YamlNode | undefined;
+      if (node && typeof node.resolve === 'function') {
+        const resolved = node.resolve(doc) as YamlNode | undefined;
+        const plain = typeof resolved?.toJSON === 'function' ? resolved.toJSON() : resolved;
+        if (JSON.stringify(plain) === JSON.stringify(next)) return;
+      }
+      if (current !== undefined && JSON.stringify(doc.getIn(nodePath)) === JSON.stringify(next)) return;
+    } catch {
+      // Fall through to the structural patch.
+    }
     if (isPlainObject(next) && mod.isMap(current)) {
       const keys = new Set(Object.keys(next));
       for (const item of (current as YamlNode).items ?? []) {

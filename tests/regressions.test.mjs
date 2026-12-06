@@ -488,6 +488,78 @@ test('invalid YAML reports a parse error rather than a missing dependency', asyn
   );
 });
 
+test('ConfigState.diagnostics is a compatibility alias of globalDiagnostics', async () => {
+  const { ConfigState } = await import('../dist/index.js');
+  const config = baseConfig('http://127.0.0.1:1');
+  config.providers[1].id = 'mock-chat';
+  const state = new ConfigState(config);
+  assert.equal(state.diagnostics, state.globalDiagnostics);
+  assert.ok(state.diagnostics.some((diagnostic) => diagnostic.code === 'DUPLICATE_ID'));
+});
+
+test('YAML save preserves flow style and comments', async () => {
+  const { mkdtempSync, writeFileSync, readFileSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const path = await import('node:path');
+  const { loadConfig, saveConfigFile } = await import('../dist/index.js');
+  const dir = mkdtempSync(path.join(tmpdir(), 'llm-api-yaml-flow-'));
+  const file = path.join(dir, 'config.yaml');
+  writeFileSync(file, `# top comment
+version: 1
+providers: [{ id: p, interfaceType: openai-chat-completions, baseUrl: "http://127.0.0.1:1" }] # providers
+families: [{ id: f, match: ["m-"], provider: p }]
+`);
+
+  const config = loadConfig(file);
+  config.providers[0].displayName = 'P';
+  config.families[0].contextWindow = 1000;
+  saveConfigFile(file, config);
+
+  const text = readFileSync(file, 'utf8');
+  assert.match(text, /# top comment/);
+  assert.match(text, /# providers/);
+  assert.match(text, /providers: \[ \{/);
+  assert.match(text, /displayName: P/);
+  assert.match(text, /contextWindow: 1000/);
+  const reloaded = loadConfig(file);
+  assert.equal(reloaded.providers[0].displayName, 'P');
+  assert.equal(reloaded.families[0].contextWindow, 1000);
+});
+
+test('YAML save keeps anchors and aliases when their values are unchanged', async () => {
+  const { mkdtempSync, writeFileSync, readFileSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const path = await import('node:path');
+  const { loadConfig, saveConfigFile } = await import('../dist/index.js');
+  const dir = mkdtempSync(path.join(tmpdir(), 'llm-api-yaml-alias-'));
+  const file = path.join(dir, 'config.yaml');
+  writeFileSync(file, `# anchor comment
+version: 1
+providers:
+  - id: p
+    interfaceType: openai-chat-completions
+    baseUrl: http://127.0.0.1:1
+    headers: &shared
+      x-keep: plain # header comment
+  - id: q
+    interfaceType: openai-chat-completions
+    baseUrl: http://127.0.0.1:2
+    headers: *shared
+`);
+
+  const config = loadConfig(file);
+  config.providers[0].displayName = 'P';
+  saveConfigFile(file, config);
+
+  const text = readFileSync(file, 'utf8');
+  assert.match(text, /# anchor comment/);
+  assert.match(text, /&shared/);
+  assert.match(text, /\*shared/);
+  assert.match(text, /# header comment/);
+  const reloaded = loadConfig(file);
+  assert.equal(reloaded.providers[1].headers['x-keep'], 'plain');
+});
+
 test('a queued request aborts without waiting for a concurrency slot', async (t) => {
   const mock = await startMock(async ({ res }) => {
     await new Promise((resolve) => setTimeout(resolve, 120));
@@ -587,7 +659,7 @@ test('response body max is configurable globally and per provider', async (t) =>
   assert.equal(result.text.length, 100);
 });
 
-test('event buffer limit is configurable and aborts slow consumers', async (t) => {
+test('global maxBufferedEvents aborts slow consumers', async (t) => {
   const mock = await startMock(({ res }) => {
     res.writeHead(200, { 'content-type': 'text/event-stream' });
     for (let index = 0; index < 10; index += 1) {
@@ -598,7 +670,7 @@ test('event buffer limit is configurable and aborts slow consumers', async (t) =
   });
   t.after(() => mock.close());
   const config = chatConfig(mock.url);
-  config.providers[0].maxBufferedEvents = 1;
+  config.defaults = { maxBufferedEvents: 1 };
   const llm = createLLM(config);
   const events = [];
   for await (const event of llm.chatStream({ model: 'chat-1', messages: [{ role: 'user', content: 'x' }] })) {
@@ -631,7 +703,7 @@ test('maxBufferedEvents: 0 disables the event buffer cap', async (t) => {
   assert.equal(events.filter((event) => event.type === 'text_delta').length, 8);
 });
 
-test('SSE event size limit is configurable', async (t) => {
+test('global maxEventBytes is configurable and provider override wins', async (t) => {
   const mock = await startMock(({ res }) => {
     res.writeHead(200, { 'content-type': 'text/event-stream' });
     res.write(`data: {"choices":[{"delta":{"content":"${'x'.repeat(100)}"}}]}\n\n`);
@@ -639,14 +711,23 @@ test('SSE event size limit is configurable', async (t) => {
     res.end();
   });
   t.after(() => mock.close());
-  const config = chatConfig(mock.url);
-  config.providers[0].maxEventBytes = 20;
-  const llm = createLLM(config);
+  const limited = chatConfig(mock.url);
+  limited.defaults = { maxEventBytes: 20 };
   const events = [];
-  for await (const event of llm.chatStream({ model: 'chat-1', messages: [{ role: 'user', content: 'x' }] })) {
+  for await (const event of createLLM(limited).chatStream({ model: 'chat-1', messages: [{ role: 'user', content: 'x' }] })) {
     events.push(event);
   }
   assert.ok(events.some((event) => event.type === 'error' && /SSE 事件超过 20 字节/.test(event.error.message)));
+
+  const overridden = chatConfig(mock.url);
+  overridden.defaults = { maxEventBytes: 20 };
+  overridden.providers[0].maxEventBytes = 4096;
+  const ok = [];
+  for await (const event of createLLM(overridden).chatStream({ model: 'chat-1', messages: [{ role: 'user', content: 'x' }] })) {
+    ok.push(event);
+  }
+  assert.equal(ok.some((event) => event.type === 'error'), false);
+  assert.ok(ok.some((event) => event.type === 'text_delta'));
 });
 
 test('global defaults provide maxOutput and maxConcurrent fallbacks', async (t) => {

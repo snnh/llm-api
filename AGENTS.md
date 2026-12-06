@@ -39,7 +39,7 @@ JSON/YAML 配置
 pnpm install
 pnpm build       # tsc -p tsconfig.build.json -> dist/
 pnpm typecheck   # tsc --noEmit
-pnpm test        # 先 build，再 node --test tests/*.test.mjs（当前 120 个测试）
+pnpm test        # 先 build，再 node --test tests/*.test.mjs（当前 126 个测试）
 node --test tests/dialects.test.mjs   # 单个测试文件；需已有最新 dist
 pnpm example     # examples/basic.mjs
 pnpm web         # examples/web/server.mjs，默认 http://127.0.0.1:8788
@@ -68,7 +68,7 @@ pnpm web         # examples/web/server.mjs，默认 http://127.0.0.1:8788
 | `src/errors.ts` | `LLMError`、错误码与类型守卫 |
 | `presets/` | 内置主流配置（当前 `mainstream-2026-12.config.yaml`，21 端点 / 38 家族 / 29 模型） |
 | `examples/` | 基础示例与网页参考实现；网页不是库本体 |
-| `tests/` | `node:test` 契约测试；`tests/helpers/mock.mjs` 提供本地 mock HTTP 上游 |
+| `tests/` | `node:test` 契约测试；`tests/helpers/mock.mjs` 提供本地 mock HTTP 上游；`tests/type-contracts.ts` 参与 `tsc` 编译期契约检查 |
 | `dist/` | `tsc` 构建产物，仓库跟踪并随源码提交 |
 | `README.md` / `PLAN.md` / `CHANGELOG.md` | 使用文档、设计决策记录、版本记录 |
 

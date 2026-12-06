@@ -24,6 +24,9 @@ test('published package ships dist, declarations and runnable examples', () => {
   for (const required of [
     'dist/index.js',
     'dist/index.d.ts',
+    'dist/index.js.map',
+    'dist/index.d.ts.map',
+    'src/index.ts',
     'dist/config.js',
     'dist/responses.js',
     'dist/gemini.js',

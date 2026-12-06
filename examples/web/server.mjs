@@ -29,6 +29,13 @@ try {
 }
 const llm = createLLM(raw, { source: configPath });
 
+class HttpError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+}
+
 const MASK = /…|^•+$/;
 function keepMasked(current, incoming) {
   if (incoming === undefined || incoming === '') return current;
@@ -38,7 +45,7 @@ function keepMasked(current, incoming) {
 /** Merge masked secrets from the live config back into a candidate edited in the browser. */
 function restoreSecrets(current, candidate) {
   if (candidate === null || typeof candidate !== 'object' || Array.isArray(candidate)) {
-    throw new Error('config 必须是对象');
+    throw new HttpError(400, 'config 必须是对象');
   }
   const next = structuredClone(candidate);
   for (const provider of next.providers ?? []) {
@@ -62,25 +69,43 @@ function restoreSecrets(current, candidate) {
 
 const json = (res, value, status = 200) => {
   const body = JSON.stringify(value);
-  res.writeHead(status, { 'content-type': 'application/json; charset=utf-8' });
+  res.writeHead(status, {
+    'content-type': 'application/json; charset=utf-8',
+    'cache-control': 'no-store',
+    'x-content-type-options': 'nosniff',
+  });
   res.end(body);
 };
 
 async function readBody(req) {
   const contentType = String(req.headers['content-type'] ?? '').toLowerCase();
-  if (!contentType.startsWith('application/json')) throw new Error('content-type 必须是 application/json');
+  const mediaType = contentType.split(';', 1)[0].trim();
+  if (mediaType !== 'application/json') {
+    throw new HttpError(415, 'content-type 必须是 application/json');
+  }
   const chunks = [];
   let size = 0;
   for await (const chunk of req) {
     size += chunk.length;
-    if (size > maxBodyBytes) {
-      req.destroy();
-      throw new Error(`请求体超过 ${maxBodyBytes} 字节上限`);
-    }
+    if (size > maxBodyBytes) throw new HttpError(413, `请求体超过 ${maxBodyBytes} 字节上限`);
     chunks.push(chunk);
   }
   const text = Buffer.concat(chunks).toString('utf8');
-  return text ? JSON.parse(text) : {};
+  if (!text) return {};
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new HttpError(400, '请求体不是合法 JSON');
+  }
+}
+
+/** Every mutating API accepts `{ config }`; missing or non-object config is a client error. */
+function candidateFrom(body) {
+  if (body === null || typeof body !== 'object' || Array.isArray(body)) {
+    throw new HttpError(400, '请求体必须是对象');
+  }
+  if (!Object.hasOwn(body, 'config')) throw new HttpError(400, '缺少 config');
+  return restoreSecrets(raw, body.config);
 }
 
 const staticFiles = {
@@ -88,6 +113,12 @@ const staticFiles = {
   '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
   '/style.css': ['style.css', 'text/css; charset=utf-8'],
 };
+
+function defaultPort(url) {
+  if (url.protocol === 'http:') return '80';
+  if (url.protocol === 'https:') return '443';
+  return '';
+}
 
 function sameOrigin(req) {
   const site = req.headers['sec-fetch-site'];
@@ -97,7 +128,11 @@ function sameOrigin(req) {
   const host = req.headers.host;
   if (!host) return false;
   try {
-    return new URL(origin).host === host;
+    const originUrl = new URL(origin);
+    if (originUrl.protocol !== 'http:' && originUrl.protocol !== 'https:') return false;
+    const hostUrl = new URL(`${originUrl.protocol}//${host}`);
+    return originUrl.hostname.toLowerCase() === hostUrl.hostname.toLowerCase() &&
+      (originUrl.port || defaultPort(originUrl)) === (hostUrl.port || defaultPort(hostUrl));
   } catch {
     return false;
   }
@@ -128,32 +163,25 @@ const server = http.createServer(async (req, res) => {
       return;
     }
     if (req.method === 'POST' && url.pathname === '/api/validate') {
-      const body = await readBody(req);
-      const merged = restoreSecrets(raw, body.config);
+      const merged = candidateFrom(await readBody(req));
       json(res, { diagnostics: llm.validate(merged) });
       return;
     }
     if (req.method === 'POST' && url.pathname === '/api/apply') {
-      const body = await readBody(req);
-      const merged = restoreSecrets(raw, body.config);
+      const merged = candidateFrom(await readBody(req));
       const result = llm.apply(merged);
       if (result.ok) raw = merged;
       json(res, result);
       return;
     }
     if (req.method === 'POST' && url.pathname === '/api/save') {
-      if (String(req.headers['content-type'] ?? '').toLowerCase().startsWith('application/json')) {
-        const body = await readBody(req);
-        if (body.config) {
-          const merged = restoreSecrets(raw, body.config);
-          const result = llm.apply(merged);
-          if (!result.ok) {
-            json(res, { ...result, configPath });
-            return;
-          }
-          raw = merged;
-        }
+      const merged = candidateFrom(await readBody(req));
+      const result = llm.apply(merged);
+      if (!result.ok) {
+        json(res, { ...result, configPath });
+        return;
       }
+      raw = merged;
       await llm.save();
       json(res, { ok: true, configPath });
       return;
@@ -192,8 +220,13 @@ const server = http.createServer(async (req, res) => {
     }
     res.writeHead(404).end('not found');
   } catch (error) {
-    if (!res.headersSent) json(res, { error: error.message }, 500);
-    else res.end();
+    if (!res.headersSent) {
+      const status = error instanceof HttpError ? error.status : 500;
+      if (status === 413) res.setHeader('connection', 'close');
+      json(res, { error: error.message }, status);
+    } else {
+      res.end();
+    }
   }
 });
 

@@ -1,6 +1,6 @@
 # LLM API 组件 — 设计计划
 
-> 状态：核心计划完成（价格统计、WebSocket mid-turn steering 等会话控制面除外），120 个契约测试通过
+> 状态：核心计划完成（价格统计、WebSocket mid-turn steering 等会话控制面除外），126 个契约测试通过
 > 参考：`snnh/openwebcode`（服务商档案模型）、`snnh/dsh-llm-service-lite`（适配器信条与失败语义）
 
 ## 1. 目标与非目标
@@ -642,7 +642,7 @@ presets/
 10. **deferLoading 覆盖 chat + anthropic**：DeepSeek / Kimi 的动态工具加载走 chat 线，`defer_loading` 同样生效。
 11. **GPT-6.2 适配**：`gpt-6.2-astra` / `gpt-6.2-sol` 按官方模型页声明 1.05M / 128K、`thinking: [enabled]`、`effort: low..max`；`unsupportedParams` 按官方清单记录 `temperature` / `topP` / `top_p` / `topLogprobs` / `top_logprobs` / `logprobs`，只作建议、不拦截；用户坚持传就原样发送，上游 400 原样返回。`async: true` 工具在 Responses 线上原样下发并回读。
 12. **6.2 能力**：WebSocket mid-turn steering 尚未封装；`configurationUpdates`、`promptCacheOptions`（`mode` / `ttl` / `prewarm`）与显式 `promptCacheBreakpoint` 已支持。推理项被服务端丢弃的规则写在 README，调用方需保持前缀稳定、完整回放输出项。
-13. **网页 13–15 的验证方式**：`/api/state`、`/api/apply`（掩码密钥还原）、`/api/save`、`/api/chat` SSE 已用 curl 集成验证；页面脚本只做了语法检查，未在真实浏览器里逐项点检。
+13. **网页 13–15 的验证方式**：`/api/state`、同源拒绝、`/api/apply`、`/api/save`（含掩码密钥还原）、非法/超大 body 与断连取消已有自动集成测试；`/api/chat` SSE 做过 curl 验证。页面脚本只做了语法检查，未在真实浏览器里逐项点检。
 14. **Responses 工具项 round-trip**：`function_call` 输出补 `itemId`（来自 `item.id`），异步工具回放时与 `call_id` 一起原样带回；非流式与 SSE 都有断言。
 15. **发布包自检**：`package.json` 的 `files` 显式包含 `dist`、`examples` 与 `CHANGELOG.md`，`exports` 带 `types` 条件；`tests/package.test.mjs` 用 `npm pack --dry-run` 断言 dist、声明、示例、CHANGELOG 与 LICENSE 都在包里。
 16. **强制模式**：`force` 按 `model > family > provider > root` 取最具体值；`true` 时 `validateRequest` 跳过图片/视频/thinking 校验，三个适配器跳过 `tools: false` 与未声明 `deferLoading` 的拒绝，但 `cacheBreakpoints`/异步工具的 wire 校验与配置诊断不变。

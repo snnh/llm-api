@@ -318,14 +318,16 @@ pnpm web        # http://127.0.0.1:8788
 ```
 
 三块页面：配置（JSON 编辑 + 校验路径 + 应用 + 写回 + 脱敏）、模型（声明列表 + 家族回退 + 端点发现/加入草稿）、对话（流式 text/thinking/tool/usage）。网页由 `describe()` 拿脱敏配置，保存时服务端把掩码密钥还原，不会写坏文件；`/api/*` 只接受同源请求。
+写配置的接口要求 `application/json` 和 `{ config }`，非 JSON / 非法 JSON / 缺少 config / 超大 body 分别返回 `415` / `400` / `400` / `413`；`/api/save` 先应用再写回，失败时不落盘。
 
 ## 示例与测试
 
 ```sh
 export DEEPSEEK_API_KEY=...
 pnpm example    # 流式打印，展示生效模型视图
-pnpm test       # 120 个契约测试（node:test + 本地 mock 上游）
+pnpm test       # 126 个契约测试（node:test + 本地 mock 上游）
 # CI 会同时执行 typecheck、test 和 npm pack --dry-run
+# 发布包包含 source map / declaration map，并保留 src/ 供映射回源码
 node --test tests/dialects.test.mjs   # 国内模型方言矩阵：只改配置
 ```
 

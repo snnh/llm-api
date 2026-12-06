@@ -337,6 +337,21 @@ function yamlPatch(path, value) {
     if (!doc.contents || !isPlainObject(value))
         return undefined;
     const patch = (nodePath, next, current) => {
+        // Keep anchors/aliases and comments when the semantic value is unchanged.
+        try {
+            const node = current;
+            if (node && typeof node.resolve === 'function') {
+                const resolved = node.resolve(doc);
+                const plain = typeof resolved?.toJSON === 'function' ? resolved.toJSON() : resolved;
+                if (JSON.stringify(plain) === JSON.stringify(next))
+                    return;
+            }
+            if (current !== undefined && JSON.stringify(doc.getIn(nodePath)) === JSON.stringify(next))
+                return;
+        }
+        catch {
+            // Fall through to the structural patch.
+        }
         if (isPlainObject(next) && mod.isMap(current)) {
             const keys = new Set(Object.keys(next));
             for (const item of current.items ?? []) {
