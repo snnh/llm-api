@@ -68,12 +68,12 @@ for await (const event of llm.chatStream({
 | `families[]` | 没写 model 时用什么 | `match`（前缀/正则）、`contextWindow`、`maxOutput`、`defaults`、`capabilities` |
 | `models[]` | 单个模型的差异 | `upstream`、`aliases`、`interfaceType`、`capabilities`、`defaults` 等 |
 
-解析顺序：`model > family > provider`。`models` 是可选的补丁：标量替换、映射字段按 key 合并、`null` 删除。provider/family/model 的 `id` 与 `aliases` 允许汉字、字母、数字、点、下划线、短横线、冒号和斜杠（最长 64）；精确声明 id/alias 优先于 `provider/model` 解析，原始厂商名建议写入 `upstream`。`families[].defaults` / `models[].defaults` / `maxOutput` 是推荐 fallback，不是用户意图的替代；请求构造只采用请求显式传入的 `maxTokens` / `temperature` / `topP` / `topK`，且请求值优先于配置默认值；只有上游必填（Anthropic 的 `max_tokens`）或用户显式启用的能力需要相关字段时才发送。`capabilities` 仍用于声明上游可接受范围，超出声明会明确报错，而不是静默套用家族默认值。
+解析顺序：`model > family > provider`。`models` 是可选的补丁：标量替换、映射字段按 key 合并、`null` 删除。provider/family/model 的 `id` 与 `aliases` 允许汉字、字母、数字、点、下划线、短横线、冒号和斜杠（最长 64）；精确声明 id/alias 优先于 `provider/model` 解析，原始厂商名建议写入 `upstream`。`families[].defaults` / `models[].defaults` / `maxOutput` 是推荐 fallback，不是用户意图的替代；请求构造只采用请求显式传入的 `maxTokens` / `temperature` / `topP` / `topK`，只有 `defaults.apply: true` 时才让 defaults 作为请求 fallback，且请求值优先。只有上游必填（Anthropic 的 `max_tokens`）或用户显式启用的能力需要相关字段时才发送。声明模型可以完全自描述，不强制绑定 family；没有 family 时使用 provider/model 自身配置并给 warning。`capabilities` 仍用于声明上游可接受范围，超出声明会明确报错，而不是静默套用家族默认值。
 `fieldMap` / `compat.maxTokensField` / `toolFields` 只能重命名厂商字段，不能覆盖适配器拥有的 `model` / `messages` / `tools` / `role` / `content` 等 wire 核心字段；危险映射会在 `validate()` 中报错，`force` 不会绕过。`compat.maxTokensField` 仍可正常命名为 `max_tokens` / `max_output_tokens` / `maxOutputTokens`。
 顶层 `defaults` 提供生产环境可调的兜底项：`caching`、`connectTimeoutMs`、`streamIdleTimeoutMs`、`bodyIdleTimeoutMs`（非流式响应体空闲，默认跟随 `streamIdleTimeoutMs`）、`maxEventBytes`（单个 SSE 事件，默认 8 MiB）、`maxResponseBytes`（非流式响应体，默认 64 MiB）、`maxConcurrent`（默认不限制）、`maxBufferedEvents`（流式事件缓冲条数，默认 100000，0 表示不限制）、`maxBufferedBytes`（流式事件缓冲字节数，默认 64 MiB，0 表示不限制）、`contextWindow`（默认 256000）、`maxOutput`（默认 65536）和 `retry`。provider 上的 `connectTimeoutMs` / `streamIdleTimeoutMs` / `bodyIdleTimeoutMs` / `maxEventBytes` / `maxResponseBytes` / `maxConcurrent` / `maxBufferedEvents` / `maxBufferedBytes` / `retry` 可逐端点覆盖全局值；模型和家族仍可覆盖 `contextWindow` / `maxOutput`。`retry.maxAttempts` 是**包含首次请求的总尝试次数**（`1` 表示不重试，默认 `3`）；`retry.networkErrors: true` 才会重试连接/DNS 等 fetch 阶段错误；`Retry-After` 最长等待 60 秒，退避带随机抖动。
 
 
-能力声明（`capabilities`）：`modalities`、`videoQuality`、`tools`、`thinking`、`thinkingStyle`（沿用 openwebcode 六值）、`effort`（仅 UI 提示，不映射）、`unsupportedParams`（模型可能拒绝的请求字段，仅建议）、`reasoningContent`、`outputConfigEffort`（Anthropic：thinking 形态也发 `output_config.effort`）、`deferLoading`、`parallelToolCalls`、`responsesEncryptedReplay`。当前 wire 暂不支持的能力组合**可以照常声明**，配置期不再因此拒绝；只有请求实际使用到该能力时，才返回 `UNSUPPORTED_FEATURE`，消息为“暂不支持该功能”。`modalities` 声明后带未列出的图片/视频、思考模式不在列表仍会在请求期报错；`unsupportedParams` 不拦截——参数原样下发，上游错误原样返回。
+能力声明（`capabilities`）：`modalities`、`videoQuality`、`tools`、`thinking`、`thinkingStyle`（沿用 openwebcode 六值）、`effort`（仅 UI 提示，不映射）、`unsupportedParams`（模型可能拒绝的请求字段，仅建议）、`reasoningContent`、`outputConfigEffort`（Anthropic：thinking 形态也发 `output_config.effort`）、`deferLoading`、`parallelToolCalls`、`responsesEncryptedReplay`。当前 wire 暂不支持的能力组合**可以照常声明**，配置期默认不因此拒绝；只有请求实际使用到该能力时，才返回 `UNSUPPORTED_FEATURE`，消息为“暂不支持该功能”。需要 0.2.0 式配置期提前报错时，创建实例传 `strictCapabilities: true`。`modalities` 声明后带未列出的图片/视频、思考模式不在列表仍会在请求期报错；`unsupportedParams` 不拦截——参数原样下发，上游错误原样返回。
 
 ### 强制模式
 
@@ -161,7 +161,7 @@ await llm.chat({
 
 Anthropic 的多个 `thinking` / `redacted_thinking` 块会按顺序保存在 `Thinking.blocks` 中，并可原样回放；空 `thinking` + `signature` 也会保留。仍未建模的是 reasoning 块与文本/tool 调用之间的原始交错位置——`Message.reasoning` 仍是一个聚合对象。
 
-工具配对默认严格：assistant 的 `toolCalls` 必须紧跟着 `tool` 结果，否则报 `INVALID_REQUEST`；设 `compat.toolPairing: drop` 可恢复丢弃无结果调用/孤立结果/重复结果的宽松行为。
+工具配对默认严格：assistant 的 `toolCalls` 必须紧跟着 `tool` 结果，否则报 `INVALID_REQUEST`；设 `compat.toolPairing: drop` 或请求级 `toolPairing: 'drop'` 可恢复丢弃无结果调用/孤立结果/重复结果的宽松行为。
 
 ### Google Gemini 原生协议
 
@@ -277,7 +277,7 @@ capabilities:
 | `serverWebSearch` | `openai-responses` | 在 `tools` 末尾附加内置 `{"type":"web_search"}`；Chat/Anthropic/Gemini 结构性拒绝 |
 | `system` / `systemSuffix` | 全部 | `system` 是稳定前缀，`systemSuffix` 是追加在末尾的动态尾部 |
 | `headers` | 全部 | 请求级额外 header（如动态 User-Agent） |
-| `rawBody` | 全部 | 调用方预构造的协议 body；可省略 `messages`，认证/重试/超时/事件解析仍由库处理 |
+| `rawBody` | 全部 | `RawBodyChatRequest` 变体：协议 body 由调用方预构造、`messages` 不参与映射；认证/重试/超时/事件解析仍由库处理 |
 | 视频内容块 | chat-completions / anthropic-messages / openai-responses / gemini-generate-content | `url` 或 `data` + `mediaType`；可选 `fps` / `quality`；仅 user 消息；声明 `modalities` 时需包含 `video` |
 | 图片内容块 | chat-completions / anthropic-messages / openai-responses / gemini-generate-content | user 消息通用；tool 结果仅 Anthropic / Responses；assistant 仅 Gemini；system 不支持；`data` 可为 raw base64 或 `data:` URL，库会归一化 |
 | text / tool `signature` | `gemini-generate-content` | 回放 `thoughtSignature`（Gemini 3+ 多轮工具调用需要） |
@@ -300,9 +300,15 @@ wire 不支持的结构会抛 `UNSUPPORTED_FEATURE`，`force: true` 不绕过这
 
 1. `undefined` / `null` / 空数组 / 空对象不写进请求；
 2. 没声明的不发：`caching: auto|none` 不打 `cache_control`、未声明 `thinkingStyle` 不发思考参数、`includeUsage: false` 不发 `stream_options`；请求显式使用暂不支持的思考/能力字段时返回“暂不支持该功能”，而不是静默忽略；
-3. 非必需的不发：`max_tokens` / `temperature` / `top_p` / `top_k` / `stop` / `seed` / `response_format` 只在请求显式给出时发；`families[].defaults` / `models[].defaults` 不会替请求补这些字段；上游必填或显式启用的能力字段是例外；
-4. Anthropic 的 `max_tokens` 是上游必填，按 `请求 → defaults.maxTokens → maxOutput` 取值；`maxOutput` 未配置时使用库的保守默认值 65536；
+3. 非必需的不发：`max_tokens` / `temperature` / `top_p` / `top_k` / `stop` / `seed` / `response_format` 只在请求显式给出时发；`families[].defaults` / `models[].defaults` 默认不会替请求补这些字段，只有 `defaults.apply: true` 时才参与 fallback；上游必填或显式启用的能力字段是例外；
+4. Anthropic 的 `max_tokens` 是上游必填，按 `请求 → apply 时的 defaults.maxTokens → maxOutput` 取值；`maxOutput` 未配置时使用库的保守默认值 65536；
 5. `effort` / `thinking` / `thinkingBudgetTokens` 原样下发，库不做档位映射。
+
+## 错误与截断
+
+- `LLMError.code`：429 默认是 `RATE_LIMITED`，余额/额度耗尽（如 `insufficient quota`、`credit balance is too low`）是 `QUOTA_EXHAUSTED`；工具参数 JSON 解析失败是 `INVALID_TOOL_ARGUMENTS`。`LLMError.reason` 提供 `rate-limited` / `quota-exhausted` / `tool-arguments-invalid` / `tool-arguments-truncated` 等机器可读原因。
+- 流缺少协议终端事件时，`done.truncated` 和 `ChatResult.truncated` 为 `true`；默认仍把 `stopReason` 判为 `error`。`compat.terminalEvent: 'optional'` 让“网关本来就不发终端事件”的流以 `end_turn`/`tool_use` 收尾，但仍保留 `truncated: true`，避免下游无脑重试。
+- 请求级 `toolPairing: 'drop'` 覆盖 `compat.toolPairing`，用于中断回合后清理无结果调用/孤立结果。
 
 ## 配置接口
 
@@ -314,6 +320,7 @@ llm.apply(next)   // 事务式热替换：失败则旧配置不变；在途请�
 await llm.save()  // 原子写回 source；source 是符号链接时写目标文件而非替换链接，并保留不认识的字段、原始密钥与未变字段的 YAML 注释
 llm.onConfigChange(fn)
 // createLLM(config, { validateOnCreate: true }) 可在启动时把初始 error 诊断直接抛出
+// createLLM(config, { strictCapabilities: true }) 恢复 0.2.0 式配置期能力错误
 await llm.discover('deepseek') // 候选元数据，不落盘
 await llm.refresh('deepseek')  // 候选进内存缓存，models() 能看到
 // 未配置 discover.path 时，从 provider.path 推导同目录的 /models
@@ -342,7 +349,8 @@ pnpm web        # http://127.0.0.1:8788
 ```sh
 export DEEPSEEK_API_KEY=...
 pnpm example    # 流式打印，展示生效模型视图
-pnpm test       # 204 个契约测试（node:test + 本地 mock 上游）
+pnpm test       # 213 个契约测试（node:test + 本地 mock 上游）
+pnpm verify:registry  # 发布后核对 npm version / latest / deprecated
 # CI 会同时执行 typecheck、test 和 npm pack --dry-run
 # 发布包包含 source map / declaration map，并保留 src/ 供映射回源码
 node --test tests/dialects.test.mjs   # 国内模型方言矩阵：只改配置

@@ -118,7 +118,7 @@ function buildBody(ctx: AdapterContext): Record<string, unknown> {
   const system = systemText(request);
   if (system && effective.compat.systemPrompt === 'field') core.system = system;
   if (stream) core.stream = true;
-  const maxTokens = maxTokensValue(request);
+  const maxTokens = maxTokensValue(effective, request);
   if (maxTokens !== undefined && !effective.compat.omitMaxTokens) core[maxTokensField(effective)] = maxTokens;
   Object.assign(core, samplingBody(effective, request));
   const tools = convertTools(effective, request);
@@ -245,9 +245,10 @@ function flushTools(effective: AdapterContext['effective'], emit: Emit, pending:
       try {
         input = obj(JSON.parse(call.args)) ?? {};
       } catch {
-        throw new LLMError('INVALID_REQUEST', `工具 ${call.name || index} 的参数不是合法 JSON`, {
+        throw new LLMError('INVALID_TOOL_ARGUMENTS', `工具 ${call.name || index} 的参数不是合法 JSON`, {
           provider: effective.providerId,
           model: effective.id,
+          reason: 'tool-arguments-truncated',
         });
       }
     }
@@ -296,7 +297,7 @@ async function emitNonStream(ctx: AdapterContext, emit: Emit, json: unknown) {
         try {
           input = obj(JSON.parse(args)) ?? {};
         } catch {
-          throw new LLMError('INVALID_REQUEST', `工具 ${name} 的参数不是合法 JSON`, { provider: ctx.effective.providerId, model: ctx.effective.id });
+          throw new LLMError('INVALID_TOOL_ARGUMENTS', `工具 ${name} 的参数不是合法 JSON`, { provider: ctx.effective.providerId, model: ctx.effective.id, reason: 'tool-arguments-invalid' });
         }
       }
       emit({ type: 'tool_call', id: str(call?.id) ?? `call_${index}`, name, input });
@@ -357,9 +358,11 @@ export const openaiChatAdapter: Adapter = {
     if (state.text) emit({ type: 'text_end', text: state.text });
     const usage = state.usage ?? EMPTY_USAGE;
     emit({ type: 'usage', ...usage });
-    emit({
-      type: 'done',
-      stopReason: mapChatStopReason(state.finishReason, state.sawStreamEnd, state.sawOutput, hadToolCalls, state.sawRefusal),
-    });
+    const truncated = !state.sawStreamEnd;
+    let stopReason = mapChatStopReason(state.finishReason, state.sawStreamEnd, state.sawOutput, hadToolCalls, state.sawRefusal);
+    if (truncated && stopReason === 'error' && effective.compat.terminalEvent === 'optional' && state.sawOutput) {
+      stopReason = hadToolCalls ? 'tool_use' : 'end_turn';
+    }
+    emit({ type: 'done', stopReason, ...(truncated ? { truncated: true } : {}) });
   },
 };

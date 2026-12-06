@@ -231,6 +231,23 @@ test('Gemini streams without finishReason are truncated, not end_turn', async (t
   assert.equal(events.at(-1).stopReason, 'error');
 });
 
+test('Gemini terminalEvent: optional reports missing finishReason as truncated success', async (t) => {
+  const mock = await startMock(({ res }) => sendSse(res, [
+    { data: { candidates: [{ content: { parts: [{ text: 'hi' }] } }] } },
+  ]));
+  t.after(() => mock.close());
+  const config = {
+    version: 1,
+    providers: [{ id: 'gem', interfaceType: 'gemini-generate-content', baseUrl: `${mock.url}/v1beta`, apiKey: 'g', compat: { terminalEvent: 'optional' } }],
+    families: [{ id: 'gem', match: ['gem-'], provider: 'gem' }],
+  };
+  const events = [];
+  for await (const event of createLLM(config).chatStream({ model: 'gem-1', messages: [{ role: 'user', content: 'x' }] })) events.push(event);
+  assert.equal(events.at(-1).type, 'done');
+  assert.equal(events.at(-1).stopReason, 'end_turn');
+  assert.equal(events.at(-1).truncated, true);
+});
+
 test('Responses rejects unsupported stop/seed/topK/thinking and does not rewrite maxTokens', async () => {
   const llm = createLLM(responsesConfig('http://127.0.0.1:1'));
   const message = [{ role: 'user', content: 'x' }];

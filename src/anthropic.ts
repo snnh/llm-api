@@ -64,6 +64,7 @@ function convertMessages(
 ): Record<string, unknown>[] {
   const out: Record<string, unknown>[] = [];
   const ids: (string | undefined)[] = [];
+  const toolPairing = request.toolPairing ?? effective.compat.toolPairing;
   let pendingSystem = systemText(request);
   let pendingToolIndex: number | undefined;
   const validCallIds = new Set<string>();
@@ -82,7 +83,7 @@ function convertMessages(
       else unanswered.push({ id: call.id, name: call.name });
     }
   }
-  if (effective.compat.toolPairing === 'error' && unanswered.length > 0) {
+  if (toolPairing === 'error' && unanswered.length > 0) {
     throw new LLMError(
       'INVALID_REQUEST',
       `Anthropic 工具调用缺少紧随其后的 tool_result：${unanswered.map((call) => `${call.id}(${call.name})`).join(', ')}`,
@@ -129,7 +130,7 @@ function convertMessages(
         // (and duplicate ids) are omitted rather than sent as an invalid wire.
         if (!validCallIds.has(call.id)) continue;
         if (knownCalls.has(call.id)) {
-          if (effective.compat.toolPairing === 'error') {
+          if (toolPairing === 'error') {
             throw new LLMError('INVALID_REQUEST', `Anthropic 工具调用 id 重复：${call.id}`, {
               provider: effective.providerId,
               model: effective.id,
@@ -174,7 +175,7 @@ function convertMessages(
       const orphan = !validCallIds.has(message.toolCallId);
       const duplicate = answeredCalls.has(message.toolCallId);
       if (orphan || duplicate) {
-        if (effective.compat.toolPairing === 'error') {
+        if (toolPairing === 'error') {
           throw new LLMError(
             'INVALID_REQUEST',
             duplicate
@@ -270,7 +271,7 @@ function buildBody(ctx: AdapterContext): Record<string, unknown> {
   const explicitCaching = effective.caching === 'explicit';
   // `max_tokens` is required by Anthropic Messages. Keep the existing
   // request -> model defaults -> maxOutput fallback only for this wire.
-  const maxTokens = maxTokensValue(request) ?? effective.defaults.maxTokens ?? effective.maxOutput;
+  const maxTokens = maxTokensValue(effective, request) ?? effective.maxOutput;
   const system = buildSystem(effective, request, explicitCaching);
   const tools = buildTools(effective, request, explicitCaching);
   const reserved = explicitCaching ? (system !== undefined ? 1 : 0) + (tools !== undefined ? 1 : 0) : 0;
@@ -294,9 +295,10 @@ function buildBody(ctx: AdapterContext): Record<string, unknown> {
   }
   if (system !== undefined) core.system = system;
   if (tools) core.tools = tools;
-  const temperature = request.temperature;
-  const topP = request.topP;
-  const topK = request.topK;
+  const applyDefaults = effective.defaults.apply === true;
+  const temperature = request.temperature ?? (applyDefaults ? effective.defaults.temperature : undefined);
+  const topP = request.topP ?? (applyDefaults ? effective.defaults.topP : undefined);
+  const topK = request.topK ?? (applyDefaults ? effective.defaults.topK : undefined);
   if (isPresent(temperature)) core.temperature = temperature;
   if (isPresent(topP)) core[effective.fieldMap.topP ?? 'top_p'] = topP;
   if (isPresent(topK)) core[effective.fieldMap.topK ?? 'top_k'] = topK;
@@ -411,7 +413,7 @@ function parseBlock(
         try {
           input = obj(JSON.parse(entry.args)) ?? {};
         } catch {
-          throw new LLMError('INVALID_REQUEST', `工具 ${entry.name} 的参数不是合法 JSON`, context);
+          throw new LLMError('INVALID_TOOL_ARGUMENTS', `工具 ${entry.name} 的参数不是合法 JSON`, { ...context, reason: 'tool-arguments-invalid' });
         }
       }
       emit({ type: 'tool_call', id: entry.id ?? 'tool_0', name: entry.name ?? '', input });
@@ -584,11 +586,13 @@ export const anthropicAdapter: Adapter = {
     };
     await readSse(handle, { ...spec }, onEvent);
     emit({ type: 'usage', ...state.usage });
-    emit({
-      type: 'done',
-      stopReason: state.stopReason
-        ? mapStopReason(state.stopReason)
-        : state.sawStreamEnd ? 'end_turn' : 'error',
-    });
+    const truncated = !state.sawStreamEnd;
+    let stopReason = state.stopReason
+      ? mapStopReason(state.stopReason)
+      : state.sawStreamEnd ? 'end_turn' : 'error';
+    if (truncated && stopReason === 'error' && effective.compat.terminalEvent === 'optional' && blocks.size > 0) {
+      stopReason = 'end_turn';
+    }
+    emit({ type: 'done', stopReason, ...(truncated ? { truncated: true } : {}) });
   },
 };

@@ -91,7 +91,7 @@ export function fieldMappingError(field, target, interfaceType) {
 const NORMALIZED_KEYS = new Set([
     'model', 'provider', 'system', 'systemSuffix', 'messages', 'tools', 'deferredTools', 'thinking', 'effort',
     'thinkingBudgetTokens', 'configurationUpdates', 'maxTokens', 'temperature', 'topP', 'topK', 'stop', 'seed', 'jsonMode',
-    'cacheBreakpoints', 'promptCacheOptions', 'promptCacheKey', 'serverWebSearch', 'headers', 'rawBody', 'extra', 'signal',
+    'cacheBreakpoints', 'promptCacheOptions', 'promptCacheKey', 'serverWebSearch', 'toolPairing', 'headers', 'rawBody', 'extra', 'signal',
 ]);
 export function isPresent(value) {
     if (value === undefined || value === null)
@@ -183,20 +183,22 @@ export function mergeBody(effective, request, core) {
     return body;
 }
 /**
- * Only an explicit request value is sent for optional max-token fields.
- * Anthropic's required `max_tokens` has its own fallback in the adapter.
+ * Request values always win. Configured defaults are applied only when
+ * `defaults.apply` is explicitly true; Anthropic's required `max_tokens` has
+ * its own maxOutput fallback in the adapter.
  */
-export function maxTokensValue(request) {
-    return typeof request.maxTokens === 'number' ? request.maxTokens : undefined;
+export function maxTokensValue(effective, request) {
+    return request.maxTokens ?? (effective.defaults.apply === true ? effective.defaults.maxTokens : undefined);
 }
 export function maxTokensField(effective) {
     return effective.compat.maxTokensField ?? effective.fieldMap.maxTokens ?? 'max_tokens';
 }
 export function samplingBody(effective, request) {
     const body = {};
-    const temperature = request.temperature;
-    const topP = request.topP;
-    const topK = request.topK;
+    const applyDefaults = effective.defaults.apply === true;
+    const temperature = request.temperature ?? (applyDefaults ? effective.defaults.temperature : undefined);
+    const topP = request.topP ?? (applyDefaults ? effective.defaults.topP : undefined);
+    const topK = request.topK ?? (applyDefaults ? effective.defaults.topK : undefined);
     if (isPresent(temperature))
         body.temperature = temperature;
     if (isPresent(topP))

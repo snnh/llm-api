@@ -1,6 +1,10 @@
 export type ErrorCode =
   | 'MISSING_CREDENTIAL'
   | 'INVALID_REQUEST'
+  | 'RATE_LIMITED'
+  | 'QUOTA_EXHAUSTED'
+  | 'INVALID_TOOL_ARGUMENTS'
+  /** @deprecated Use RATE_LIMITED or QUOTA_EXHAUSTED. */
   | 'QUOTA'
   | 'CONTEXT_WINDOW_EXCEEDED'
   | 'TRANSPORT'
@@ -15,6 +19,7 @@ export interface LLMErrorOptions {
   provider?: string;
   model?: string;
   retryAfterMs?: number;
+  reason?: string;
   cause?: unknown;
 }
 
@@ -24,6 +29,7 @@ export class LLMError extends Error {
   readonly provider?: string;
   readonly model?: string;
   readonly retryAfterMs?: number;
+  readonly reason?: string;
 
   constructor(code: ErrorCode, message: string, options: LLMErrorOptions = {}) {
     super(message, options.cause === undefined ? undefined : { cause: options.cause });
@@ -33,6 +39,7 @@ export class LLMError extends Error {
     if (options.provider !== undefined) this.provider = options.provider;
     if (options.model !== undefined) this.model = options.model;
     if (options.retryAfterMs !== undefined) this.retryAfterMs = options.retryAfterMs;
+    if (options.reason !== undefined) this.reason = options.reason;
   }
 
   toJSON(): Record<string, unknown> {
@@ -44,6 +51,7 @@ export class LLMError extends Error {
       ...(this.provider !== undefined ? { provider: this.provider } : {}),
       ...(this.model !== undefined ? { model: this.model } : {}),
       ...(this.retryAfterMs !== undefined ? { retryAfterMs: this.retryAfterMs } : {}),
+      ...(this.reason !== undefined ? { reason: this.reason } : {}),
     };
   }
 }

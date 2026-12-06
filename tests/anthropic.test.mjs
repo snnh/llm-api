@@ -10,7 +10,7 @@ const jsonResponse = (res, overrides = {}) => sendJson(res, {
   ...overrides,
 });
 
-test('Anthropic keeps the required max_tokens fallback but not sampling defaults', async (t) => {
+test('Anthropic requires max_tokens and applies sampling defaults only when enabled', async (t) => {
   const mock = await startMock(({ res }) => jsonResponse(res));
   t.after(() => mock.close());
   const config = baseConfig(mock.url);
@@ -23,14 +23,22 @@ test('Anthropic keeps the required max_tokens fallback but not sampling defaults
   config.families[1].defaults = { maxTokens: 1024, temperature: 0.2, topP: 0.9, topK: 5 };
   const llm2 = createLLM(config);
   await llm2.chat({ model: 'claude-1', messages: [{ role: 'user', content: 'x' }] });
-  assert.equal(mock.captured.at(-1).body.max_tokens, 1024);
+  assert.equal(mock.captured.at(-1).body.max_tokens, 65536);
   assert.equal(mock.captured.at(-1).body.temperature, undefined);
   assert.equal(mock.captured.at(-1).body.top_p, undefined);
   assert.equal(mock.captured.at(-1).body.top_k, undefined);
 
-  await llm2.chat({ model: 'claude-1', messages: [{ role: 'user', content: 'x' }], maxTokens: 2048 });
+  config.families[1].defaults.apply = true;
+  const llm3 = createLLM(config);
+  await llm3.chat({ model: 'claude-1', messages: [{ role: 'user', content: 'x' }] });
+  assert.equal(mock.captured.at(-1).body.max_tokens, 1024);
+  assert.equal(mock.captured.at(-1).body.temperature, 0.2);
+  assert.equal(mock.captured.at(-1).body.top_p, 0.9);
+  assert.equal(mock.captured.at(-1).body.top_k, 5);
+
+  await llm3.chat({ model: 'claude-1', messages: [{ role: 'user', content: 'x' }], maxTokens: 2048, temperature: 0 });
   assert.equal(mock.captured.at(-1).body.max_tokens, 2048);
-  assert.ok(!('temperature' in mock.captured.at(-1).body));
+  assert.equal(mock.captured.at(-1).body.temperature, 0);
   await mock.close();
 });
 
@@ -151,6 +159,23 @@ test('streamed Messages events become text, thinking and usage', async (t) => {
   assert.equal(usage.cacheWrite, 3);
   assert.equal(events.at(-1).stopReason, 'end_turn');
   await mock.close();
+});
+
+test('Anthropic terminalEvent: optional reports a missing message_stop as truncated success', async (t) => {
+  const mock = await startMock(({ res }) => sendSse(res, [
+    { event: 'message_start', data: { type: 'message_start', message: { usage: { input_tokens: 1, output_tokens: 0 } } } },
+    { event: 'content_block_start', data: { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } } },
+    { event: 'content_block_delta', data: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'partial' } } },
+    { event: 'content_block_stop', data: { type: 'content_block_stop', index: 0 } },
+  ]));
+  t.after(() => mock.close());
+  const config = baseConfig(mock.url);
+  config.providers[1].compat = { terminalEvent: 'optional' };
+  const events = [];
+  for await (const event of createLLM(config).chatStream({ model: 'claude-1', messages: [{ role: 'user', content: 'x' }] })) events.push(event);
+  assert.equal(events.at(-1).type, 'done');
+  assert.equal(events.at(-1).stopReason, 'end_turn');
+  assert.equal(events.at(-1).truncated, true);
 });
 
 test('compat.maxTokensField renames the required output cap', async (t) => {

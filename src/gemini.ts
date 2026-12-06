@@ -255,11 +255,12 @@ function thinkingConfig(effective: AdapterContext['effective'], request: ChatReq
 function buildGenerationConfig(effective: AdapterContext['effective'], request: ChatRequest): Record<string, unknown> | undefined {
   const staticConfig = obj(effective.extraBody.generationConfig);
   const config: Record<string, unknown> = { ...(staticConfig ?? {}) };
-  const maxTokens = maxTokensValue(request);
+  const maxTokens = maxTokensValue(effective, request);
   if (maxTokens !== undefined && !effective.compat.omitMaxTokens) config[effective.compat.maxTokensField ?? effective.fieldMap.maxTokens ?? 'maxOutputTokens'] = maxTokens;
-  const temperature = request.temperature;
-  const topP = request.topP;
-  const topK = request.topK;
+  const applyDefaults = effective.defaults.apply === true;
+  const temperature = request.temperature ?? (applyDefaults ? effective.defaults.temperature : undefined);
+  const topP = request.topP ?? (applyDefaults ? effective.defaults.topP : undefined);
+  const topK = request.topK ?? (applyDefaults ? effective.defaults.topK : undefined);
   if (isPresent(temperature)) config.temperature = temperature;
   if (isPresent(topP)) config[effective.fieldMap.topP ?? 'topP'] = topP;
   if (isPresent(topK)) config[effective.fieldMap.topK ?? 'topK'] = topK;
@@ -388,7 +389,7 @@ function functionInput(value: unknown, context?: ErrorContext): Record<string, u
     try {
       return obj(JSON.parse(value) as unknown) ?? {};
     } catch {
-      throw new LLMError('INVALID_REQUEST', 'Gemini functionCall.args 不是合法 JSON', context);
+      throw new LLMError('INVALID_TOOL_ARGUMENTS', 'Gemini functionCall.args 不是合法 JSON', { ...context, reason: 'tool-arguments-invalid' });
     }
   }
   return obj(value) ?? {};
@@ -461,7 +462,7 @@ function processRoot(root: Record<string, unknown>, emit: Emit, state: StreamSta
   state.usage = usageFrom(root.usageMetadata, state.usage);
 }
 
-function finalize(emit: Emit, state: StreamState, options: { stream?: boolean } = {}): void {
+function finalize(emit: Emit, state: StreamState, options: { stream?: boolean; terminalEvent?: 'required' | 'optional' } = {}): void {
   if (state.thinking || state.thinkingSignature) {
     emit({
       type: 'thinking_end',
@@ -477,14 +478,16 @@ function finalize(emit: Emit, state: StreamState, options: { stream?: boolean } 
     });
   }
   emit({ type: 'usage', ...state.usage });
-  emit({
-    type: 'done',
-    stopReason: state.blocked
-      ? 'refusal'
-      : options.stream && state.finishReason === undefined
-        ? 'error'
-        : mapFinishReason(state.finishReason, state.toolCalls > 0, state.sawOutput),
-  });
+  const truncated = options.stream === true && state.finishReason === undefined;
+  let stopReason = state.blocked
+    ? 'refusal'
+    : truncated && options.terminalEvent !== 'optional'
+      ? 'error'
+      : mapFinishReason(state.finishReason, state.toolCalls > 0, state.sawOutput);
+  if (truncated && stopReason === 'error' && options.terminalEvent === 'optional' && state.sawOutput) {
+    stopReason = state.toolCalls > 0 ? 'tool_use' : 'end_turn';
+  }
+  emit({ type: 'done', stopReason, ...(truncated ? { truncated: true } : {}) });
 }
 
 function emitJson(ctx: AdapterContext, emit: Emit, json: unknown): void {
@@ -582,6 +585,6 @@ export const geminiAdapter: Adapter = {
     } finally {
       clearFinishTimer();
     }
-    finalize(emit, state, { stream: true });
+    finalize(emit, state, { stream: true, terminalEvent: effective.compat.terminalEvent });
   },
 };

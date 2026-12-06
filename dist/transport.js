@@ -68,13 +68,31 @@ export function classifyStatus(status, body, spec) {
     const mapped = spec.errors?.[String(status)];
     const message = errorMessageFromBody(body) || body.trim().slice(0, 300) || `HTTP ${status}`;
     const contextHint = /context.{0,20}(length|window)|maximum context|too many tokens|context_length_exceeded|exceeds the maximum number of tokens|input token count/i.test(body);
+    const quotaHint = /quota|credit|balance|billing|payment|insufficient|exhaust(?:ed)?|额度|余额|欠费|配额/i.test(body);
     let code;
+    let reason;
     if (mapped)
         code = mapped;
-    else if (status === 401 || status === 403)
+    else if (status === 401)
         code = 'MISSING_CREDENTIAL';
-    else if (status === 429)
-        code = 'QUOTA';
+    else if (status === 403 && quotaHint) {
+        code = 'QUOTA_EXHAUSTED';
+        reason = 'quota-exhausted';
+    }
+    else if (status === 403)
+        code = 'MISSING_CREDENTIAL';
+    else if (status === 429 && quotaHint) {
+        code = 'QUOTA_EXHAUSTED';
+        reason = 'quota-exhausted';
+    }
+    else if (status === 429) {
+        code = 'RATE_LIMITED';
+        reason = 'rate-limited';
+    }
+    else if (status === 400 && quotaHint) {
+        code = 'QUOTA_EXHAUSTED';
+        reason = 'quota-exhausted';
+    }
     else if (status === 400 && contextHint)
         code = 'CONTEXT_WINDOW_EXCEEDED';
     else if (status >= 400 && status < 500)
@@ -86,6 +104,7 @@ export function classifyStatus(status, body, spec) {
         ...(spec.provider ? { provider: spec.provider } : {}),
         ...(spec.model ? { model: spec.model } : {}),
         ...(spec.retryAfterMs !== undefined ? { retryAfterMs: spec.retryAfterMs } : {}),
+        ...(reason ? { reason } : {}),
     });
 }
 async function fetchOnce(spec, extraSignals = []) {

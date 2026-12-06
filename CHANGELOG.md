@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.3.1 — 2026-12-06
+
+### 修复与兼容
+
+- 完全自描述的声明模型不再强制绑定 family；没有 family 时使用 provider/model 自身配置并给 warning，而不是整条路由 `NO_MATCH` error。
+- `families/models[].defaults` 增加 `apply` 开关（默认 `false`）：设为 `true` 时恢复 0.2.0 的请求 fallback 行为，请求显式值仍优先。preset 的 MiniMax M4 已显式打开。
+- `createLLM(config, { strictCapabilities: true })` 可恢复 0.2.0 式配置期能力错误；默认仍在请求实际使用时返回 `UNSUPPORTED_FEATURE`（“暂不支持该功能”）。
+- 新增 `RATE_LIMITED`、`QUOTA_EXHAUSTED`、`INVALID_TOOL_ARGUMENTS` 错误码和 `LLMError.reason` 结构化原因；429 不再一律归为 `QUOTA`。
+- 流缺少终端事件时新增 `done.truncated` / `ChatResult.truncated`；`compat.terminalEvent: 'optional'` 可让这类流以成功收尾，避免网关不发送 `[DONE]` 时白重试。
+- 新增请求级 `toolPairing: 'error' | 'drop'`，可覆盖 provider/family/model 的配置。
+- `ChatRequest` 拆成普通请求和 `RawBodyChatRequest` 变体：普通请求的 `messages` 变为必填，`rawBody` 不再让所有消费者处理可选 messages。
+- 发布卫生：`0.3.0` 将标记 deprecated；新增 registry 校验脚本，发布后核对版本与 `latest`。
+
 ## 0.2.1 — 2026-12-06
 
 - provider/family/model 的 `id` 和 `aliases` 现在接受汉字（CJK 统一表意文字、扩展 A、兼容表意文字及 `〇`），仍拒绝空白、emoji 和超长值。

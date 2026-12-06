@@ -198,6 +198,7 @@ test('Anthropic maps explicit sampling, stop and required max_tokens fallback', 
   }));
   t.after(() => mock.close());
   const config = chatConfig(mock.url);
+  config.families[1].maxOutput = 123;
   config.families[1].defaults = { temperature: 0.2, topP: 0.1, topK: 2, maxTokens: 123 };
   const llm = createLLM(config);
   await llm.chat({
@@ -659,6 +660,28 @@ test('Anthropic rejects unanswered tool calls by default', async (t) => {
     (error) => error.code === 'INVALID_REQUEST' && /c-missing\(a\)/.test(error.message),
   );
   assert.equal(mock.captured.length, 0);
+});
+
+test('request-level toolPairing overrides the configured strict policy', async (t) => {
+  const mock = await startMock(({ res }) => sendJson(res, {
+    content: [{ type: 'text', text: 'ok' }],
+    stop_reason: 'end_turn',
+    usage: { input_tokens: 1, output_tokens: 1 },
+  }));
+  t.after(() => mock.close());
+  const llm = createLLM(chatConfig(mock.url));
+  const result = await llm.chat({
+    model: 'claude-1',
+    toolPairing: 'drop',
+    messages: [
+      { role: 'user', content: 'q' },
+      { role: 'assistant', content: 'calling', toolCalls: [{ id: 'c-missing', name: 'a', input: {} }] },
+      { role: 'user', content: 'next' },
+    ],
+  });
+  assert.equal(result.text, 'ok');
+  const body = mock.captured[0].body;
+  assert.equal(body.messages.some((message) => (message.content ?? []).some((part) => part.type === 'tool_use')), false);
 });
 
 test('response body max is configurable globally and per provider', async (t) => {

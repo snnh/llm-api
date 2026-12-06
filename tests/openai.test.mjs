@@ -33,6 +33,53 @@ test('config defaults are not force-sent; only explicit request values reach the
   assert.equal(mock.captured[1].body.temperature, 0);
   assert.equal(mock.captured[1].body.top_p, 0.2);
   assert.equal(mock.captured[1].body.max_tokens, 64);
+
+  config.families[0].defaults.apply = true;
+  const withDefaults = createLLM(config);
+  await withDefaults.chat({ model: 'chat-1', messages: [{ role: 'user', content: 'x' }] });
+  assert.equal(mock.captured[2].body.temperature, 0.5);
+  assert.equal(mock.captured[2].body.top_p, 0.7);
+  assert.equal(mock.captured[2].body.max_tokens, 1024);
+
+  await withDefaults.chat({ model: 'chat-1', messages: [{ role: 'user', content: 'x' }], temperature: 0, maxTokens: 8 });
+  assert.equal(mock.captured[3].body.temperature, 0);
+  assert.equal(mock.captured[3].body.max_tokens, 8);
+});
+
+test('terminalEvent: optional turns a missing [DONE] into a truncated success', async (t) => {
+  const mock = await startMock(({ res }) => {
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    res.write('data: {"choices":[{"delta":{"content":"partial"}}]}\n\n');
+    res.end();
+  });
+  t.after(() => mock.close());
+  const config = baseConfig(mock.url);
+  config.providers[0].compat = { terminalEvent: 'optional' };
+  const llm = createLLM(config);
+  const events = [];
+  for await (const event of llm.chatStream({ model: 'chat-1', messages: [{ role: 'user', content: 'x' }] })) events.push(event);
+  assert.equal(events.filter((event) => event.type === 'text_delta').map((event) => event.text).join(''), 'partial');
+  assert.equal(events.at(-1).type, 'done');
+  assert.equal(events.at(-1).stopReason, 'end_turn');
+  assert.equal(events.at(-1).truncated, true);
+});
+
+test('invalid tool arguments use INVALID_TOOL_ARGUMENTS with a structured reason', async (t) => {
+  const mock = await startMock(({ res }) => sendJson(res, {
+    choices: [{
+      message: {
+        content: '',
+        tool_calls: [{ id: 'c1', type: 'function', function: { name: 'clock', arguments: '{"tz":' } }],
+      },
+      finish_reason: 'tool_calls',
+    }],
+  }));
+  t.after(() => mock.close());
+  const llm = createLLM(baseConfig(mock.url));
+  await assert.rejects(
+    () => llm.chat({ model: 'chat-1', messages: [{ role: 'user', content: 'x' }] }),
+    (error) => error.code === 'INVALID_TOOL_ARGUMENTS' && error.reason === 'tool-arguments-invalid',
+  );
 });
 
 test('chatStream assembles tool arguments across frames and reports usage', async () => {

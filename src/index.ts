@@ -555,6 +555,7 @@ function aggregate(events: AsyncIterable<LLMEvent>, opts: { allowEmpty?: boolean
     const toolCalls: ToolCall[] = [];
     let usage: Usage = { ...EMPTY_USAGE };
     let stopReason: ChatResult['stopReason'] = 'end_turn';
+    let truncated = false;
     for await (const event of events) {
       switch (event.type) {
         case 'text_delta':
@@ -599,6 +600,7 @@ function aggregate(events: AsyncIterable<LLMEvent>, opts: { allowEmpty?: boolean
           break;
         case 'done':
           stopReason = event.stopReason;
+          truncated = event.truncated === true;
           break;
         case 'error':
           throw event.error;
@@ -646,6 +648,7 @@ function aggregate(events: AsyncIterable<LLMEvent>, opts: { allowEmpty?: boolean
       toolCalls,
       usage,
       stopReason,
+      ...(truncated ? { truncated: true } : {}),
     };
   })();
 }
@@ -1079,6 +1082,12 @@ export function createLLM(input: LLMConfig | unknown, opts: CreateOptions = {}):
     if (!effective.force && effective.capabilities.parallelToolCalls === false &&
         effective.interfaceType !== 'openai-chat-completions' && request.tools?.length) {
       unsupported('parallelToolCalls 开关只在 chat-completions 上可用');
+    }
+    if (request.toolPairing !== undefined && request.toolPairing !== 'error' && request.toolPairing !== 'drop') {
+      throw new LLMError('INVALID_REQUEST', 'toolPairing 必须是 error 或 drop', {
+        provider: effective.providerId,
+        model: effective.id,
+      });
     }
     if (request.cacheBreakpoints?.length) {
       if (effective.interfaceType !== 'anthropic-messages') {

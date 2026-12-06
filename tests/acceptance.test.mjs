@@ -24,6 +24,29 @@ test('Chinese model ids and aliases round-trip to the wire', async (t) => {
   assert.equal(mock.captured[0].body.model, '通义千问');
 });
 
+test('a fully self-described model does not need a family', async (t) => {
+  const mock = await startMock(({ res }) => sendJson(res, {
+    choices: [{ message: { content: 'ok' }, finish_reason: 'stop' }],
+    usage: { prompt_tokens: 1, completion_tokens: 1 },
+  }));
+  t.after(() => mock.close());
+  const config = baseConfig(mock.url);
+  delete config.families;
+  config.models = [{
+    id: 'solo',
+    provider: 'mock-chat',
+    upstream: 'solo-upstream',
+    capabilities: { tools: true },
+    defaults: { temperature: 0.4 },
+  }];
+  const llm = createLLM(config);
+  const view = llm.model('solo');
+  assert.equal(view.state, 'ok');
+  assert.equal(view.diagnostics.some((item) => item.severity === 'error'), false);
+  await llm.chat({ model: 'solo', messages: [{ role: 'user', content: 'x' }] });
+  assert.equal(mock.captured[0].body.model, 'solo-upstream');
+});
+
 test('a model can override the provider protocol (mixed-protocol endpoint)', async (t) => {
   const mock = await startMock(({ res, req }) => {
     if (req.url.endsWith('/messages')) {

@@ -4,6 +4,7 @@ export class LLMError extends Error {
     provider;
     model;
     retryAfterMs;
+    reason;
     constructor(code, message, options = {}) {
         super(message, options.cause === undefined ? undefined : { cause: options.cause });
         this.name = 'LLMError';
@@ -16,6 +17,8 @@ export class LLMError extends Error {
             this.model = options.model;
         if (options.retryAfterMs !== undefined)
             this.retryAfterMs = options.retryAfterMs;
+        if (options.reason !== undefined)
+            this.reason = options.reason;
     }
     toJSON() {
         return {
@@ -26,6 +29,7 @@ export class LLMError extends Error {
             ...(this.provider !== undefined ? { provider: this.provider } : {}),
             ...(this.model !== undefined ? { model: this.model } : {}),
             ...(this.retryAfterMs !== undefined ? { retryAfterMs: this.retryAfterMs } : {}),
+            ...(this.reason !== undefined ? { reason: this.reason } : {}),
         };
     }
 }

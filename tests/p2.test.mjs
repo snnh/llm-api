@@ -97,9 +97,22 @@ test('maxAttempts counts the initial request', async (t) => {
   const llm = createLLM(config);
   await assert.rejects(
     () => llm.chat({ model: 'chat-1', messages: [{ role: 'user', content: 'x' }] }),
-    (error) => error.code === 'QUOTA',
+    (error) => error.code === 'RATE_LIMITED' && error.reason === 'rate-limited',
   );
   assert.equal(calls, 2);
+});
+
+test('429 quota exhaustion is distinct from rate limiting', async (t) => {
+  const mock = await startMock(({ res }) => {
+    res.writeHead(429, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ error: { message: 'insufficient quota: credit balance is too low' } }));
+  });
+  t.after(() => mock.close());
+  const llm = createLLM(baseConfig(mock.url));
+  await assert.rejects(
+    () => llm.chat({ model: 'chat-1', messages: [{ role: 'user', content: 'x' }] }),
+    (error) => error.code === 'QUOTA_EXHAUSTED' && error.reason === 'quota-exhausted',
+  );
 });
 
 test('raising maxConcurrent through apply wakes queued requests immediately', async (t) => {

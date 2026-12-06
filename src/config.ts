@@ -60,6 +60,7 @@ const capabilities = z
 
 const defaults = z
   .object({
+    apply: z.boolean().nullable().optional(),
     temperature: z.number().nullable().optional(),
     topP: z.number().nullable().optional(),
     topK: z.number().nullable().optional(),
@@ -73,6 +74,7 @@ const compat = z
     maxTokensField: z.string().optional(),
     omitMaxTokens: z.boolean().optional(),
     toolPairing: z.enum(['error', 'drop']).optional(),
+    terminalEvent: z.enum(['required', 'optional']).optional(),
   })
   .loose();
 
@@ -230,8 +232,8 @@ const KNOWN: Record<string, Set<string>> = {
     'modalities', 'videoQuality', 'tools', 'effort', 'unsupportedParams', 'thinking', 'thinkingStyle', 'reasoningContent',
     'outputConfigEffort', 'responsesEncryptedReplay', 'deferLoading', 'parallelToolCalls',
   ]),
-  defaults: new Set(['temperature', 'topP', 'topK', 'maxTokens']),
-  compat: new Set(['systemPrompt', 'maxTokensField', 'omitMaxTokens', 'toolPairing']),
+  defaults: new Set(['apply', 'temperature', 'topP', 'topK', 'maxTokens']),
+  compat: new Set(['systemPrompt', 'maxTokensField', 'omitMaxTokens', 'toolPairing', 'terminalEvent']),
   retry: new Set(['maxAttempts', 'statuses', 'networkErrors']),
   auth: new Set(['header', 'scheme', 'env']),
   discover: new Set(['path', 'readPath']),
@@ -522,7 +524,7 @@ export interface EffectiveModel {
   toolFields: Record<string, unknown>;
   messageFields: Record<string, unknown>;
   fieldMap: Record<string, string>;
-  compat: { systemPrompt: 'field' | 'message'; maxTokensField?: string; omitMaxTokens?: boolean; toolPairing: 'error' | 'drop' };
+  compat: { systemPrompt: 'field' | 'message'; maxTokensField?: string; omitMaxTokens?: boolean; toolPairing: 'error' | 'drop'; terminalEvent: 'required' | 'optional' };
   contextWindow: number;
   maxOutput: number;
   defaults: Required<Pick<import('./types.ts').Defaults, 'temperature' | 'topP' | 'topK' | 'maxTokens'>> & import('./types.ts').Defaults;
@@ -649,9 +651,11 @@ export class ConfigState {
   private viewsCache?: ModelView[];
   private familyDiagnosticsCache?: Diagnostic[];
   private providerViewsCache?: ProviderView[];
+  private readonly strictCapabilities: boolean;
 
-  constructor(raw: LLMConfig, _opts: CreateOptions = {}) {
+  constructor(raw: LLMConfig, opts: CreateOptions = {}) {
     this.raw = raw;
+    this.strictCapabilities = opts.strictCapabilities === true;
     this.globalDiagnostics = this.inspectGlobal();
     this.diagnostics = this.globalDiagnostics;
   }
@@ -1060,8 +1064,8 @@ export class ConfigState {
         diagnostics.push({
           path: `models[${declared.id}]`,
           code: 'NO_MATCH',
-          severity: 'error',
-          message: `模型 ${declared.id} 未命中任何 family.match，且没有 default 家族`,
+          severity: 'warning',
+          message: `模型 ${declared.id} 未绑定 family，使用 provider/model 自身配置；如需继承请声明 family`,
         });
       } else if (!declared && !provider) {
         diagnostics.push({ path: `models[${name}]`, code: 'NO_MATCH', severity: 'error', message: `模型 ${name} 未命中任何家族` });
@@ -1084,6 +1088,68 @@ export class ConfigState {
     return effective;
   }
 
+  private strictCapabilityDiagnostics(
+    interfaceType: InterfaceType,
+    capabilities: Capabilities,
+    caching: EffectiveModel['caching'],
+    entryPath: string,
+    diagnostics: Diagnostic[],
+  ): void {
+    if (capabilities.deferLoading && (interfaceType === 'openai-responses' || interfaceType === 'gemini-generate-content')) {
+      diagnostics.push({ path: `${entryPath}.capabilities.deferLoading`, code: 'UNSUPPORTED_FEATURE', severity: 'error', message: `deferLoading 不适用于 ${interfaceType}` });
+    }
+    if (caching === 'explicit' && interfaceType !== 'anthropic-messages') {
+      diagnostics.push({ path: `${entryPath}.caching`, code: 'UNSUPPORTED_FEATURE', severity: 'error', message: 'explicit 缓存断点只在 anthropic-messages 上可用' });
+    }
+    if (capabilities.outputConfigEffort && interfaceType !== 'anthropic-messages') {
+      diagnostics.push({ path: `${entryPath}.capabilities.outputConfigEffort`, code: 'UNSUPPORTED_FEATURE', severity: 'error', message: 'outputConfigEffort 只属于 anthropic-messages' });
+    }
+    if (capabilities.thinkingStyle === 'enable_thinking' || capabilities.thinkingStyle === 'effort_only') {
+      if (interfaceType === 'anthropic-messages') {
+        diagnostics.push({ path: `${entryPath}.capabilities.thinkingStyle`, code: 'UNSUPPORTED_FEATURE', severity: 'error', message: `${capabilities.thinkingStyle} 不是 Messages 的思考形态` });
+      }
+    }
+    if (capabilities.thinkingStyle === 'enable_thinking' && interfaceType === 'gemini-generate-content') {
+      diagnostics.push({ path: `${entryPath}.capabilities.thinkingStyle`, code: 'UNSUPPORTED_FEATURE', severity: 'error', message: 'enable_thinking 不是 Gemini generateContent 的思考形态' });
+    }
+    if (capabilities.thinkingStyle === 'extended' || capabilities.thinkingStyle === 'adaptive') {
+      if (interfaceType === 'openai-chat-completions') {
+        diagnostics.push({ path: `${entryPath}.capabilities.thinkingStyle`, code: 'UNSUPPORTED_FEATURE', severity: 'error', message: `${capabilities.thinkingStyle} 不是 chat-completions 的思考形态` });
+      }
+    }
+    if (capabilities.parallelToolCalls === false && interfaceType !== 'openai-chat-completions') {
+      diagnostics.push({ path: `${entryPath}.capabilities.parallelToolCalls`, code: 'UNSUPPORTED_FEATURE', severity: 'error', message: 'parallelToolCalls 开关只在 chat-completions 上可用' });
+    }
+    const thinkingModes = capabilities.thinking ?? [];
+    const effortModes = Array.isArray(capabilities.effort) ? capabilities.effort : [];
+    const capabilityPath = `${entryPath}.capabilities`;
+    if (thinkingModes.length > 0 && !capabilities.thinkingStyle) {
+      diagnostics.push({ path: `${capabilityPath}.thinking`, code: 'INVALID_VALUE', severity: 'error', message: '声明了 thinking 但没有 thinkingStyle，思考模式不会下发' });
+    }
+    if (effortModes.length > 0 && !capabilities.thinkingStyle) {
+      diagnostics.push({ path: `${capabilityPath}.effort`, code: 'INVALID_VALUE', severity: 'error', message: '声明了 effort 但没有 thinkingStyle，effort 不会下发' });
+    }
+    if (capabilities.thinkingStyle === 'effort_only' && thinkingModes.length > 0) {
+      diagnostics.push({ path: `${capabilityPath}.thinking`, code: 'INVALID_VALUE', severity: 'error', message: 'effort_only 只消费 effort，不消费 thinking' });
+    }
+    if (capabilities.thinkingStyle === 'fixed' && thinkingModes.includes('disabled')) {
+      diagnostics.push({ path: `${capabilityPath}.thinking`, code: 'INVALID_VALUE', severity: 'error', message: 'fixed 思考形态不支持 disabled' });
+    }
+    if (interfaceType === 'openai-responses' && thinkingModes.length > 0) {
+      diagnostics.push({ path: `${capabilityPath}.thinking`, code: 'UNSUPPORTED_FEATURE', severity: 'error', message: 'Responses 不支持 request.thinking，请使用 effort' });
+    }
+    if (interfaceType === 'openai-chat-completions' && capabilities.thinkingStyle === 'thinking' && thinkingModes.includes('adaptive')) {
+      diagnostics.push({ path: `${capabilityPath}.thinking`, code: 'UNSUPPORTED_FEATURE', severity: 'error', message: 'chat-completions 的 thinking 形态不支持 adaptive' });
+    }
+    if (interfaceType === 'anthropic-messages' && capabilities.thinkingStyle === 'thinking' &&
+        effortModes.length > 0 && !capabilities.outputConfigEffort) {
+      diagnostics.push({ path: `${capabilityPath}.effort`, code: 'UNSUPPORTED_FEATURE', severity: 'error', message: 'Anthropic thinking 形态需要 outputConfigEffort 才能下发 effort' });
+    }
+    if (capabilities.responsesEncryptedReplay && interfaceType !== 'openai-responses') {
+      diagnostics.push({ path: `${entryPath}.capabilities.responsesEncryptedReplay`, code: 'UNSUPPORTED_FEATURE', severity: 'error', message: 'responsesEncryptedReplay 只属于 openai-responses' });
+    }
+  }
+
   private buildEffective(
     name: string,
     model: ModelConfig | undefined,
@@ -1102,6 +1168,7 @@ export class ConfigState {
       maxTokensField: model?.compat?.maxTokensField ?? family?.compat?.maxTokensField ?? provider.compat?.maxTokensField,
       omitMaxTokens: model?.compat?.omitMaxTokens ?? family?.compat?.omitMaxTokens ?? provider.compat?.omitMaxTokens ?? false,
       toolPairing: model?.compat?.toolPairing ?? family?.compat?.toolPairing ?? provider.compat?.toolPairing ?? 'error',
+      terminalEvent: model?.compat?.terminalEvent ?? family?.compat?.terminalEvent ?? provider.compat?.terminalEvent ?? 'required',
     } as EffectiveModel['compat'];
     const capabilities = mergeMaps<Capabilities>(family?.capabilities, model?.capabilities);
     const defaults = mergeDefaults(family?.defaults, model?.defaults);
@@ -1198,8 +1265,12 @@ export class ConfigState {
       diagnostics,
     };
 
-    // Unsupported capability declarations are allowed at config time. They are
-    // rejected only when a request actually needs them; see validateRequest().
+    // Unsupported capability declarations are allowed by default. They are
+    // rejected only when a request actually needs them; `strictCapabilities`
+    // restores the opt-in config-time diagnostics.
+    if (this.strictCapabilities) {
+      this.strictCapabilityDiagnostics(interfaceType, capabilities, caching, this.entryPath(model, family, provider), diagnostics);
+    }
     if (compat.omitMaxTokens && interfaceType === 'anthropic-messages') {
       diagnostics.push({ path: `${this.entryPath(model, family, provider)}.compat.omitMaxTokens`, code: 'UNSUPPORTED_FEATURE', severity: 'error', message: 'Anthropic Messages 必须发送 max_tokens，omitMaxTokens 不适用' });
     }

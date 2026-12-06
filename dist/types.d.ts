@@ -23,8 +23,10 @@ export interface Capabilities {
     deferLoading?: boolean;
     parallelToolCalls?: boolean;
 }
-/** Model-view defaults. Request bodies only use values explicitly passed by the caller (except Anthropic's required max_tokens). */
+/** Model-view defaults. Set `apply: true` to let request bodies fall back to them. */
 export interface Defaults {
+    /** Apply these defaults when the request omits the value. Defaults to false. */
+    apply?: boolean;
     temperature?: number;
     topP?: number;
     topK?: number;
@@ -56,6 +58,8 @@ export interface Compat {
     omitMaxTokens?: boolean;
     /** Anthropic tool_use/tool_result pairing policy. Defaults to `error`. */
     toolPairing?: 'error' | 'drop';
+    /** Whether a stream must end with a protocol terminal event. Defaults to `required`. */
+    terminalEvent?: 'required' | 'optional';
 }
 export interface ProviderConfig {
     id: string;
@@ -290,15 +294,13 @@ export interface ConfigurationUpdate {
         format?: Record<string, unknown>;
     };
 }
-export interface ChatRequest {
+export interface ChatRequestBase {
     /** Model id, alias, or `provider/model`. */
     model: string;
     provider?: string;
     system?: string;
     /** Dynamic system tail: stable prefix must stay byte-identical for prompt caching. */
     systemSuffix?: string;
-    /** Optional only for rawBody requests; normal requests are validated at runtime. */
-    messages?: Message[];
     tools?: ToolDef[];
     deferredTools?: string[];
     thinking?: ThinkingMode;
@@ -321,21 +323,30 @@ export interface ChatRequest {
     promptCacheKey?: string;
     /** Responses API only: append the built-in `web_search` tool. */
     serverWebSearch?: boolean;
+    /** Anthropic tool_use/tool_result pairing policy for this call. */
+    toolPairing?: 'error' | 'drop';
     /** Extra request headers for this call (e.g. a dynamic User-Agent). */
     headers?: Record<string, string>;
-    /** Pre-built protocol body. When set the adapter sends it verbatim instead of
-     * mapping `system`/`messages`/`tools`; auth, retry, timeout and event parsing
-     * still go through the library. Callers are responsible for protocol validity. */
-    rawBody?: Record<string, unknown>;
     extra?: Record<string, unknown>;
     signal?: AbortSignal;
     /** Any other key is passed through to the request body verbatim. */
     [key: string]: unknown;
 }
-/** Internal request shape after validation; normal adapters always see messages. */
-export type NormalizedChatRequest = ChatRequest & {
+/** Normal request: messages are required and validated before transport. */
+export interface NormalizedChatRequest extends ChatRequestBase {
     messages: Message[];
-};
+    /** Present only when the caller also supplies a rawBody escape hatch. */
+    rawBody?: Record<string, unknown>;
+}
+/** Raw-body request: the library does not map a normal message list. */
+export interface RawBodyChatRequest extends ChatRequestBase {
+    messages?: undefined;
+    /** Pre-built protocol body. When set the adapter sends it verbatim instead of
+     * mapping `system`/`messages`/`tools`; auth, retry, timeout and event parsing
+     * still go through the library. Callers are responsible for protocol validity. */
+    rawBody: Record<string, unknown>;
+}
+export type ChatRequest = NormalizedChatRequest | RawBodyChatRequest;
 export interface Usage {
     inputTokens: number;
     outputTokens: number;
@@ -395,6 +406,7 @@ export type LLMEvent = {
 } & Usage) | {
     type: 'done';
     stopReason: StopReason;
+    truncated?: boolean;
 } | {
     type: 'error';
     error: import('./errors.ts').LLMError;
@@ -407,6 +419,8 @@ export interface ChatResult {
     toolCalls: ToolCall[];
     usage: Usage;
     stopReason: StopReason;
+    /** True when the stream ended without the protocol's terminal event. */
+    truncated?: boolean;
 }
 export type DiagnosticCode = 'INVALID_TYPE' | 'INVALID_URL' | 'UNKNOWN_FIELD' | 'UNRESOLVED_REF' | 'DUPLICATE_ID' | 'NO_MATCH' | 'AMBIGUOUS_MATCH' | 'UNSUPPORTED_FEATURE' | 'INVALID_VALUE' | 'INVALID_CONFIG' | 'UNKNOWN_MODEL';
 export interface Diagnostic {
@@ -458,6 +472,8 @@ export interface CreateOptions {
     fetch?: typeof fetch;
     /** Unknown fields become errors instead of warnings. */
     strict?: boolean;
+    /** Restore 0.2.0-style config-time errors for unsupported capability declarations. */
+    strictCapabilities?: boolean;
     /** Throw INVALID_CONFIG when the initial configuration has any error diagnostic. */
     validateOnCreate?: boolean;
     /** File the config was loaded from; `save()` writes back to it. */

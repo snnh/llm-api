@@ -45,6 +45,21 @@ test('responses non-stream maps items to text and tools, and omits unconfigured 
   assert.equal(mock.captured[1].body.temperature, 0);
 });
 
+test('Responses terminalEvent: optional reports a missing terminal event as truncated, not error', async (t) => {
+  const mock = await startMock(({ res }) => sendSse(res, [
+    { event: 'response.output_text.delta', data: { type: 'response.output_text.delta', delta: 'partial' } },
+  ]));
+  t.after(() => mock.close());
+  const config = responsesConfig(mock.url);
+  config.providers[0].compat = { terminalEvent: 'optional' };
+  const llm = createLLM(config);
+  const events = [];
+  for await (const event of llm.chatStream({ model: 'r-1', messages: [{ role: 'user', content: 'x' }] })) events.push(event);
+  assert.equal(events.at(-1).type, 'done');
+  assert.equal(events.at(-1).stopReason, 'end_turn');
+  assert.equal(events.at(-1).truncated, true);
+});
+
 test('Responses messageFields cannot override input item core fields', async (t) => {
   const mock = await startMock(({ res }) => sendJson(res, {
     status: 'completed',

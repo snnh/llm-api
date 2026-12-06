@@ -40,6 +40,7 @@ function withCacheControl(blocks) {
 function convertMessages(effective, request, explicitCaching, maxMessageBreakpoints) {
     const out = [];
     const ids = [];
+    const toolPairing = request.toolPairing ?? effective.compat.toolPairing;
     let pendingSystem = systemText(request);
     let pendingToolIndex;
     const validCallIds = new Set();
@@ -62,7 +63,7 @@ function convertMessages(effective, request, explicitCaching, maxMessageBreakpoi
                 unanswered.push({ id: call.id, name: call.name });
         }
     }
-    if (effective.compat.toolPairing === 'error' && unanswered.length > 0) {
+    if (toolPairing === 'error' && unanswered.length > 0) {
         throw new LLMError('INVALID_REQUEST', `Anthropic 工具调用缺少紧随其后的 tool_result：${unanswered.map((call) => `${call.id}(${call.name})`).join(', ')}`, { provider: effective.providerId, model: effective.id });
     }
     const knownCalls = new Set();
@@ -110,7 +111,7 @@ function convertMessages(effective, request, explicitCaching, maxMessageBreakpoi
                 if (!validCallIds.has(call.id))
                     continue;
                 if (knownCalls.has(call.id)) {
-                    if (effective.compat.toolPairing === 'error') {
+                    if (toolPairing === 'error') {
                         throw new LLMError('INVALID_REQUEST', `Anthropic 工具调用 id 重复：${call.id}`, {
                             provider: effective.providerId,
                             model: effective.id,
@@ -159,7 +160,7 @@ function convertMessages(effective, request, explicitCaching, maxMessageBreakpoi
             const orphan = !validCallIds.has(message.toolCallId);
             const duplicate = answeredCalls.has(message.toolCallId);
             if (orphan || duplicate) {
-                if (effective.compat.toolPairing === 'error') {
+                if (toolPairing === 'error') {
                     throw new LLMError('INVALID_REQUEST', duplicate
                         ? `Anthropic tool_result 重复：${message.toolCallId}`
                         : `Anthropic tool_result 没有匹配的工具调用：${message.toolCallId}`, { provider: effective.providerId, model: effective.id });
@@ -254,7 +255,7 @@ function buildBody(ctx) {
     const explicitCaching = effective.caching === 'explicit';
     // `max_tokens` is required by Anthropic Messages. Keep the existing
     // request -> model defaults -> maxOutput fallback only for this wire.
-    const maxTokens = maxTokensValue(request) ?? effective.defaults.maxTokens ?? effective.maxOutput;
+    const maxTokens = maxTokensValue(effective, request) ?? effective.maxOutput;
     const system = buildSystem(effective, request, explicitCaching);
     const tools = buildTools(effective, request, explicitCaching);
     const reserved = explicitCaching ? (system !== undefined ? 1 : 0) + (tools !== undefined ? 1 : 0) : 0;
@@ -276,9 +277,10 @@ function buildBody(ctx) {
         core.system = system;
     if (tools)
         core.tools = tools;
-    const temperature = request.temperature;
-    const topP = request.topP;
-    const topK = request.topK;
+    const applyDefaults = effective.defaults.apply === true;
+    const temperature = request.temperature ?? (applyDefaults ? effective.defaults.temperature : undefined);
+    const topP = request.topP ?? (applyDefaults ? effective.defaults.topP : undefined);
+    const topK = request.topK ?? (applyDefaults ? effective.defaults.topK : undefined);
     if (isPresent(temperature))
         core.temperature = temperature;
     if (isPresent(topP))
@@ -392,7 +394,7 @@ function parseBlock(data, emit, blocks, state, context) {
                     input = obj(JSON.parse(entry.args)) ?? {};
                 }
                 catch {
-                    throw new LLMError('INVALID_REQUEST', `工具 ${entry.name} 的参数不是合法 JSON`, context);
+                    throw new LLMError('INVALID_TOOL_ARGUMENTS', `工具 ${entry.name} 的参数不是合法 JSON`, { ...context, reason: 'tool-arguments-invalid' });
                 }
             }
             emit({ type: 'tool_call', id: entry.id ?? 'tool_0', name: entry.name ?? '', input });
@@ -569,12 +571,14 @@ export const anthropicAdapter = {
         };
         await readSse(handle, { ...spec }, onEvent);
         emit({ type: 'usage', ...state.usage });
-        emit({
-            type: 'done',
-            stopReason: state.stopReason
-                ? mapStopReason(state.stopReason)
-                : state.sawStreamEnd ? 'end_turn' : 'error',
-        });
+        const truncated = !state.sawStreamEnd;
+        let stopReason = state.stopReason
+            ? mapStopReason(state.stopReason)
+            : state.sawStreamEnd ? 'end_turn' : 'error';
+        if (truncated && stopReason === 'error' && effective.compat.terminalEvent === 'optional' && blocks.size > 0) {
+            stopReason = 'end_turn';
+        }
+        emit({ type: 'done', stopReason, ...(truncated ? { truncated: true } : {}) });
     },
 };
 //# sourceMappingURL=anthropic.js.map

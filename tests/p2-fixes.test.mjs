@@ -99,6 +99,23 @@ test('unsupported capability declarations stay valid until a request uses them',
   );
 });
 
+test('strictCapabilities opts back into config-time capability errors', () => {
+  const config = {
+    version: 1,
+    providers: [{ id: 'p', interfaceType: 'openai-responses', baseUrl: 'http://127.0.0.1:1' }],
+    families: [{
+      id: 'f',
+      match: ['r-'],
+      provider: 'p',
+      capabilities: { thinking: ['enabled'], thinkingStyle: 'effort_only' },
+    }],
+  };
+  const lenient = createLLM(config);
+  assert.equal(lenient.validate().some((item) => item.code === 'UNSUPPORTED_FEATURE'), false);
+  const strict = createLLM(config, { strictCapabilities: true });
+  assert.ok(strict.validate().some((item) => item.code === 'UNSUPPORTED_FEATURE' && item.path.includes('thinking')));
+});
+
 test('request-level thinking without a style is allowed at config time and fails when used', async () => {
   const config = baseConfig('http://127.0.0.1:1');
   config.families[0].capabilities = { thinking: ['enabled'] };

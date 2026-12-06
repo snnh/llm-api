@@ -101,6 +101,10 @@ export declare const llmConfigSchema: z.ZodObject<{
                 error: "error";
                 drop: "drop";
             }>>;
+            terminalEvent: z.ZodOptional<z.ZodEnum<{
+                required: "required";
+                optional: "optional";
+            }>>;
         }, z.core.$loose>>;
     }, z.core.$loose>>;
     families: z.ZodOptional<z.ZodArray<z.ZodObject<{
@@ -118,6 +122,7 @@ export declare const llmConfigSchema: z.ZodObject<{
         contextWindow: z.ZodOptional<z.ZodNumber>;
         maxOutput: z.ZodOptional<z.ZodNumber>;
         defaults: z.ZodOptional<z.ZodObject<{
+            apply: z.ZodOptional<z.ZodNullable<z.ZodBoolean>>;
             temperature: z.ZodOptional<z.ZodNullable<z.ZodNumber>>;
             topP: z.ZodOptional<z.ZodNullable<z.ZodNumber>>;
             topK: z.ZodOptional<z.ZodNullable<z.ZodNumber>>;
@@ -171,6 +176,10 @@ export declare const llmConfigSchema: z.ZodObject<{
             toolPairing: z.ZodOptional<z.ZodEnum<{
                 error: "error";
                 drop: "drop";
+            }>>;
+            terminalEvent: z.ZodOptional<z.ZodEnum<{
+                required: "required";
+                optional: "optional";
             }>>;
         }, z.core.$loose>>;
     }, z.core.$loose>>>;
@@ -192,6 +201,7 @@ export declare const llmConfigSchema: z.ZodObject<{
         contextWindow: z.ZodOptional<z.ZodNumber>;
         maxOutput: z.ZodOptional<z.ZodNumber>;
         defaults: z.ZodOptional<z.ZodObject<{
+            apply: z.ZodOptional<z.ZodNullable<z.ZodBoolean>>;
             temperature: z.ZodOptional<z.ZodNullable<z.ZodNumber>>;
             topP: z.ZodOptional<z.ZodNullable<z.ZodNumber>>;
             topK: z.ZodOptional<z.ZodNullable<z.ZodNumber>>;
@@ -245,6 +255,10 @@ export declare const llmConfigSchema: z.ZodObject<{
             toolPairing: z.ZodOptional<z.ZodEnum<{
                 error: "error";
                 drop: "drop";
+            }>>;
+            terminalEvent: z.ZodOptional<z.ZodEnum<{
+                required: "required";
+                optional: "optional";
             }>>;
         }, z.core.$loose>>;
     }, z.core.$loose>>>;
@@ -286,6 +300,7 @@ export interface EffectiveModel {
         maxTokensField?: string;
         omitMaxTokens?: boolean;
         toolPairing: 'error' | 'drop';
+        terminalEvent: 'required' | 'optional';
     };
     contextWindow: number;
     maxOutput: number;
@@ -323,7 +338,8 @@ export declare class ConfigState {
     private viewsCache?;
     private familyDiagnosticsCache?;
     private providerViewsCache?;
-    constructor(raw: LLMConfig, _opts?: CreateOptions);
+    private readonly strictCapabilities;
+    constructor(raw: LLMConfig, opts?: CreateOptions);
     private inspectGlobal;
     providers(): ProviderConfig[];
     providerViews(): ProviderView[];
@@ -347,6 +363,7 @@ export declare class ConfigState {
      */
     resolveDiscovered(providerId: string, candidate: ModelCandidate): EffectiveModel;
     resolve(idOrAddress: string, providerHint?: string): EffectiveModel;
+    private strictCapabilityDiagnostics;
     private buildEffective;
     private entryPath;
     views(): ModelView[];

@@ -1,6 +1,6 @@
 {
   "name": "@snnh/llm-api",
-  "version": "0.2.1",
+  "version": "0.3.1",
   "description": "Config-defined, lightweight LLM API library: providers, model families and models described in data, not code.",
   "type": "module",
   "license": "MIT",
@@ -31,7 +31,8 @@
     "web": "node examples/web/server.mjs",
     "clean": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\"",
     "build": "npm run clean && tsc -p tsconfig.build.json",
-    "prepare": "npm run build"
+    "prepare": "npm run build",
+    "verify:registry": "node scripts/verify-registry.mjs"
   },
   "dependencies": {
     "eventsource-parser": "^4.1.3",

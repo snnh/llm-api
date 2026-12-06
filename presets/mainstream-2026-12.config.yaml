@@ -376,7 +376,7 @@ families:
     provider: minimax-anthropic
     contextWindow: 1000000
     maxOutput: 262144
-    defaults: { maxTokens: 131072 }   # 官方推荐 128K；显式 maxTokens 可到 256K
+    defaults: { apply: true, maxTokens: 131072 }   # 官方推荐 128K；显式 maxTokens 可到 256K
     capabilities:
       tools: true
       modalities: [text, image, video]

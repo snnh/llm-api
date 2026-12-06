@@ -14,3 +14,8 @@ const normalRequest: ChatRequest = {
   messages: [{ role: 'user', content: 'hello' }],
 };
 void normalRequest;
+
+// Normal requests require messages; rawBody is the separate escape hatch.
+// @ts-expect-error normal ChatRequest without messages is invalid
+const missingMessages: ChatRequest = { model: 'provider/model' };
+void missingMessages;

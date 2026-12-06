@@ -181,7 +181,7 @@ function buildBody(ctx) {
         core.instructions = system;
     if (stream)
         core.stream = true;
-    const maxTokens = maxTokensValue(request);
+    const maxTokens = maxTokensValue(effective, request);
     if (maxTokens !== undefined && !effective.compat.omitMaxTokens) {
         if (maxTokens < MIN_OUTPUT_TOKENS) {
             throw new LLMError('INVALID_REQUEST', `Responses API 的 maxTokens 至少为 ${MIN_OUTPUT_TOKENS}`, {
@@ -214,8 +214,9 @@ function buildBody(ctx) {
     }
     if (request.promptCacheKey)
         core.prompt_cache_key = request.promptCacheKey;
-    const temperature = request.temperature;
-    const topP = request.topP;
+    const applyDefaults = effective.defaults.apply === true;
+    const temperature = request.temperature ?? (applyDefaults ? effective.defaults.temperature : undefined);
+    const topP = request.topP ?? (applyDefaults ? effective.defaults.topP : undefined);
     if (temperature !== undefined)
         core.temperature = temperature;
     if (topP !== undefined)
@@ -289,7 +290,7 @@ function emitCall(emit, call, context) {
             input = obj(JSON.parse(call.args)) ?? {};
         }
         catch {
-            throw new LLMError('INVALID_REQUEST', `工具 ${call.name} 的参数不是合法 JSON（流可能被截断）`, context);
+            throw new LLMError('INVALID_TOOL_ARGUMENTS', `工具 ${call.name} 的参数不是合法 JSON（流可能被截断）`, { ...context, reason: 'tool-arguments-truncated' });
         }
     }
     emit({
@@ -740,7 +741,13 @@ export const responsesAdapter = {
             emit({ type: 'usage', ...state.usage });
         else
             emit({ type: 'usage', ...EMPTY_USAGE });
-        emit({ type: 'done', stopReason: doneReason(state) });
+        const truncated = !state.sawStreamEnd;
+        let stopReason = doneReason(state);
+        if (truncated && stopReason === 'error' && effective.compat.terminalEvent === 'optional' &&
+            (state.sawText || state.calls.size > 0 || state.texts.size > 0)) {
+            stopReason = state.calls.size > 0 ? 'tool_use' : 'end_turn';
+        }
+        emit({ type: 'done', stopReason, ...(truncated ? { truncated: true } : {}) });
     },
 };
 //# sourceMappingURL=responses.js.map

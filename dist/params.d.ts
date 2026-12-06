@@ -26,10 +26,11 @@ export declare function passthrough(request: ChatRequest): Record<string, unknow
  */
 export declare function mergeBody(effective: EffectiveModel, request: ChatRequest, core: Record<string, unknown>): Record<string, unknown>;
 /**
- * Only an explicit request value is sent for optional max-token fields.
- * Anthropic's required `max_tokens` has its own fallback in the adapter.
+ * Request values always win. Configured defaults are applied only when
+ * `defaults.apply` is explicitly true; Anthropic's required `max_tokens` has
+ * its own maxOutput fallback in the adapter.
  */
-export declare function maxTokensValue(request: ChatRequest): number | undefined;
+export declare function maxTokensValue(effective: EffectiveModel, request: ChatRequest): number | undefined;
 export declare function maxTokensField(effective: EffectiveModel): string;
 export declare function samplingBody(effective: EffectiveModel, request: ChatRequest): Record<string, unknown>;
 export declare function applyThinking(effective: EffectiveModel, request: ChatRequest, target: 'openai-chat-completions' | 'anthropic-messages'): {

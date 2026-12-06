@@ -251,12 +251,13 @@ function thinkingConfig(effective, request) {
 function buildGenerationConfig(effective, request) {
     const staticConfig = obj(effective.extraBody.generationConfig);
     const config = { ...(staticConfig ?? {}) };
-    const maxTokens = maxTokensValue(request);
+    const maxTokens = maxTokensValue(effective, request);
     if (maxTokens !== undefined && !effective.compat.omitMaxTokens)
         config[effective.compat.maxTokensField ?? effective.fieldMap.maxTokens ?? 'maxOutputTokens'] = maxTokens;
-    const temperature = request.temperature;
-    const topP = request.topP;
-    const topK = request.topK;
+    const applyDefaults = effective.defaults.apply === true;
+    const temperature = request.temperature ?? (applyDefaults ? effective.defaults.temperature : undefined);
+    const topP = request.topP ?? (applyDefaults ? effective.defaults.topP : undefined);
+    const topK = request.topK ?? (applyDefaults ? effective.defaults.topK : undefined);
     if (isPresent(temperature))
         config.temperature = temperature;
     if (isPresent(topP))
@@ -380,7 +381,7 @@ function functionInput(value, context) {
             return obj(JSON.parse(value)) ?? {};
         }
         catch {
-            throw new LLMError('INVALID_REQUEST', 'Gemini functionCall.args 不是合法 JSON', context);
+            throw new LLMError('INVALID_TOOL_ARGUMENTS', 'Gemini functionCall.args 不是合法 JSON', { ...context, reason: 'tool-arguments-invalid' });
         }
     }
     return obj(value) ?? {};
@@ -474,14 +475,16 @@ function finalize(emit, state, options = {}) {
         });
     }
     emit({ type: 'usage', ...state.usage });
-    emit({
-        type: 'done',
-        stopReason: state.blocked
-            ? 'refusal'
-            : options.stream && state.finishReason === undefined
-                ? 'error'
-                : mapFinishReason(state.finishReason, state.toolCalls > 0, state.sawOutput),
-    });
+    const truncated = options.stream === true && state.finishReason === undefined;
+    let stopReason = state.blocked
+        ? 'refusal'
+        : truncated && options.terminalEvent !== 'optional'
+            ? 'error'
+            : mapFinishReason(state.finishReason, state.toolCalls > 0, state.sawOutput);
+    if (truncated && stopReason === 'error' && options.terminalEvent === 'optional' && state.sawOutput) {
+        stopReason = state.toolCalls > 0 ? 'tool_use' : 'end_turn';
+    }
+    emit({ type: 'done', stopReason, ...(truncated ? { truncated: true } : {}) });
 }
 function emitJson(ctx, emit, json) {
     const values = Array.isArray(json) ? json : [json];
@@ -581,7 +584,7 @@ export const geminiAdapter = {
         finally {
             clearFinishTimer();
         }
-        finalize(emit, state, { stream: true });
+        finalize(emit, state, { stream: true, terminalEvent: effective.compat.terminalEvent });
     },
 };
 //# sourceMappingURL=gemini.js.map
