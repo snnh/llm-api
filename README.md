@@ -11,8 +11,7 @@
 
 详细设计记录保存在本地、不随仓库发布；版本记录见 [CHANGELOG.md](./CHANGELOG.md)。
 
-> 当前尚未发布 npm；git 依赖安装时仓库内附带 `dist/`（`npm ci --ignore-scripts` 也能直接用），
-> 发布后再补 `@snnh/llm-api` 的 npm 安装说明。
+> 已发布到 npm：`npm install @snnh/llm-api`。仓库也附带 `dist/`，支持 git 依赖或 `npm ci --ignore-scripts` 直接使用。
 
 ## 安装与构建
 
