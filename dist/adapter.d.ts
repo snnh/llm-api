@@ -13,6 +13,27 @@ export type Emit = (event: LLMEvent) => void;
 export interface Adapter {
     run(ctx: AdapterContext, emit: Emit): Promise<void>;
 }
+/** Shared POST spec construction for the four wire adapters. */
+export declare function transportSpec(effective: EffectiveModel, ctx: Pick<AdapterContext, 'fetch' | 'signal'>, url: string, headers: Record<string, string>, body: unknown): {
+    signal?: AbortSignal | undefined;
+    fetch?: typeof fetch | undefined;
+    url: string;
+    method: "POST";
+    headers: Record<string, string>;
+    body: unknown;
+    streamIdleTimeoutMs: number;
+    bodyIdleTimeoutMs: number;
+    connectTimeoutMs: number;
+    maxEventBytes: number;
+    maxResponseBytes: number;
+    retry: {
+        maxAttempts: number;
+        statuses: number[];
+    };
+    provider: string;
+    model: string;
+    errors: Record<string, string>;
+};
 export declare const EMPTY_USAGE: Usage;
 export declare function joinUrl(baseUrl: string, path: string | undefined, fallback: string, query?: Record<string, string>): string;
 export declare function mapStopReason(reason: string | null | undefined): StopReason;

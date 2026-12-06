@@ -8,6 +8,7 @@ test('published package ships dist, declarations and runnable examples', () => {
   assert.ok(pkg.files.includes('dist'));
   assert.equal(pkg.exports['.'].types, './dist/index.d.ts');
   assert.equal(pkg.exports['.'].import, './dist/index.js');
+  assert.equal(pkg.exports['./presets/*'], './presets/*');
 
   for (const script of ['example', 'web']) {
     const target = pkg.scripts[script].split(' ').at(-1);
@@ -15,7 +16,7 @@ test('published package ships dist, declarations and runnable examples', () => {
   }
   assert.ok(existsSync('LICENSE'));
 
-  const raw = execFileSync('npm', ['pack', '--dry-run', '--json'], {
+  const raw = execFileSync('npm', ['pack', '--dry-run', '--json', '--ignore-scripts'], {
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'ignore'],
   });
@@ -32,6 +33,7 @@ test('published package ships dist, declarations and runnable examples', () => {
     'dist/gemini.js',
     'examples/basic.mjs',
     'examples/web/server.mjs',
+    'presets/mainstream-2026-12.config.yaml',
     'CHANGELOG.md',
     'LICENSE',
   ]) {

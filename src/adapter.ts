@@ -17,6 +17,33 @@ export interface Adapter {
   run(ctx: AdapterContext, emit: Emit): Promise<void>;
 }
 
+/** Shared POST spec construction for the four wire adapters. */
+export function transportSpec(
+  effective: EffectiveModel,
+  ctx: Pick<AdapterContext, 'fetch' | 'signal'>,
+  url: string,
+  headers: Record<string, string>,
+  body: unknown,
+) {
+  return {
+    url,
+    method: 'POST' as const,
+    headers,
+    body,
+    streamIdleTimeoutMs: effective.streamIdleTimeoutMs,
+    bodyIdleTimeoutMs: effective.bodyIdleTimeoutMs,
+    connectTimeoutMs: effective.connectTimeoutMs,
+    maxEventBytes: effective.maxEventBytes,
+    maxResponseBytes: effective.maxResponseBytes,
+    retry: effective.retry,
+    provider: effective.providerId,
+    model: effective.id,
+    errors: effective.errors,
+    ...(ctx.fetch ? { fetch: ctx.fetch } : {}),
+    ...(ctx.signal ? { signal: ctx.signal } : {}),
+  };
+}
+
 export const EMPTY_USAGE: Usage = { inputTokens: 0, outputTokens: 0, cacheRead: 0, cacheWrite: 0 };
 
 export function joinUrl(baseUrl: string, path: string | undefined, fallback: string, query?: Record<string, string>): string {

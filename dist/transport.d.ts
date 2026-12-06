@@ -34,7 +34,6 @@ export declare function classifyStatus(status: number, body: string, spec: {
 /** Read a non-SSE response body with the same idle watchdog used for streams. */
 export declare function readResponseText(res: Response, spec: RequestSpec): Promise<string>;
 export declare function requestJson(spec: RequestSpec): Promise<{
-    status: number;
     text: string;
     json: unknown;
 }>;

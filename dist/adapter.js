@@ -1,3 +1,23 @@
+/** Shared POST spec construction for the four wire adapters. */
+export function transportSpec(effective, ctx, url, headers, body) {
+    return {
+        url,
+        method: 'POST',
+        headers,
+        body,
+        streamIdleTimeoutMs: effective.streamIdleTimeoutMs,
+        bodyIdleTimeoutMs: effective.bodyIdleTimeoutMs,
+        connectTimeoutMs: effective.connectTimeoutMs,
+        maxEventBytes: effective.maxEventBytes,
+        maxResponseBytes: effective.maxResponseBytes,
+        retry: effective.retry,
+        provider: effective.providerId,
+        model: effective.id,
+        errors: effective.errors,
+        ...(ctx.fetch ? { fetch: ctx.fetch } : {}),
+        ...(ctx.signal ? { signal: ctx.signal } : {}),
+    };
+}
 export const EMPTY_USAGE = { inputTokens: 0, outputTokens: 0, cacheRead: 0, cacheWrite: 0 };
 export function joinUrl(baseUrl, path, fallback, query) {
     let url = baseUrl.replace(/\/+$/, '');

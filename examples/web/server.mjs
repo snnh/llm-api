@@ -40,7 +40,39 @@ const MASK = /…|^•+$/;
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]', '::1']);
 
 function isMasked(value) {
-  return typeof value === 'string' && MASK.test(value);
+  return typeof value === 'string' &&
+    (MASK.test(value) || value.includes('%E2%80%A2') || value.includes('%E2%80%A6'));
+}
+
+function isRecord(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function restoreMaskedTree(incoming, previous, path) {
+  if (typeof incoming === 'string') {
+    if (!isMasked(incoming)) return incoming;
+    if (typeof previous === 'string' && !isMasked(previous)) return previous;
+    throw new HttpError(400, `${path} 仍是脱敏占位符，请重新填写`);
+  }
+  if (Array.isArray(incoming)) {
+    const old = Array.isArray(previous) ? previous : [];
+    return incoming.map((item, index) => restoreMaskedTree(item, old[index], `${path}[${index}]`));
+  }
+  if (isRecord(incoming)) {
+    const old = isRecord(previous) ? previous : undefined;
+    return Object.fromEntries(Object.entries(incoming).map(([key, value]) => [
+      key,
+      restoreMaskedTree(value, old?.[key], `${path}.${key}`),
+    ]));
+  }
+  return incoming;
+}
+
+function hasMaskedTree(value) {
+  if (isMasked(value)) return true;
+  if (Array.isArray(value)) return value.some(hasMaskedTree);
+  if (isRecord(value)) return Object.values(value).some(hasMaskedTree);
+  return false;
 }
 
 function hostnameOf(hostHeader) {
@@ -57,6 +89,17 @@ function restoreSecrets(current, candidate) {
     throw new HttpError(400, 'config 必须是对象');
   }
   const next = structuredClone(candidate);
+  if (!Array.isArray(next.providers)) throw new HttpError(400, 'providers 必须是数组');
+  for (const [index, provider] of next.providers.entries()) {
+    if (!isRecord(provider)) throw new HttpError(400, `providers[${index}] 必须是对象`);
+  }
+  for (const section of ['families', 'models']) {
+    if (next[section] === undefined) continue;
+    if (!Array.isArray(next[section])) throw new HttpError(400, `${section} 必须是数组`);
+    for (const [index, entry] of next[section].entries()) {
+      if (!isRecord(entry)) throw new HttpError(400, `${section}[${index}] 必须是对象`);
+    }
+  }
   const previousProviders = (current.providers ?? []).map((item, index) => ({ item, index }));
   const used = new Set();
 
@@ -80,10 +123,39 @@ function restoreSecrets(current, candidate) {
     return byIndex && !used.has(index) ? byIndex : undefined;
   }
 
+  function restoreEntrySecrets(section) {
+    const currentEntries = Array.isArray(current[section]) ? current[section] : [];
+    for (const [index, entry] of (next[section] ?? []).entries()) {
+      const old = currentEntries.find((item) => item.id === entry.id);
+      if (isMasked(entry.baseUrl)) {
+        if (typeof old?.baseUrl === 'string' && !isMasked(old.baseUrl)) entry.baseUrl = old.baseUrl;
+        else throw new HttpError(400, `${section}[${index}].baseUrl 仍是脱敏占位符，请重新填写`);
+      }
+      for (const key of ['extraBody', 'toolFields', 'messageFields']) {
+        if (entry[key] !== undefined) {
+          entry[key] = restoreMaskedTree(entry[key], old?.[key], `${section}[${index}].${key}`);
+        }
+      }
+    }
+  }
+
   for (const [index, provider] of (next.providers ?? []).entries()) {
     const previous = previousFor(provider, index);
     if (previous) used.add(previous.index);
     const old = previous?.item;
+
+    if (isMasked(provider.baseUrl)) {
+      if (typeof old?.baseUrl === 'string' && !isMasked(old.baseUrl)) {
+        provider.baseUrl = old.baseUrl;
+      } else {
+        throw new HttpError(400, `providers[${index}].baseUrl 仍是脱敏占位符，请重新填写`);
+      }
+    }
+    for (const key of ['extraBody', 'toolFields', 'messageFields']) {
+      if (provider[key] !== undefined) {
+        provider[key] = restoreMaskedTree(provider[key], old?.[key], `providers[${index}].${key}`);
+      }
+    }
 
     // Absence/null/empty is an explicit clear; masked values restore the live secret.
     if (provider.apiKey === undefined || provider.apiKey === null || provider.apiKey === '') {
@@ -131,6 +203,9 @@ function restoreSecrets(current, candidate) {
     }
   }
 
+  restoreEntrySecrets('families');
+  restoreEntrySecrets('models');
+
   const unresolved = [];
   for (const [index, provider] of (next.providers ?? []).entries()) {
     if (isMasked(provider.apiKey)) unresolved.push(`providers[${index}].apiKey`);
@@ -139,6 +214,18 @@ function restoreSecrets(current, candidate) {
     }
     for (const [key, value] of Object.entries(provider.query ?? {})) {
       if (isMasked(value)) unresolved.push(`providers[${index}].query.${key}`);
+    }
+    if (isMasked(provider.baseUrl)) unresolved.push(`providers[${index}].baseUrl`);
+    for (const key of ['extraBody', 'toolFields', 'messageFields']) {
+      if (hasMaskedTree(provider[key])) unresolved.push(`providers[${index}].${key}`);
+    }
+  }
+  for (const section of ['families', 'models']) {
+    for (const [index, entry] of (next[section] ?? []).entries()) {
+      if (isMasked(entry.baseUrl)) unresolved.push(`${section}[${index}].baseUrl`);
+      for (const key of ['extraBody', 'toolFields', 'messageFields']) {
+        if (hasMaskedTree(entry[key])) unresolved.push(`${section}[${index}].${key}`);
+      }
     }
   }
   if (unresolved.length > 0) {
@@ -156,6 +243,55 @@ const json = (res, value, status = 200) => {
   });
   res.end(body);
 };
+
+function validateChatBody(body) {
+  if (body === null || typeof body !== 'object' || Array.isArray(body)) {
+    throw new HttpError(400, '请求体必须是对象');
+  }
+  if (typeof body.model !== 'string' || body.model.trim().length === 0) {
+    throw new HttpError(400, 'model 必须是非空字符串');
+  }
+  if (body.prompt !== undefined && typeof body.prompt !== 'string') {
+    throw new HttpError(400, 'prompt 必须是字符串');
+  }
+  if (body.system !== undefined && typeof body.system !== 'string') {
+    throw new HttpError(400, 'system 必须是字符串');
+  }
+  if (body.maxTokens !== undefined &&
+      (!Number.isSafeInteger(Number(body.maxTokens)) || Number(body.maxTokens) <= 0)) {
+    throw new HttpError(400, 'maxTokens 必须是正整数');
+  }
+  if (body.thinking !== undefined && !['enabled', 'disabled', 'adaptive'].includes(body.thinking)) {
+    throw new HttpError(400, 'thinking 不支持该值');
+  }
+}
+
+async function writeSse(res, value) {
+  if (res.destroyed || res.writableEnded) throw new Error('client closed');
+  if (res.write(`data: ${JSON.stringify(value)}\n\n`)) return;
+  await new Promise((resolve, reject) => {
+    const cleanup = () => {
+      res.off('drain', onDrain);
+      res.off('close', onClose);
+      res.off('error', onError);
+    };
+    const onDrain = () => {
+      cleanup();
+      resolve();
+    };
+    const onClose = () => {
+      cleanup();
+      reject(new Error('client closed'));
+    };
+    const onError = (error) => {
+      cleanup();
+      reject(error);
+    };
+    res.once('drain', onDrain);
+    res.once('close', onClose);
+    res.once('error', onError);
+  });
+}
 
 async function readBody(req) {
   const contentType = String(req.headers['content-type'] ?? '').toLowerCase();
@@ -280,13 +416,9 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === 'POST' && url.pathname === '/api/chat') {
       const body = await readBody(req);
+      validateChatBody(body);
       const controller = new AbortController();
       res.on('close', () => controller.abort());
-      res.writeHead(200, {
-        'content-type': 'text/event-stream; charset=utf-8',
-        'cache-control': 'no-cache',
-        connection: 'keep-alive',
-      });
       const request = {
         model: body.model,
         ...(body.system ? { system: body.system } : {}),
@@ -295,14 +427,21 @@ const server = http.createServer(async (req, res) => {
         ...(body.thinking ? { thinking: body.thinking } : {}),
         signal: controller.signal,
       };
+      const events = llm.chatStream(request);
+      res.writeHead(200, {
+        'content-type': 'text/event-stream; charset=utf-8',
+        'cache-control': 'no-cache',
+        connection: 'keep-alive',
+      });
       try {
-        for await (const event of llm.chatStream(request)) {
-          res.write(`data: ${JSON.stringify(event)}\n\n`);
-        }
+        for await (const event of events) await writeSse(res, event);
       } catch (error) {
-        res.write(`data: ${JSON.stringify({ type: 'error', error: { code: error.code, message: error.message } })}\n\n`);
+        if (!res.destroyed && !res.writableEnded) {
+          await writeSse(res, { type: 'error', error: { code: error.code, message: error.message } }).catch(() => {});
+        }
+      } finally {
+        if (!res.writableEnded) res.end();
       }
-      res.end();
       return;
     }
     res.writeHead(404).end('not found');

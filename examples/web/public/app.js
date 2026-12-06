@@ -53,7 +53,7 @@ function renderModels(state) {
   for (const provider of state.providers) {
     const option = document.createElement('option');
     option.value = provider.id;
-    option.textContent = `${provider.id} · ${provider.interfaceType}`;
+    option.textContent = `${provider.displayName ? `${provider.displayName} · ` : ''}${provider.id} · ${provider.interfaceType}`;
     select.append(option);
   }
   if (!state.models.length) {
@@ -203,6 +203,12 @@ $('send').addEventListener('click', async () => {
     ...($('chat-max').value ? { maxTokens: Number($('chat-max').value) } : {}),
   };
   const response = await fetch('/api/chat', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload) });
+  if (!response.ok) {
+    let message = `HTTP ${response.status}`;
+    try { message = (await response.json()).error ?? message; } catch { /* non-JSON error */ }
+    appendLog(`[error] ${message}\n`, 'state-error');
+    return;
+  }
   if (!response.body) return;
   const reader = response.body.getReader();
   const decoder = new TextDecoder();

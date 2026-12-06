@@ -7,8 +7,7 @@ import { responsesAdapter } from "./responses.js";
 import { selectArray, selectPath } from "./paths.js";
 import { buildHeaders, PROTECTED_BODY_KEYS, resolveApiKey, isPresent } from "./params.js";
 import { requestJson } from "./transport.js";
-import { joinUrl, num, obj, errorEnvelope, parseBase64DataUrl, str } from "./adapter.js";
-const EMPTY_USAGE = { inputTokens: 0, outputTokens: 0, cacheRead: 0, cacheWrite: 0 };
+import { EMPTY_USAGE, joinUrl, num, obj, errorEnvelope, parseBase64DataUrl, str } from "./adapter.js";
 const ENDPOINT_CORE_KEYS = {
     embed: new Set(['model', 'input', 'dimensions']),
     rerank: new Set(['model', 'query', 'documents', 'top_n']),
@@ -622,17 +621,41 @@ export function createLLM(input, opts = {}) {
     const discovered = new Map();
     const active = new Map();
     const waiting = new Map();
+    const limits = new Map();
     const stats = new Map();
     function statsFor(provider) {
         const current = stats.get(provider) ?? { active: 0, queued: 0, peak: 0 };
         stats.set(provider, current);
         return current;
     }
-    async function acquire(provider, limit, signal) {
-        if (!limit || limit <= 0)
+    function wakeWaiters(provider) {
+        const queue = waiting.get(provider);
+        if (!queue?.length)
             return;
+        waiting.delete(provider);
+        for (const wake of queue)
+            wake();
+    }
+    function syncConcurrencyLimits(next) {
+        limits.clear();
+        for (const provider of next.providers()) {
+            limits.set(provider.id, next.providerEffective(provider.id).maxConcurrent);
+        }
+        // A raised limit has spare capacity now; requeued waiters re-check the
+        // current limit and can acquire without waiting for an in-flight release.
+        for (const provider of [...waiting.keys()])
+            wakeWaiters(provider);
+    }
+    async function acquire(provider, limit, signal) {
+        if (!limits.has(provider))
+            limits.set(provider, limit);
         const counters = statsFor(provider);
-        while ((active.get(provider) ?? 0) >= limit) {
+        for (;;) {
+            const currentLimit = limits.get(provider);
+            if (!currentLimit || currentLimit <= 0)
+                break;
+            if ((active.get(provider) ?? 0) < currentLimit)
+                break;
             if (signal?.aborted)
                 throw new LLMError('ABORTED', '请求在排队时已取消');
             counters.queued += 1;
@@ -648,7 +671,7 @@ export function createLLM(input, opts = {}) {
                         const index = queue.indexOf(entry);
                         if (index >= 0)
                             queue.splice(index, 1);
-                        if (queue.length === 0)
+                        if (queue.length === 0 && waiting.get(provider) === queue)
                             waiting.delete(provider);
                         reject(new LLMError('ABORTED', '请求在排队时已取消'));
                     };
@@ -677,7 +700,11 @@ export function createLLM(input, opts = {}) {
         active.set(provider, next);
         const counters = statsFor(provider);
         counters.active = next;
-        waiting.get(provider)?.shift()?.();
+        const queue = waiting.get(provider);
+        const wake = queue?.shift();
+        if (queue && queue.length === 0 && waiting.get(provider) === queue)
+            waiting.delete(provider);
+        wake?.();
     }
     function entryIdOf(path, candidate) {
         const match = /^(providers|families|models)\[([^\]]+)\]/.exec(path);
@@ -1195,6 +1222,7 @@ export function createLLM(input, opts = {}) {
                 return { ok: false, changed: [], diagnostics };
             config = parsedConfig.config;
             state = candidateState;
+            syncConcurrencyLimits(candidateState);
             discovered.clear();
             const event = { providers: [], families: [], models: [], global: [] };
             for (const item of delta) {

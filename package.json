@@ -8,7 +8,9 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
-    }
+    },
+    "./presets/*": "./presets/*",
+    "./package.json": "./package.json"
   },
   "files": [
     "dist",
@@ -28,8 +30,9 @@
     "typecheck": "tsc --noEmit",
     "example": "node examples/basic.mjs",
     "web": "node examples/web/server.mjs",
-    "build": "tsc -p tsconfig.build.json",
-    "prepare": "tsc -p tsconfig.build.json"
+    "clean": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\"",
+    "build": "npm run clean && tsc -p tsconfig.build.json",
+    "prepare": "npm run build"
   },
   "dependencies": {
     "eventsource-parser": "^4.1.3",

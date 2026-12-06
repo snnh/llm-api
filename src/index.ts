@@ -14,7 +14,7 @@ import { responsesAdapter } from './responses.ts';
 import { selectArray, selectPath } from './paths.ts';
 import { buildHeaders, PROTECTED_BODY_KEYS, resolveApiKey, isPresent } from './params.ts';
 import { requestJson } from './transport.ts';
-import { joinUrl, num, obj, errorEnvelope, parseBase64DataUrl, str } from './adapter.ts';
+import { EMPTY_USAGE, joinUrl, num, obj, errorEnvelope, parseBase64DataUrl, str } from './adapter.ts';
 import type {
   ApplyResult,
   ChangeEvent,
@@ -44,7 +44,6 @@ import type {
   ConcurrencyStats,
 } from './types.ts';
 
-const EMPTY_USAGE: Usage = { inputTokens: 0, outputTokens: 0, cacheRead: 0, cacheWrite: 0 };
 
 const ENDPOINT_CORE_KEYS = {
   embed: new Set(['model', 'input', 'dimensions']),
@@ -602,6 +601,7 @@ export function createLLM(input: LLMConfig | unknown, opts: CreateOptions = {}):
   const discovered = new Map<string, ModelCandidate[]>();
   const active = new Map<string, number>();
   const waiting = new Map<string, (() => void)[]>();
+  const limits = new Map<string, number | undefined>();
   const stats = new Map<string, ConcurrencyStats>();
 
   function statsFor(provider: string): ConcurrencyStats {
@@ -610,10 +610,30 @@ export function createLLM(input: LLMConfig | unknown, opts: CreateOptions = {}):
     return current;
   }
 
+  function wakeWaiters(provider: string): void {
+    const queue = waiting.get(provider);
+    if (!queue?.length) return;
+    waiting.delete(provider);
+    for (const wake of queue) wake();
+  }
+
+  function syncConcurrencyLimits(next: ConfigState): void {
+    limits.clear();
+    for (const provider of next.providers()) {
+      limits.set(provider.id, next.providerEffective(provider.id).maxConcurrent);
+    }
+    // A raised limit has spare capacity now; requeued waiters re-check the
+    // current limit and can acquire without waiting for an in-flight release.
+    for (const provider of [...waiting.keys()]) wakeWaiters(provider);
+  }
+
   async function acquire(provider: string, limit: number | undefined, signal?: AbortSignal): Promise<void> {
-    if (!limit || limit <= 0) return;
+    if (!limits.has(provider)) limits.set(provider, limit);
     const counters = statsFor(provider);
-    while ((active.get(provider) ?? 0) >= limit) {
+    for (;;) {
+      const currentLimit = limits.get(provider);
+      if (!currentLimit || currentLimit <= 0) break;
+      if ((active.get(provider) ?? 0) < currentLimit) break;
       if (signal?.aborted) throw new LLMError('ABORTED', '请求在排队时已取消');
       counters.queued += 1;
       let queued = false;
@@ -627,7 +647,7 @@ export function createLLM(input: LLMConfig | unknown, opts: CreateOptions = {}):
           const onAbort = (): void => {
             const index = queue.indexOf(entry);
             if (index >= 0) queue.splice(index, 1);
-            if (queue.length === 0) waiting.delete(provider);
+            if (queue.length === 0 && waiting.get(provider) === queue) waiting.delete(provider);
             reject(new LLMError('ABORTED', '请求在排队时已取消'));
           };
           queue.push(entry);
@@ -652,7 +672,10 @@ export function createLLM(input: LLMConfig | unknown, opts: CreateOptions = {}):
     active.set(provider, next);
     const counters = statsFor(provider);
     counters.active = next;
-    waiting.get(provider)?.shift()?.();
+    const queue = waiting.get(provider);
+    const wake = queue?.shift();
+    if (queue && queue.length === 0 && waiting.get(provider) === queue) waiting.delete(provider);
+    wake?.();
   }
 
   function entryIdOf(path: string, candidate: LLMConfig): string | undefined {
@@ -1179,6 +1202,7 @@ export function createLLM(input: LLMConfig | unknown, opts: CreateOptions = {}):
       if (blocking.length > 0) return { ok: false, changed: [], diagnostics };
       config = parsedConfig.config;
       state = candidateState;
+      syncConcurrencyLimits(candidateState);
       discovered.clear();
       const event: ChangeEvent = { providers: [], families: [], models: [], global: [] };
       for (const item of delta) {

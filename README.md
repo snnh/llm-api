@@ -50,7 +50,10 @@ const result = await llm.chat({
   messages: [{ role: 'user', content: '你好' }],
 });
 
-for await (const event of llm.chatStream({ model: 'deepseek-reasoner', messages: [] })) {
+for await (const event of llm.chatStream({
+  model: 'deepseek-reasoner',
+  messages: [{ role: 'user', content: '讲个笑话' }],
+})) {
   if (event.type === 'text_delta') process.stdout.write(event.text);
 }
 ```
@@ -64,7 +67,7 @@ for await (const event of llm.chatStream({ model: 'deepseek-reasoner', messages:
 | `models[]` | 单个模型的差异 | `upstream`、`aliases`、`interfaceType`、`capabilities`、`defaults` 等 |
 
 解析顺序：`model > family > provider`。`models` 是可选的补丁：标量替换、映射字段按 key 合并、`null` 删除。
-顶层 `defaults` 提供生产环境可调的兜底项：`caching`、`connectTimeoutMs`、`streamIdleTimeoutMs`、`bodyIdleTimeoutMs`（非流式响应体空闲，默认跟随 `streamIdleTimeoutMs`）、`maxEventBytes`（单个 SSE 事件，默认 8 MiB）、`maxResponseBytes`（非流式响应体，默认 64 MiB）、`maxConcurrent`（默认不限制）、`maxBufferedEvents`（流式事件缓冲，默认 100000，0 表示不限制）、`contextWindow`（默认 256000）、`maxOutput`（默认 65536）和 `retry`。provider 上的 `connectTimeoutMs` / `streamIdleTimeoutMs` / `bodyIdleTimeoutMs` / `maxEventBytes` / `maxResponseBytes` / `maxConcurrent` / `maxBufferedEvents` / `retry` 可逐端点覆盖全局值；模型和家族仍可覆盖 `contextWindow` / `maxOutput`。
+顶层 `defaults` 提供生产环境可调的兜底项：`caching`、`connectTimeoutMs`、`streamIdleTimeoutMs`、`bodyIdleTimeoutMs`（非流式响应体空闲，默认跟随 `streamIdleTimeoutMs`）、`maxEventBytes`（单个 SSE 事件，默认 8 MiB）、`maxResponseBytes`（非流式响应体，默认 64 MiB）、`maxConcurrent`（默认不限制）、`maxBufferedEvents`（流式事件缓冲，默认 100000，0 表示不限制）、`contextWindow`（默认 256000）、`maxOutput`（默认 65536）和 `retry`。provider 上的 `connectTimeoutMs` / `streamIdleTimeoutMs` / `bodyIdleTimeoutMs` / `maxEventBytes` / `maxResponseBytes` / `maxConcurrent` / `maxBufferedEvents` / `retry` 可逐端点覆盖全局值；模型和家族仍可覆盖 `contextWindow` / `maxOutput`。`retry.maxAttempts` 是**包含首次请求的总尝试次数**（`1` 表示不重试，默认 `3`）。
 
 
 能力声明（`capabilities`）：`modalities`、`videoQuality`、`tools`、`thinking`、`thinkingStyle`（沿用 openwebcode 六值）、`effort`（仅 UI 提示，不映射）、`unsupportedParams`（模型可能拒绝的请求字段，仅建议）、`reasoningContent`、`outputConfigEffort`（Anthropic：thinking 形态也发 `output_config.effort`）、`deferLoading`、`parallelToolCalls`、`responsesEncryptedReplay`。默认按声明校验：`modalities` 声明后带未列出的图片/视频、思考模式不在列表会报错；`unsupportedParams` 不拦截——参数原样下发，上游错误原样返回。
@@ -321,15 +324,15 @@ pnpm web        # http://127.0.0.1:8788
 # 或指定配置：node examples/web/server.mjs --config path/to/config.yaml --port 8788
 ```
 
-三块页面：配置（JSON 编辑 + 校验路径 + 应用 + 写回 + 脱敏）、模型（声明列表 + 家族回退 + 端点发现/加入草稿）、对话（流式 text/thinking/tool/usage）。网页由 `describe()` 拿脱敏配置，保存时服务端把掩码密钥还原，不会写坏文件；provider id 重命名时密钥按 id → 端点 → 原位置恢复，无法恢复的占位符直接拒绝写盘，删除 `apiKey` 视为显式清除。`/api/*` 只接受 Host 为 `127.0.0.1` / `localhost` / `[::1]` 的同源请求。
-写配置的接口要求 `application/json` 和 `{ config }`，非 JSON / 非法 JSON / 缺少 config / 超大 body 分别返回 `415` / `400` / `400` / `413`；`/api/save` 先应用再写回，失败时不落盘。
+三块页面：配置（JSON 编辑 + 校验路径 + 应用 + 写回 + 脱敏）、模型（声明列表 + 家族回退 + 端点发现/加入草稿）、对话（流式 text/thinking/tool/usage）。网页由 `describe()` 拿脱敏配置，保存时服务端把掩码密钥还原（含 `baseUrl` 的 userinfo/敏感 query、provider/family/model 的 `extraBody` 等嵌套值），不会写坏文件；provider id 重命名时密钥按 id → 端点 → 原位置恢复，无法恢复的占位符直接拒绝写盘，删除 `apiKey` 视为显式清除。`/api/*` 只接受 Host 为 `127.0.0.1` / `localhost` / `[::1]` 的同源请求。
+写配置的接口要求 `application/json` 和 `{ config }`，非 JSON / 非法 JSON / 缺少 config / 超大 body 分别返回 `415` / `400` / `400` / `413`；`/api/save` 先应用再写回，失败时不落盘。`/api/chat` 在写 200/SSE 响应头前校验请求体，并对 SSE 写入施加背压，避免浏览器慢读时无限堆积。
 
 ## 示例与测试
 
 ```sh
 export DEEPSEEK_API_KEY=...
 pnpm example    # 流式打印，展示生效模型视图
-pnpm test       # 138 个契约测试（node:test + 本地 mock 上游）
+pnpm test       # 145 个契约测试（node:test + 本地 mock 上游）
 # CI 会同时执行 typecheck、test 和 npm pack --dry-run
 # 发布包包含 source map / declaration map，并保留 src/ 供映射回源码
 node --test tests/dialects.test.mjs   # 国内模型方言矩阵：只改配置

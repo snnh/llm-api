@@ -50,6 +50,7 @@ export interface AuthConfig {
 }
 
 export interface RetryPolicy {
+  /** Total attempts including the initial request; 1 disables retries. */
   maxAttempts?: number;
   statuses?: number[];
 }
@@ -460,6 +461,7 @@ export interface ModelView {
 
 export interface ProviderView {
   id: string;
+  displayName?: string;
   interfaceType: InterfaceType;
   baseUrl?: string;
   /** Disabled entries stay visible so they can be repaired; this alone is not a config error. */

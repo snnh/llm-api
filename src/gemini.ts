@@ -1,6 +1,7 @@
 import { LLMError } from './errors.ts';
 import {
   EMPTY_USAGE,
+  transportSpec,
   errorEnvelope,
   joinUrl,
   num,
@@ -519,22 +520,7 @@ export const geminiAdapter: Adapter = {
     const headers = buildHeaders(effective, apiKey, request.headers);
     const url = requestUrl(effective, stream);
     const body = request.rawBody ?? buildBody(ctx);
-    const spec = {
-      url,
-      headers,
-      body,
-      streamIdleTimeoutMs: effective.streamIdleTimeoutMs,
-      bodyIdleTimeoutMs: effective.bodyIdleTimeoutMs,
-      connectTimeoutMs: effective.connectTimeoutMs,
-      maxEventBytes: effective.maxEventBytes,
-      maxResponseBytes: effective.maxResponseBytes,
-      retry: effective.retry,
-      provider: effective.providerId,
-      model: effective.id,
-      errors: effective.errors,
-      ...(ctx.fetch ? { fetch: ctx.fetch } : {}),
-      ...(ctx.signal ? { signal: ctx.signal } : {}),
-    };
+    const spec = transportSpec(effective, ctx, url, headers, body);
 
     if (!stream) {
       const { json, text } = await requestJson(spec);

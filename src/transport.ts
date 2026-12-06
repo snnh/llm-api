@@ -116,7 +116,11 @@ async function fetchOnce(spec: RequestSpec, extraSignals: AbortSignal[] = []): P
     ...extraSignals,
   ];
   const combined = AbortSignal.any(signals);
-  const timer = setTimeout(() => connect.abort(new Error('connect timeout')), spec.connectTimeoutMs);
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    connect.abort(new Error('connect timeout'));
+  }, spec.connectTimeoutMs);
   try {
     return await (spec.fetch ?? fetch)(spec.url, {
       method: spec.method ?? 'POST',
@@ -135,7 +139,7 @@ async function fetchOnce(spec: RequestSpec, extraSignals: AbortSignal[] = []): P
         cause,
       });
     }
-    if (cause instanceof Error && cause.name === 'AbortError') {
+    if (timedOut || (cause instanceof Error && cause.name === 'AbortError')) {
       throw new LLMError('TRANSPORT', `连接超时（${spec.connectTimeoutMs}ms）`, {
         ...(spec.provider ? { provider: spec.provider } : {}),
         ...(spec.model ? { model: spec.model } : {}),
@@ -152,12 +156,14 @@ async function fetchOnce(spec: RequestSpec, extraSignals: AbortSignal[] = []): P
   }
 }
 
-async function open(spec: RequestSpec, readBody: boolean, extraSignals: AbortSignal[] = []): Promise<Response> {
+async function open(spec: RequestSpec, extraSignals: AbortSignal[] = []): Promise<Response> {
   let attempt = 0;
   for (;;) {
     const res = await fetchOnce(spec, extraSignals);
     if (res.ok) return res;
-    const retryable = spec.retry.statuses.includes(res.status) && attempt < spec.retry.maxAttempts;
+    // maxAttempts counts the initial request: 1 means no retries.
+    const retryable = spec.retry.statuses.includes(res.status) &&
+      attempt + 1 < Math.max(1, spec.retry.maxAttempts);
     if (retryable) {
       const wait = retryAfterMs(res) ?? backoffMs(attempt);
       await res.body?.cancel().catch(() => {});
@@ -165,7 +171,7 @@ async function open(spec: RequestSpec, readBody: boolean, extraSignals: AbortSig
       attempt += 1;
       continue;
     }
-    const text = readBody ? await readResponseTextWithTimeout(res, spec).catch(() => '') : '';
+    const text = await readResponseTextWithTimeout(res, spec).catch(() => '');
     throw classifyStatus(res.status, text, { ...spec, retryAfterMs: retryAfterMs(res) });
   }
 }
@@ -241,8 +247,8 @@ export async function readResponseText(res: Response, spec: RequestSpec): Promis
   return readResponseTextWithTimeout(res, spec);
 }
 
-export async function requestJson(spec: RequestSpec): Promise<{ status: number; text: string; json: unknown }> {
-  const res = await open(spec, true);
+export async function requestJson(spec: RequestSpec): Promise<{ text: string; json: unknown }> {
+  const res = await open(spec);
   const text = await readResponseTextWithTimeout(res, spec);
   let json: unknown;
   try {
@@ -250,7 +256,7 @@ export async function requestJson(spec: RequestSpec): Promise<{ status: number; 
   } catch (cause) {
     throw new LLMError('TRANSPORT', '响应不是 JSON', { ...spec, cause });
   }
-  return { status: res.status, text, json };
+  return { text, json };
 }
 
 export interface StreamHandle {
@@ -267,7 +273,7 @@ export interface StreamHandle {
 
 export async function openStream(spec: RequestSpec): Promise<StreamHandle> {
   const local = new AbortController();
-  const response = await open(spec, true, [local.signal]);
+  const response = await open(spec, [local.signal]);
   const timeoutMs = spec.streamIdleTimeoutMs;
   let idleTimer: NodeJS.Timeout | undefined;
   let lastEventAt = Date.now();

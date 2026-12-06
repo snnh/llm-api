@@ -34,27 +34,27 @@ const idSchema = z.string().regex(/^[A-Za-z0-9._-]{1,64}$/, 'id 只能包含字�
 
 const capabilities = z
   .object({
-    modalities: z.array(z.enum(['text', 'image', 'video'])).optional(),
-    videoQuality: z.record(z.string(), z.string()).optional(),
-    tools: z.boolean().optional(),
-    effort: z.array(z.string()).or(z.literal(false)).optional(),
-    unsupportedParams: z.array(z.string()).optional(),
-    thinking: z.array(z.enum(['enabled', 'disabled', 'adaptive'])).optional(),
-    thinkingStyle: thinkingStyle.optional(),
-    reasoningContent: z.boolean().optional(),
-    outputConfigEffort: z.boolean().optional(),
-    responsesEncryptedReplay: z.boolean().optional(),
-    deferLoading: z.boolean().optional(),
-    parallelToolCalls: z.boolean().optional(),
+    modalities: z.array(z.enum(['text', 'image', 'video'])).nullable().optional(),
+    videoQuality: z.record(z.string(), z.string()).nullable().optional(),
+    tools: z.boolean().nullable().optional(),
+    effort: z.array(z.string()).or(z.literal(false)).nullable().optional(),
+    unsupportedParams: z.array(z.string()).nullable().optional(),
+    thinking: z.array(z.enum(['enabled', 'disabled', 'adaptive'])).nullable().optional(),
+    thinkingStyle: thinkingStyle.nullable().optional(),
+    reasoningContent: z.boolean().nullable().optional(),
+    outputConfigEffort: z.boolean().nullable().optional(),
+    responsesEncryptedReplay: z.boolean().nullable().optional(),
+    deferLoading: z.boolean().nullable().optional(),
+    parallelToolCalls: z.boolean().nullable().optional(),
   })
   .loose();
 
 const defaults = z
   .object({
-    temperature: z.number().optional(),
-    topP: z.number().optional(),
-    topK: z.number().optional(),
-    maxTokens: z.number().int().positive().optional(),
+    temperature: z.number().nullable().optional(),
+    topP: z.number().nullable().optional(),
+    topK: z.number().nullable().optional(),
+    maxTokens: z.number().int().positive().nullable().optional(),
   })
   .loose();
 
@@ -68,7 +68,7 @@ const compat = z
   .loose();
 
 const retry = z
-  .object({ maxAttempts: z.number().int().min(0).optional(), statuses: z.array(z.number().int()).optional() })
+  .object({ maxAttempts: z.number().int().min(1).optional(), statuses: z.array(z.number().int()).optional() })
   .loose();
 
 const auth = z
@@ -97,7 +97,7 @@ const provider = z
     extraBody: stringMap.optional(),
     toolFields: stringMap.optional(),
     messageFields: stringMap.optional(),
-    fieldMap: z.record(z.string(), z.string()).optional(),
+    fieldMap: z.record(z.string(), z.string().nullable()).optional(),
     family: z.string().optional(),
     maxConcurrent: z.number().int().positive().optional(),
     maxBufferedEvents: z.number().int().nonnegative().optional(),
@@ -132,7 +132,7 @@ const family = z
     extraBody: stringMap.optional(),
     toolFields: stringMap.optional(),
     messageFields: stringMap.optional(),
-    fieldMap: z.record(z.string(), z.string()).optional(),
+    fieldMap: z.record(z.string(), z.string().nullable()).optional(),
     compat: compat.optional(),
   })
   .loose();
@@ -156,7 +156,7 @@ const model = z
     extraBody: stringMap.optional(),
     toolFields: stringMap.optional(),
     messageFields: stringMap.optional(),
-    fieldMap: z.record(z.string(), z.string()).optional(),
+    fieldMap: z.record(z.string(), z.string().nullable()).optional(),
     compat: compat.optional(),
   })
   .loose();
@@ -244,6 +244,9 @@ function unknownFieldDiagnostics(raw: Record<string, unknown>): Diagnostic[] {
       unknownFields((p as Record<string, unknown>).retry, 'retry', `providers[${i}].retry`, out);
       unknownFields((p as Record<string, unknown>).auth, 'auth', `providers[${i}].auth`, out);
       unknownFields((p as Record<string, unknown>).discover, 'discover', `providers[${i}].discover`, out);
+      unknownFields((p as Record<string, unknown>).embed, 'endpointMapping', `providers[${i}].embed`, out);
+      unknownFields((p as Record<string, unknown>).rerank, 'endpointMapping', `providers[${i}].rerank`, out);
+      unknownFields((p as Record<string, unknown>).image, 'endpointMapping', `providers[${i}].image`, out);
     }
   });
   for (const section of ['families', 'models'] as const) {
@@ -259,6 +262,9 @@ function unknownFieldDiagnostics(raw: Record<string, unknown>): Diagnostic[] {
     });
   }
   unknownFields(raw.defaults, 'globalDefaults', 'defaults', out);
+  if (raw.defaults && typeof raw.defaults === 'object' && !Array.isArray(raw.defaults)) {
+    unknownFields((raw.defaults as Record<string, unknown>).retry, 'retry', 'defaults.retry', out);
+  }
   return out;
 }
 
@@ -682,6 +688,7 @@ export class ConfigState {
       const diagnostics = this.globalDiagnostics.filter((d) => d.path.startsWith(`providers[${index}]`));
       return {
         id: p.id,
+        ...(p.displayName ? { displayName: p.displayName } : {}),
         interfaceType: p.interfaceType,
         ...(p.baseUrl ? { baseUrl: p.baseUrl } : {}),
         enabled: p.enabled !== false,
@@ -1078,24 +1085,94 @@ function maskSecret(value: string): string {
   return value.length <= 12 ? '••••••' : `${value.slice(0, 7)}…${value.slice(-4)}`;
 }
 
-const SECRET_HEADER = /authorization|api[-_]?key|token|secret|cookie/i;
+function isSecretKey(key: string): boolean {
+  const normalized = key.replace(/[-_]/g, '').toLowerCase();
+  return normalized === 'authorization' ||
+    normalized.endsWith('authorization') ||
+    normalized === 'cookie' ||
+    normalized.endsWith('cookie') ||
+    normalized === 'apikey' ||
+    normalized.endsWith('apikey') ||
+    normalized === 'accesstoken' ||
+    normalized.endsWith('accesstoken') ||
+    normalized === 'refreshtoken' ||
+    normalized.endsWith('refreshtoken') ||
+    normalized === 'token' ||
+    normalized.endsWith('token') ||
+    normalized === 'secret' ||
+    normalized.endsWith('secret') ||
+    normalized === 'password' ||
+    normalized.endsWith('password') ||
+    normalized.endsWith('passwd') ||
+    normalized.endsWith('privatekey') ||
+    normalized === 'key';
+}
 
-export function redact(value: unknown): unknown {
-  const clone = structuredClone(value) as Record<string, unknown>;
-  for (const provider of (clone.providers as Record<string, unknown>[] | undefined) ?? []) {
-    if (typeof provider.apiKey === 'string' && provider.apiKey.length > 0) provider.apiKey = maskSecret(provider.apiKey);
-    const headers = provider.headers as Record<string, string> | undefined;
-    if (headers) {
-      for (const key of Object.keys(headers)) {
-        if (SECRET_HEADER.test(key)) headers[key] = maskSecret(headers[key]);
-      }
+function redactUrl(value: string): string {
+  try {
+    const url = new URL(value);
+    let changed = false;
+    if (url.username) {
+      url.username = '••••';
+      changed = true;
     }
-    const query = provider.query as Record<string, string> | undefined;
-    if (query) {
-      for (const key of Object.keys(query)) {
-        if (/^(key|api[-_]?key|token|secret|password|auth)$/i.test(key)) query[key] = maskSecret(query[key]);
-      }
+    if (url.password) {
+      url.password = '••••';
+      changed = true;
+    }
+    for (const key of [...url.searchParams.keys()]) {
+      if (!isSecretKey(key)) continue;
+      const current = url.searchParams.get(key);
+      if (current === null) continue;
+      url.searchParams.set(key, maskSecret(current));
+      changed = true;
+    }
+    return changed ? url.toString() : value;
+  } catch {
+    return value;
+  }
+}
+
+function redactValue(value: unknown): void {
+  if (Array.isArray(value)) {
+    for (const item of value) redactValue(item);
+    return;
+  }
+  if (value === null || typeof value !== 'object') return;
+  const record = value as Record<string, unknown>;
+  for (const [key, child] of Object.entries(record)) {
+    if (typeof child === 'string') {
+      if (isSecretKey(key)) record[key] = maskSecret(child);
+      else if (key.toLowerCase() === 'baseurl') record[key] = redactUrl(child);
+    } else {
+      redactValue(child);
     }
   }
+}
+
+function redactProvider(provider: Record<string, unknown>): void {
+  if (typeof provider.apiKey === 'string' && provider.apiKey.length > 0) {
+    provider.apiKey = maskSecret(provider.apiKey);
+  }
+  redactValue(provider.headers);
+  redactValue(provider.query);
+  for (const key of ['extraBody', 'toolFields', 'messageFields']) redactValue(provider[key]);
+  if (typeof provider.baseUrl === 'string') provider.baseUrl = redactUrl(provider.baseUrl);
+}
+
+function redactEntry(entry: Record<string, unknown>): void {
+  for (const key of ['extraBody', 'toolFields', 'messageFields']) redactValue(entry[key]);
+  if (typeof entry.baseUrl === 'string') entry.baseUrl = redactUrl(entry.baseUrl);
+}
+
+export function redact(value: unknown): unknown {
+  const clone = structuredClone(value) as {
+    providers?: Record<string, unknown>[];
+    families?: Record<string, unknown>[];
+    models?: Record<string, unknown>[];
+  };
+  for (const provider of clone.providers ?? []) redactProvider(provider);
+  for (const family of clone.families ?? []) redactEntry(family);
+  for (const model of clone.models ?? []) redactEntry(model);
   return clone;
 }

@@ -94,7 +94,11 @@ async function fetchOnce(spec, extraSignals = []) {
         ...extraSignals,
     ];
     const combined = AbortSignal.any(signals);
-    const timer = setTimeout(() => connect.abort(new Error('connect timeout')), spec.connectTimeoutMs);
+    let timedOut = false;
+    const timer = setTimeout(() => {
+        timedOut = true;
+        connect.abort(new Error('connect timeout'));
+    }, spec.connectTimeoutMs);
     try {
         return await (spec.fetch ?? fetch)(spec.url, {
             method: spec.method ?? 'POST',
@@ -115,7 +119,7 @@ async function fetchOnce(spec, extraSignals = []) {
                 cause,
             });
         }
-        if (cause instanceof Error && cause.name === 'AbortError') {
+        if (timedOut || (cause instanceof Error && cause.name === 'AbortError')) {
             throw new LLMError('TRANSPORT', `连接超时（${spec.connectTimeoutMs}ms）`, {
                 ...(spec.provider ? { provider: spec.provider } : {}),
                 ...(spec.model ? { model: spec.model } : {}),
@@ -132,13 +136,15 @@ async function fetchOnce(spec, extraSignals = []) {
         clearTimeout(timer);
     }
 }
-async function open(spec, readBody, extraSignals = []) {
+async function open(spec, extraSignals = []) {
     let attempt = 0;
     for (;;) {
         const res = await fetchOnce(spec, extraSignals);
         if (res.ok)
             return res;
-        const retryable = spec.retry.statuses.includes(res.status) && attempt < spec.retry.maxAttempts;
+        // maxAttempts counts the initial request: 1 means no retries.
+        const retryable = spec.retry.statuses.includes(res.status) &&
+            attempt + 1 < Math.max(1, spec.retry.maxAttempts);
         if (retryable) {
             const wait = retryAfterMs(res) ?? backoffMs(attempt);
             await res.body?.cancel().catch(() => { });
@@ -146,7 +152,7 @@ async function open(spec, readBody, extraSignals = []) {
             attempt += 1;
             continue;
         }
-        const text = readBody ? await readResponseTextWithTimeout(res, spec).catch(() => '') : '';
+        const text = await readResponseTextWithTimeout(res, spec).catch(() => '');
         throw classifyStatus(res.status, text, { ...spec, retryAfterMs: retryAfterMs(res) });
     }
 }
@@ -232,7 +238,7 @@ export async function readResponseText(res, spec) {
     return readResponseTextWithTimeout(res, spec);
 }
 export async function requestJson(spec) {
-    const res = await open(spec, true);
+    const res = await open(spec);
     const text = await readResponseTextWithTimeout(res, spec);
     let json;
     try {
@@ -241,11 +247,11 @@ export async function requestJson(spec) {
     catch (cause) {
         throw new LLMError('TRANSPORT', '响应不是 JSON', { ...spec, cause });
     }
-    return { status: res.status, text, json };
+    return { text, json };
 }
 export async function openStream(spec) {
     const local = new AbortController();
-    const response = await open(spec, true, [local.signal]);
+    const response = await open(spec, [local.signal]);
     const timeoutMs = spec.streamIdleTimeoutMs;
     let idleTimer;
     let lastEventAt = Date.now();

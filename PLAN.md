@@ -1,6 +1,6 @@
 # LLM API 组件 — 设计计划
 
-> 状态：核心计划完成（价格统计、WebSocket mid-turn steering 等会话控制面除外），138 个契约测试通过
+> 状态：核心计划完成（价格统计、WebSocket mid-turn steering 等会话控制面除外），145 个契约测试通过
 > 参考：`snnh/openwebcode`（服务商档案模型）、`snnh/dsh-llm-service-lite`（适配器信条与失败语义）
 
 ## 1. 目标与非目标
@@ -143,7 +143,7 @@ loadConfig(path: string, opts?): LLMConfig    // .json / .yaml / .yml
 | `streamIdleTimeoutMs` | `300000` | 两个流事件之间的最大间隔 |
 | `bodyIdleTimeoutMs` | 跟随 `streamIdleTimeoutMs` | 非流式响应体的空闲上限 |
 | `connectTimeoutMs` | `30000` | 建立连接超时 |
-| `retry` | `{ maxAttempts: 3, statuses: [429,500,502,503,504] }` | 只对这些状态与 `Retry-After` 生效 |
+| `retry` | `{ maxAttempts: 3, statuses: [429,500,502,503,504] }` | 总尝试次数含首次，只对这些状态与 `Retry-After` 生效 |
 | `discover` | 按接口内置 | `{ path, readPath }`，见 5.4 |
 | `errors` | 按接口内置 | `{ "429": "QUOTA" }` 这类状态到错误码覆盖 |
 
@@ -427,7 +427,7 @@ type ErrorCode =
 
 - 只用 `fetch` + `AbortSignal`；SSE 用 `eventsource-parser` 分帧，只在数据帧上打点。
 - 超时：连接 `connectTimeoutMs`；流空闲 `streamIdleTimeoutMs`（两次事件之间）；非流式响应体空闲 `bodyIdleTimeoutMs`（默认跟随流空闲值）。
-- 重试：仅对配置的状态码，`maxAttempts` 次，指数退避并尊重 `Retry-After`；`400/401/403/404` 不重试。
+- 重试：仅对配置的状态码，最多 `maxAttempts` 次总尝试（含首次），指数退避并尊重 `Retry-After`；`400/401/403/404` 不重试。
 - 快照：每次请求解析并冻结一次有效配置（端口、凭据引用、能力），中途 `apply` 不影响在途请求。
 - 凭据：每个请求解析一次 `env`（`opts.env` 优先于 `process.env`），解析不到 → `MISSING_CREDENTIAL`，绝不未认证发请求。
 - 日志：不打印密钥；`onRawEvent` 只给帧，不给请求头。
@@ -658,3 +658,8 @@ presets/
 26. **请求形状校验**：内容块、toolCalls、reasoning、toolChanges、configurationUpdates、headers、signal 等在 adapter 之前校验；畸形输入为 `INVALID_REQUEST`，不再被事件管道包装成 `TRANSPORT`。`extra` 对 embed/rerank/image 也不允许覆盖核心字段。
 27. **Responses 多 reasoning**：`thinking.items` 保存全部 reasoning item，按输出顺序回放；`thinking.item` 保留最后一个兼容旧调用方。Responses 不支持的 stop/seed/topK/thinking 结构性拒绝，`maxTokens` 低于 16 直接报错。
 28. **端点与发现**：embed/rerank/image 只使用各自的 `path/readPath` 映射和默认路径；discover 使用 provider 级 effective 配置，未显式配置 `discover.path` 时从 `provider.path` 推导同目录 `/models`；discovered 视图复用 provider 诊断。
+29. **null 删除**：`capabilities` / `defaults` / `fieldMap` 等合并映射允许子键为 `null`，合并时删除继承值；schema 仍保持公开类型不含 null（运行时合并后不会泄漏 null）。
+30. **重试语义**：`retry.maxAttempts` 统一为包含首次请求的总尝试次数，`1` 不重试；连接超时用独立标记分类，不依赖 fetch 抛出的 `AbortError`。
+31. **并发调整**：并发上限进入可变 `limits` 表；`apply()` 更新上限后唤醒全部等待者，等待者重新读取当前上限，修复提高 `maxConcurrent` 后旧请求继续排队的问题。
+32. **脱敏**：`describe()` 递归处理 `extraBody` 等嵌套秘密，并对 `baseUrl` 的 userinfo / 敏感 query 参数脱敏；`apiKeyEnv` 等引用名保留可编辑。
+33. **发布与 CI**：构建先 clean；CI 在 build 后校验 `dist` 已同步；presets 通过 `./presets/*` 子路径导出；strict 模式补齐 endpoint mapping 与 `defaults.retry` 的未知字段诊断。

@@ -201,15 +201,36 @@ test('web API rejects malformed, missing and oversized config payloads', async (
   });
   assert.equal(missing.status, 400);
 
+  const badShape = await fetch(`${base}/api/apply`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', origin: base },
+    body: JSON.stringify({ config: { version: 1, providers: {} } }),
+  });
+  assert.equal(badShape.status, 400);
+
   const oversized = await fetch(`${base}/api/validate`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', origin: base },
     body: JSON.stringify({ config: { padding: 'x'.repeat(512) } }),
   });
   assert.equal(oversized.status, 413);
+
+  const badChat = await fetch(`${base}/api/chat`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', origin: base },
+    body: JSON.stringify({ prompt: 'missing model' }),
+  });
+  assert.equal(badChat.status, 400);
+
+  const badChatMax = await fetch(`${base}/api/chat`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', origin: base },
+    body: JSON.stringify({ model: 'chat-1', prompt: 'x', maxTokens: 0 }),
+  });
+  assert.equal(badChatMax.status, 400);
 });
 
-test('web save restores masked API keys, headers and query secrets', async (t) => {
+test('web save restores masked API, query, URL and nested secrets', async (t) => {
   const dir = mkdtempSync(path.join(tmpdir(), 'llm-api-web-secrets-'));
   const configPath = path.join(dir, 'config.json');
   const original = {
@@ -217,10 +238,24 @@ test('web save restores masked API keys, headers and query secrets', async (t) =
     providers: [{
       id: 'mock',
       interfaceType: 'openai-chat-completions',
-      baseUrl: 'http://127.0.0.1:1',
+      baseUrl: 'http://user:pass@127.0.0.1:1/v1?access_token=sk-url-secret',
       apiKey: 'sk-real-secret-value-1234',
       headers: { authorization: 'Bearer real-header-secret', 'x-keep': 'plain' },
       query: { key: 'real-query-secret' },
+      extraBody: { nested: { access_token: 'sk-extra-secret' } },
+    }],
+    families: [{
+      id: 'fam',
+      match: ['x-'],
+      provider: 'mock',
+      baseUrl: 'http://user:pass@127.0.0.1:1/v1?token=sk-family-url-secret',
+      extraBody: { nested: { access_token: 'sk-family-secret' } },
+    }],
+    models: [{
+      id: 'x-1',
+      provider: 'mock',
+      family: 'fam',
+      extraBody: { nested: { access_token: 'sk-model-secret' } },
     }],
   };
   writeFileSync(configPath, JSON.stringify(original));
@@ -253,6 +288,12 @@ test('web save restores masked API keys, headers and query secrets', async (t) =
   assert.equal(written.headers.authorization, original.providers[0].headers.authorization);
   assert.equal(written.headers['x-keep'], 'plain');
   assert.equal(written.query.key, original.providers[0].query.key);
+  assert.equal(written.baseUrl, original.providers[0].baseUrl);
+  assert.equal(written.extraBody.nested.access_token, 'sk-extra-secret');
+  const writtenConfig = JSON.parse(readFileSync(configPath, 'utf8'));
+  assert.equal(writtenConfig.families[0].baseUrl, original.families[0].baseUrl);
+  assert.equal(writtenConfig.families[0].extraBody.nested.access_token, 'sk-family-secret');
+  assert.equal(writtenConfig.models[0].extraBody.nested.access_token, 'sk-model-secret');
 
   // Renaming a provider must not persist the masked placeholder as a real key.
   const renamedState = await (await fetch(`${base}/api/state`)).json();
@@ -269,6 +310,12 @@ test('web save restores masked API keys, headers and query secrets', async (t) =
   assert.equal(renamed.apiKey, original.providers[0].apiKey);
   assert.equal(renamed.headers.authorization, original.providers[0].headers.authorization);
   assert.equal(renamed.query.key, original.providers[0].query.key);
+  assert.equal(renamed.baseUrl, original.providers[0].baseUrl);
+  assert.equal(renamed.extraBody.nested.access_token, 'sk-extra-secret');
+  const renamedConfig = JSON.parse(readFileSync(configPath, 'utf8'));
+  assert.equal(renamedConfig.families[0].baseUrl, original.families[0].baseUrl);
+  assert.equal(renamedConfig.families[0].extraBody.nested.access_token, 'sk-family-secret');
+  assert.equal(renamedConfig.models[0].extraBody.nested.access_token, 'sk-model-secret');
 
   // A new provider with a pasted mask has no predecessor: reject instead of writing it.
   const currentState = await (await fetch(`${base}/api/state`)).json();

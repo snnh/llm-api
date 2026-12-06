@@ -54,7 +54,7 @@ export declare const llmConfigSchema: z.ZodObject<{
         extraBody: z.ZodOptional<z.ZodRecord<z.ZodString, z.ZodUnknown>>;
         toolFields: z.ZodOptional<z.ZodRecord<z.ZodString, z.ZodUnknown>>;
         messageFields: z.ZodOptional<z.ZodRecord<z.ZodString, z.ZodUnknown>>;
-        fieldMap: z.ZodOptional<z.ZodRecord<z.ZodString, z.ZodString>>;
+        fieldMap: z.ZodOptional<z.ZodRecord<z.ZodString, z.ZodNullable<z.ZodString>>>;
         family: z.ZodOptional<z.ZodString>;
         maxConcurrent: z.ZodOptional<z.ZodNumber>;
         maxBufferedEvents: z.ZodOptional<z.ZodNumber>;
@@ -112,39 +112,39 @@ export declare const llmConfigSchema: z.ZodObject<{
         contextWindow: z.ZodOptional<z.ZodNumber>;
         maxOutput: z.ZodOptional<z.ZodNumber>;
         defaults: z.ZodOptional<z.ZodObject<{
-            temperature: z.ZodOptional<z.ZodNumber>;
-            topP: z.ZodOptional<z.ZodNumber>;
-            topK: z.ZodOptional<z.ZodNumber>;
-            maxTokens: z.ZodOptional<z.ZodNumber>;
+            temperature: z.ZodOptional<z.ZodNullable<z.ZodNumber>>;
+            topP: z.ZodOptional<z.ZodNullable<z.ZodNumber>>;
+            topK: z.ZodOptional<z.ZodNullable<z.ZodNumber>>;
+            maxTokens: z.ZodOptional<z.ZodNullable<z.ZodNumber>>;
         }, z.core.$loose>>;
         capabilities: z.ZodOptional<z.ZodObject<{
-            modalities: z.ZodOptional<z.ZodArray<z.ZodEnum<{
+            modalities: z.ZodOptional<z.ZodNullable<z.ZodArray<z.ZodEnum<{
                 text: "text";
                 image: "image";
                 video: "video";
-            }>>>;
-            videoQuality: z.ZodOptional<z.ZodRecord<z.ZodString, z.ZodString>>;
-            tools: z.ZodOptional<z.ZodBoolean>;
-            effort: z.ZodOptional<z.ZodUnion<[z.ZodArray<z.ZodString>, z.ZodLiteral<false>]>>;
-            unsupportedParams: z.ZodOptional<z.ZodArray<z.ZodString>>;
-            thinking: z.ZodOptional<z.ZodArray<z.ZodEnum<{
+            }>>>>;
+            videoQuality: z.ZodOptional<z.ZodNullable<z.ZodRecord<z.ZodString, z.ZodString>>>;
+            tools: z.ZodOptional<z.ZodNullable<z.ZodBoolean>>;
+            effort: z.ZodOptional<z.ZodNullable<z.ZodUnion<[z.ZodArray<z.ZodString>, z.ZodLiteral<false>]>>>;
+            unsupportedParams: z.ZodOptional<z.ZodNullable<z.ZodArray<z.ZodString>>>;
+            thinking: z.ZodOptional<z.ZodNullable<z.ZodArray<z.ZodEnum<{
                 enabled: "enabled";
                 disabled: "disabled";
                 adaptive: "adaptive";
-            }>>>;
-            thinkingStyle: z.ZodOptional<z.ZodEnum<{
+            }>>>>;
+            thinkingStyle: z.ZodOptional<z.ZodNullable<z.ZodEnum<{
                 adaptive: "adaptive";
                 thinking: "thinking";
                 enable_thinking: "enable_thinking";
                 effort_only: "effort_only";
                 fixed: "fixed";
                 extended: "extended";
-            }>>;
-            reasoningContent: z.ZodOptional<z.ZodBoolean>;
-            outputConfigEffort: z.ZodOptional<z.ZodBoolean>;
-            responsesEncryptedReplay: z.ZodOptional<z.ZodBoolean>;
-            deferLoading: z.ZodOptional<z.ZodBoolean>;
-            parallelToolCalls: z.ZodOptional<z.ZodBoolean>;
+            }>>>;
+            reasoningContent: z.ZodOptional<z.ZodNullable<z.ZodBoolean>>;
+            outputConfigEffort: z.ZodOptional<z.ZodNullable<z.ZodBoolean>>;
+            responsesEncryptedReplay: z.ZodOptional<z.ZodNullable<z.ZodBoolean>>;
+            deferLoading: z.ZodOptional<z.ZodNullable<z.ZodBoolean>>;
+            parallelToolCalls: z.ZodOptional<z.ZodNullable<z.ZodBoolean>>;
         }, z.core.$loose>>;
         caching: z.ZodOptional<z.ZodEnum<{
             explicit: "explicit";
@@ -154,7 +154,7 @@ export declare const llmConfigSchema: z.ZodObject<{
         extraBody: z.ZodOptional<z.ZodRecord<z.ZodString, z.ZodUnknown>>;
         toolFields: z.ZodOptional<z.ZodRecord<z.ZodString, z.ZodUnknown>>;
         messageFields: z.ZodOptional<z.ZodRecord<z.ZodString, z.ZodUnknown>>;
-        fieldMap: z.ZodOptional<z.ZodRecord<z.ZodString, z.ZodString>>;
+        fieldMap: z.ZodOptional<z.ZodRecord<z.ZodString, z.ZodNullable<z.ZodString>>>;
         compat: z.ZodOptional<z.ZodObject<{
             systemPrompt: z.ZodOptional<z.ZodEnum<{
                 field: "field";
@@ -186,39 +186,39 @@ export declare const llmConfigSchema: z.ZodObject<{
         contextWindow: z.ZodOptional<z.ZodNumber>;
         maxOutput: z.ZodOptional<z.ZodNumber>;
         defaults: z.ZodOptional<z.ZodObject<{
-            temperature: z.ZodOptional<z.ZodNumber>;
-            topP: z.ZodOptional<z.ZodNumber>;
-            topK: z.ZodOptional<z.ZodNumber>;
-            maxTokens: z.ZodOptional<z.ZodNumber>;
+            temperature: z.ZodOptional<z.ZodNullable<z.ZodNumber>>;
+            topP: z.ZodOptional<z.ZodNullable<z.ZodNumber>>;
+            topK: z.ZodOptional<z.ZodNullable<z.ZodNumber>>;
+            maxTokens: z.ZodOptional<z.ZodNullable<z.ZodNumber>>;
         }, z.core.$loose>>;
         capabilities: z.ZodOptional<z.ZodObject<{
-            modalities: z.ZodOptional<z.ZodArray<z.ZodEnum<{
+            modalities: z.ZodOptional<z.ZodNullable<z.ZodArray<z.ZodEnum<{
                 text: "text";
                 image: "image";
                 video: "video";
-            }>>>;
-            videoQuality: z.ZodOptional<z.ZodRecord<z.ZodString, z.ZodString>>;
-            tools: z.ZodOptional<z.ZodBoolean>;
-            effort: z.ZodOptional<z.ZodUnion<[z.ZodArray<z.ZodString>, z.ZodLiteral<false>]>>;
-            unsupportedParams: z.ZodOptional<z.ZodArray<z.ZodString>>;
-            thinking: z.ZodOptional<z.ZodArray<z.ZodEnum<{
+            }>>>>;
+            videoQuality: z.ZodOptional<z.ZodNullable<z.ZodRecord<z.ZodString, z.ZodString>>>;
+            tools: z.ZodOptional<z.ZodNullable<z.ZodBoolean>>;
+            effort: z.ZodOptional<z.ZodNullable<z.ZodUnion<[z.ZodArray<z.ZodString>, z.ZodLiteral<false>]>>>;
+            unsupportedParams: z.ZodOptional<z.ZodNullable<z.ZodArray<z.ZodString>>>;
+            thinking: z.ZodOptional<z.ZodNullable<z.ZodArray<z.ZodEnum<{
                 enabled: "enabled";
                 disabled: "disabled";
                 adaptive: "adaptive";
-            }>>>;
-            thinkingStyle: z.ZodOptional<z.ZodEnum<{
+            }>>>>;
+            thinkingStyle: z.ZodOptional<z.ZodNullable<z.ZodEnum<{
                 adaptive: "adaptive";
                 thinking: "thinking";
                 enable_thinking: "enable_thinking";
                 effort_only: "effort_only";
                 fixed: "fixed";
                 extended: "extended";
-            }>>;
-            reasoningContent: z.ZodOptional<z.ZodBoolean>;
-            outputConfigEffort: z.ZodOptional<z.ZodBoolean>;
-            responsesEncryptedReplay: z.ZodOptional<z.ZodBoolean>;
-            deferLoading: z.ZodOptional<z.ZodBoolean>;
-            parallelToolCalls: z.ZodOptional<z.ZodBoolean>;
+            }>>>;
+            reasoningContent: z.ZodOptional<z.ZodNullable<z.ZodBoolean>>;
+            outputConfigEffort: z.ZodOptional<z.ZodNullable<z.ZodBoolean>>;
+            responsesEncryptedReplay: z.ZodOptional<z.ZodNullable<z.ZodBoolean>>;
+            deferLoading: z.ZodOptional<z.ZodNullable<z.ZodBoolean>>;
+            parallelToolCalls: z.ZodOptional<z.ZodNullable<z.ZodBoolean>>;
         }, z.core.$loose>>;
         caching: z.ZodOptional<z.ZodEnum<{
             explicit: "explicit";
@@ -228,7 +228,7 @@ export declare const llmConfigSchema: z.ZodObject<{
         extraBody: z.ZodOptional<z.ZodRecord<z.ZodString, z.ZodUnknown>>;
         toolFields: z.ZodOptional<z.ZodRecord<z.ZodString, z.ZodUnknown>>;
         messageFields: z.ZodOptional<z.ZodRecord<z.ZodString, z.ZodUnknown>>;
-        fieldMap: z.ZodOptional<z.ZodRecord<z.ZodString, z.ZodString>>;
+        fieldMap: z.ZodOptional<z.ZodRecord<z.ZodString, z.ZodNullable<z.ZodString>>>;
         compat: z.ZodOptional<z.ZodObject<{
             systemPrompt: z.ZodOptional<z.ZodEnum<{
                 field: "field";

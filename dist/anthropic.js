@@ -1,5 +1,5 @@
 import { LLMError } from "./errors.js";
-import { EMPTY_USAGE, errorEnvelope, joinUrl, mapStopReason, num, obj, parseBase64DataUrl, str, videoDetailOptions, } from "./adapter.js";
+import { EMPTY_USAGE, transportSpec, errorEnvelope, joinUrl, mapStopReason, num, obj, parseBase64DataUrl, str, videoDetailOptions, } from "./adapter.js";
 import { applyThinking, buildHeaders, isPresent, maxTokensValue, mergeBody, mergeMessageFields, resolveApiKey } from "./params.js";
 import { classifyStatus, openStream, readResponseText, readSse, requestJson } from "./transport.js";
 const MAX_CACHE_BREAKPOINTS = 4;
@@ -499,22 +499,7 @@ export const anthropicAdapter = {
         const body = ctx.request.rawBody
             ? { ...ctx.request.rawBody, ...(stream ? { stream: true } : {}) }
             : buildBody(ctx);
-        const spec = {
-            url,
-            headers,
-            body,
-            streamIdleTimeoutMs: effective.streamIdleTimeoutMs,
-            bodyIdleTimeoutMs: effective.bodyIdleTimeoutMs,
-            connectTimeoutMs: effective.connectTimeoutMs,
-            maxEventBytes: effective.maxEventBytes,
-            maxResponseBytes: effective.maxResponseBytes,
-            retry: effective.retry,
-            provider: effective.providerId,
-            model: effective.id,
-            errors: effective.errors,
-            ...(ctx.fetch ? { fetch: ctx.fetch } : {}),
-            ...(ctx.signal ? { signal: ctx.signal } : {}),
-        };
+        const spec = transportSpec(effective, ctx, url, headers, body);
         if (!stream) {
             const { json, text } = await requestJson(spec);
             ctx.onRawEvent?.(text);
