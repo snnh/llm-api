@@ -1,6 +1,6 @@
 # 主流模型配置（核对日期：2026-12-05）
 #
-# 覆盖：DeepSeek V4、Qwen3.8、GLM-5.3、Kimi K3、MiniMax M4 / M3.1、ERNIE 5、腾讯混元、
+# 覆盖：DeepSeek V4、Qwen3.8、GLM-5.3、Kimi K3、MiniMax M4 / M3.1、ERNIE 5.5、腾讯混元、
 #      豆包（Ark）、StepFun、OpenAI GPT-6.2 / 6 / 6.1、Anthropic Claude 5.5、Google Gemini 4/3.8、
 #      DeepSeek Chat + Responses + Anthropic Messages、MiniMax Chat + Responses + Anthropic Messages、
 #      xAI Grok 4.7、Mistral Large 4，以及 OpenRouter 聚合与本地 Ollama。
@@ -413,8 +413,8 @@ families:
       reasoningContent: true
 
   # ---------------------------------------------------------------- 百度
-  - id: ernie-5
-    match: ['ernie-5']
+  - id: ernie-5.5
+    match: ['ernie-5.5']
     provider: baidu
     contextWindow: 256000
     maxOutput: 65536

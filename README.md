@@ -476,7 +476,7 @@ llm.concurrency();              // { [providerId]: { active, queued, peak } }
 | **智谱 GLM** | `glm-5.3` / `5.2` / `5` | 1M / 128K | Anthropic 协议；5.3 思考恒开（`output_config.effort`），服务端自动缓存 |
 | **Kimi** | `kimi-k3` / `k2.6` / `k2.7` / `for-coding` | 1M、256K / 128K | k3 只收 `reasoning_effort`，支持动态工具加载 |
 | **MiniMax** | `M4`（Anthropic / OpenAI / Responses）、`M3.1-Flash` / `M3` / `M2` | 1M / 256K（M4 Anthropic 默认 128K） | M4 三线适配：Anthropic 用 `thinking: adaptive` + `output_config.effort`；OpenAI 用 `reasoning_effort` + `reasoning_content`；Responses 用 `reasoning.effort`；三线均支持视频输入 |
-| **百度** | `ernie-5` / `4.5-vl` | 256K / 64K | `thinking:{type}`，支持视频输入 |
+| **百度** | `ernie-5.5` / `4.5-vl` | 256K / 64K | `thinking:{type}`，支持视频输入 |
 | **腾讯 / 豆包 / 阶跃** | `hy3` / `hy4`、`doubao-*`、`step-*` | 256K / 64K | family 前缀匹配，具体 ID 建议用 `discover()` 获取 |
 | **OpenAI** | `gpt-6.2-astra` / `6.2-sol`、`6-astra` / `6.1-sol` / `6-luna` | 1.05M / 128K | Responses；`reasoning.effort`（6.2 仅 `low`–`max`）+ `prompt_cache_options` + 加密推理回放 + 异步工具 |
 | **Anthropic** | `opus` / `sonnet` / `haiku 5.5`、`fable 5.2` | 1M / 128K | adaptive 思考 + `output_config.effort`，显式缓存断点 |

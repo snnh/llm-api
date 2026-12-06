@@ -39,7 +39,7 @@ test('mainstream preset loads clean and resolves every flagship', () => {
     ['gemini-3.8-flash-native', 'google-native', 1000000, 65536],
     ['grok-4.7', 'xai', 500000, 65536],
     ['mistral-large-4', 'mistral', 1000000, 65536],
-    ['ernie-5.0', 'baidu', 256000, 65536],
+    ['ernie-5.5', 'baidu', 256000, 65536],
     ['hy3', 'tencent', 256000, 65536],
     ['step-3.7-flash', 'stepfun', 256000, 65536],
     ['doubao-seed-any', 'bytedance', 256000, 65536],
@@ -52,6 +52,7 @@ test('mainstream preset loads clean and resolves every flagship', () => {
     assert.equal(view.maxOutput, maxOutput, `${id} output`);
     assert.equal(view.state, 'ok', `${id} state`);
   }
+  assert.equal(llm.model('ernie-5.0'), undefined, 'ERNIE 5.0 should no longer resolve');
 });
 
 test('preset declares each vendor dialect exactly once', () => {
