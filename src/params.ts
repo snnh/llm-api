@@ -5,6 +5,32 @@ import type { ChatRequest } from './types.ts';
 export const PROTECTED_BODY_KEYS = ['model', 'messages', 'stream', 'tools', 'system', 'input', 'contents', 'systemInstruction'];
 export const CORE_BODY_KEYS = [...PROTECTED_BODY_KEYS, 'generationConfig'];
 
+/** Message fields that must be owned by the adapter, not by provider.messageFields. */
+const MESSAGE_CORE_KEYS = new Set([
+  'role', 'content', 'parts', 'type', 'id', 'name', 'input', 'output', 'call_id',
+  'tool_call_id', 'tool_calls', 'function_call', 'function_call_output', 'tool_use_id',
+  'is_error', 'cache_control', 'text', 'image_url', 'video_url', 'input_text',
+  'input_image', 'input_video', 'inlineData', 'fileData', 'functionCall', 'functionResponse',
+  'thoughtSignature', 'videoMetadata', 'mediaResolution', 'thinking', 'signature', 'data',
+  'tool', 'refusal', 'reasoning_content', 'arguments', 'status', 'summary', 'encrypted_content', 'output_config',
+  'annotations', 'audio',
+]);
+
+/**
+ * Merge configured message extras without allowing them to replace wire fields
+ * such as role/content/parts/type/call_id. Unknown fields still pass through.
+ */
+export function mergeMessageFields(
+  fields: Record<string, unknown>,
+  core: Record<string, unknown> = {},
+): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(fields)) {
+    if (!MESSAGE_CORE_KEYS.has(key)) out[key] = value;
+  }
+  return Object.assign(out, core);
+}
+
 const NORMALIZED_KEYS = new Set([
   'model', 'provider', 'system', 'systemSuffix', 'messages', 'tools', 'deferredTools', 'thinking', 'effort',
   'thinkingBudgetTokens', 'configurationUpdates', 'maxTokens', 'temperature', 'topP', 'topK', 'stop', 'seed', 'jsonMode',

@@ -55,6 +55,30 @@ test('save round-trips secrets and unknown fields, and loadConfig reads YAML and
   assert.equal(fromJson.providers[0].id, 'mock-chat');
 });
 
+test('save preserves YAML comments while patching changed fields', async () => {
+  const dir = tempDir();
+  const file = path.join(dir, 'commented.yaml');
+  writeFileSync(file, `# top comment
+version: 1
+# providers comment
+providers:
+  - id: mock-chat # id comment
+    interfaceType: openai-chat-completions
+    baseUrl: http://127.0.0.1:1
+    apiKey: sk-test # key comment
+# footer comment
+`);
+  const config = loadConfig(file);
+  config.providers[0].displayName = 'renamed';
+  await createLLM(config, { source: file }).save();
+  const text = readFileSync(file, 'utf8');
+  assert.match(text, /# top comment/);
+  assert.match(text, /# providers comment/);
+  assert.match(text, /# id comment/);
+  assert.match(text, /# key comment/);
+  assert.match(text, /displayName: renamed/);
+});
+
 test('validate reports the failing path without touching live state', () => {
   const llm = createLLM(baseConfig('http://127.0.0.1:1'));
   const diagnostics = llm.validate({

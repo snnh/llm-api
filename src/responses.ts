@@ -11,7 +11,7 @@ import {
   type AdapterContext,
   type Emit,
 } from './adapter.ts';
-import { buildHeaders, maxTokensValue, mergeBody, resolveApiKey } from './params.ts';
+import { buildHeaders, maxTokensValue, mergeBody, mergeMessageFields, resolveApiKey } from './params.ts';
 import { classifyStatus, openStream, readResponseText, readSse, requestJson, type RawEvent } from './transport.ts';
 import type { ChatRequest, ContentPart } from './types.ts';
 
@@ -71,9 +71,9 @@ function convertInput(effective: AdapterContext['effective'], request: ChatReque
   }
   for (const message of request.messages) {
     if (message.role === 'user') {
-      items.push({ role: 'user', content: inputContent(effective, message.content, 'user'), ...effective.messageFields });
+      items.push(mergeMessageFields(effective.messageFields, { role: 'user', content: inputContent(effective, message.content, 'user') }));
     } else if (message.role === 'assistant') {
-      if (message.content !== undefined) items.push({ role: 'assistant', content: inputContent(effective, message.content, 'assistant'), ...effective.messageFields });
+      if (message.content !== undefined) items.push(mergeMessageFields(effective.messageFields, { role: 'assistant', content: inputContent(effective, message.content, 'assistant') }));
       if (message.reasoning?.item) {
         items.push(message.reasoning.item);
       } else if (message.reasoning?.encrypted) {
@@ -105,7 +105,7 @@ function convertInput(effective: AdapterContext['effective'], request: ChatReque
           model: effective.id,
         });
       }
-      items.push({ role: 'system', content: inputContent(effective, message.content ?? '', 'system'), ...effective.messageFields });
+      items.push(mergeMessageFields(effective.messageFields, { role: 'system', content: inputContent(effective, message.content ?? '', 'system') }));
     } else {
       const output = typeof message.content === 'string'
         ? message.content
@@ -119,12 +119,11 @@ function convertInput(effective: AdapterContext['effective'], request: ChatReque
               model: effective.id,
             });
           });
-      items.push({
+      items.push(mergeMessageFields(effective.messageFields, {
         type: 'function_call_output',
         call_id: message.toolCallId,
         output,
-        ...effective.messageFields,
-      });
+      }));
     }
   }
   if (request.configurationUpdates?.length) {

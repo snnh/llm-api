@@ -125,6 +125,23 @@ test('Gemini non-stream maps contents, systemInstruction, generationConfig and u
   assert.equal(result.stopReason, 'end_turn');
 });
 
+test('Gemini messageFields cannot override contents role/parts', async (t) => {
+  const mock = await startMock(({ res }) => sendJson(res, {
+    candidates: [{ content: { role: 'model', parts: [{ text: 'ok' }] }, finishReason: 'STOP' }],
+    usageMetadata: { promptTokenCount: 1, candidatesTokenCount: 1 },
+  }));
+  t.after(() => mock.close());
+  const config = geminiConfig(mock.url);
+  config.providers[0].messageFields = { role: 'model', parts: [{ text: 'bad' }], type: 'bad', custom: 'kept' };
+  const llm = createLLM(config);
+  await llm.chat({ model: 'gemini-4-argon', messages: [{ role: 'user', content: 'hello' }] });
+  const content = mock.captured[0].body.contents[0];
+  assert.equal(content.role, 'user');
+  assert.deepEqual(content.parts, [{ text: 'hello' }]);
+  assert.equal(content.type, undefined);
+  assert.equal(content.custom, 'kept');
+});
+
 test('Gemini stream maps thought/text deltas, tool signature and stop reason', async (t) => {
   const mock = await startMock(({ res }) => sendSse(res, [
     { data: { candidates: [{ content: { role: 'model', parts: [{ text: 'plan', thought: true, thoughtSignature: 'think-sig' }] } }] } },

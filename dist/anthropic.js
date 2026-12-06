@@ -1,6 +1,6 @@
 import { LLMError } from "./errors.js";
 import { EMPTY_USAGE, errorEnvelope, joinUrl, mapStopReason, num, obj, parseBase64DataUrl, str, videoDetailOptions, } from "./adapter.js";
-import { applyThinking, buildHeaders, isPresent, maxTokensValue, mergeBody, resolveApiKey } from "./params.js";
+import { applyThinking, buildHeaders, isPresent, maxTokensValue, mergeBody, mergeMessageFields, resolveApiKey } from "./params.js";
 import { classifyStatus, openStream, readResponseText, readSse, requestJson } from "./transport.js";
 const MAX_CACHE_BREAKPOINTS = 4;
 function videoBlock(effective, part) {
@@ -80,7 +80,7 @@ function convertMessages(effective, request, explicitCaching, maxMessageBreakpoi
                 blocks = [{ type: 'text', text: system }, ...(blocks ?? [])];
                 system = undefined;
             }
-            out.push({ role: 'user', content: blocks, ...effective.messageFields });
+            out.push(mergeMessageFields(effective.messageFields, { role: 'user', content: blocks }));
             ids.push(message.id);
         }
         else if (message.role === 'assistant') {
@@ -121,7 +121,7 @@ function convertMessages(effective, request, explicitCaching, maxMessageBreakpoi
             // sending an empty assistant content block is invalid on the Messages wire.
             if (blocks.length === 0)
                 continue;
-            out.push({ role: 'assistant', content: blocks, ...effective.messageFields });
+            out.push(mergeMessageFields(effective.messageFields, { role: 'assistant', content: blocks }));
             ids.push(message.id);
         }
         else if (message.role === 'system') {
@@ -143,12 +143,11 @@ function convertMessages(effective, request, explicitCaching, maxMessageBreakpoi
             }
             if (blocks.length === 0 && !message.outputConfig?.effort)
                 continue;
-            out.push({
+            out.push(mergeMessageFields(effective.messageFields, {
                 role: 'system',
                 content: blocks,
                 ...(message.outputConfig?.effort ? { output_config: { effort: message.outputConfig.effort } } : {}),
-                ...effective.messageFields,
-            });
+            }));
             ids.push(message.id);
         }
         else {
@@ -169,11 +168,10 @@ function convertMessages(effective, request, explicitCaching, maxMessageBreakpoi
                 ids[pendingToolIndex] = message.id;
             }
             else {
-                out.push({
+                out.push(mergeMessageFields(effective.messageFields, {
                     role: 'user',
                     content: [block],
-                    ...effective.messageFields,
-                });
+                }));
                 ids.push(message.id);
                 pendingToolIndex = out.length - 1;
             }
@@ -299,7 +297,7 @@ function usageFrom(value, base) {
         cacheWrite: num(usage.cache_creation_input_tokens) ?? base.cacheWrite,
     };
 }
-function parseBlock(data, emit, blocks, state) {
+function parseBlock(data, emit, blocks, state, context) {
     const json = obj(data);
     const type = str(json?.type);
     if (type === 'message_start') {
@@ -370,7 +368,7 @@ function parseBlock(data, emit, blocks, state) {
                     input = obj(JSON.parse(entry.args)) ?? {};
                 }
                 catch {
-                    throw new LLMError('INVALID_REQUEST', `工具 ${entry.name} 的参数不是合法 JSON`);
+                    throw new LLMError('INVALID_REQUEST', `工具 ${entry.name} 的参数不是合法 JSON`, context);
                 }
             }
             emit({ type: 'tool_call', id: entry.id ?? 'tool_0', name: entry.name ?? '', input });
@@ -390,7 +388,7 @@ function parseBlock(data, emit, blocks, state) {
     }
     if (type === 'error') {
         const error = obj(json?.error);
-        throw new LLMError('TRANSPORT', str(error?.message) ?? '上游返回 error 事件');
+        throw new LLMError('TRANSPORT', str(error?.message) ?? '上游返回 error 事件', context);
     }
 }
 async function emitNonStream(ctx, emit, json) {
@@ -550,7 +548,10 @@ export const anthropicAdapter = {
             }
             const type = str(obj(data)?.type) ?? event.event;
             if (type)
-                parseBlock({ ...(obj(data) ?? {}), type }, emit, blocks, state);
+                parseBlock({ ...(obj(data) ?? {}), type }, emit, blocks, state, {
+                    provider: effective.providerId,
+                    model: effective.id,
+                });
             return !state.sawStreamEnd;
         };
         await readSse(handle, { ...spec }, onEvent);

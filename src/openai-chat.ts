@@ -13,7 +13,7 @@ import {
   type AdapterContext,
   type Emit,
 } from './adapter.ts';
-import { applyThinking, buildHeaders, maxTokensField, maxTokensValue, mergeBody, resolveApiKey, samplingBody } from './params.ts';
+import { applyThinking, buildHeaders, maxTokensField, maxTokensValue, mergeBody, mergeMessageFields, resolveApiKey, samplingBody } from './params.ts';
 import { classifyStatus, openStream, readResponseText, readSse, requestJson, type RawEvent } from './transport.ts';
 import type { ChatRequest, ContentPart, Usage } from './types.ts';
 
@@ -49,9 +49,9 @@ function convertMessages(effective: AdapterContext['effective'], request: ChatRe
   }
   for (const message of request.messages) {
     if (message.role === 'user') {
-      out.push({ role: 'user', content: convertContent(effective, message.content), ...effective.messageFields });
+      out.push(mergeMessageFields(effective.messageFields, { role: 'user', content: convertContent(effective, message.content) }));
     } else if (message.role === 'assistant') {
-      const entry: Record<string, unknown> = { role: 'assistant', ...effective.messageFields };
+      const entry: Record<string, unknown> = mergeMessageFields(effective.messageFields, { role: 'assistant' });
       if (message.content !== undefined) entry.content = convertContent(effective, message.content);
       if (message.reasoning?.text && effective.capabilities.reasoningContent) {
         entry[effective.fieldMap.reasoningContent ?? 'reasoning_content'] = message.reasoning.text;
@@ -71,15 +71,14 @@ function convertMessages(effective: AdapterContext['effective'], request: ChatRe
           model: effective.id,
         });
       }
-      out.push({ role: 'system', content: convertContent(effective, message.content ?? ''), ...effective.messageFields });
+      out.push(mergeMessageFields(effective.messageFields, { role: 'system', content: convertContent(effective, message.content ?? '') }));
     } else {
-      out.push({
+      out.push(mergeMessageFields(effective.messageFields, {
         role: 'tool',
         tool_call_id: message.toolCallId,
         content: typeof message.content === 'string' ? message.content : convertContent(effective, message.content),
         ...(message.isError === true ? { is_error: true } : {}),
-        ...effective.messageFields,
-      });
+      }));
     }
   }
   return out;

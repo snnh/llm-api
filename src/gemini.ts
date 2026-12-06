@@ -12,7 +12,7 @@ import {
   type AdapterContext,
   type Emit,
 } from './adapter.ts';
-import { buildHeaders, isPresent, maxTokensValue, mergeBody, resolveApiKey } from './params.ts';
+import { buildHeaders, isPresent, maxTokensValue, mergeBody, mergeMessageFields, resolveApiKey } from './params.ts';
 import { classifyStatus, openStream, readResponseText, readSse, requestJson, type RawEvent } from './transport.ts';
 import type { ChatRequest, ContentPart, Usage } from './types.ts';
 
@@ -99,7 +99,12 @@ function systemTexts(effective: AdapterContext['effective'], request: ChatReques
   return texts;
 }
 
-function toolResponse(content: string | ContentPart[], isError: boolean): Record<string, unknown> {
+interface ErrorContext {
+  provider: string;
+  model: string;
+}
+
+function toolResponse(context: ErrorContext, content: string | ContentPart[], isError: boolean): Record<string, unknown> {
   let value: unknown;
   if (typeof content === 'string') {
     const text = content;
@@ -110,7 +115,7 @@ function toolResponse(content: string | ContentPart[], isError: boolean): Record
     }
   } else {
     if (content.some((part) => part.type !== 'text')) {
-      throw new LLMError('UNSUPPORTED_FEATURE', 'Gemini functionResponse 暂不支持图片/视频结果');
+      throw new LLMError('UNSUPPORTED_FEATURE', 'Gemini functionResponse 暂不支持图片/视频结果', context);
     }
     const text = content
       .filter((part): part is Extract<ContentPart, { type: 'text' }> => part.type === 'text')
@@ -165,7 +170,10 @@ function convertMessages(effective: AdapterContext['effective'], request: ChatRe
     } else if (message.role === 'tool') {
       const name = message.name ?? toolNames.get(message.toolCallId);
       if (!name) {
-        throw new LLMError('INVALID_REQUEST', `Gemini 工具结果缺少工具名：${message.toolCallId}`);
+        throw new LLMError('INVALID_REQUEST', `Gemini 工具结果缺少工具名：${message.toolCallId}`, {
+          provider: effective.providerId,
+          model: effective.id,
+        });
       }
       const providerId = toolProviderIds.get(message.toolCallId);
       push('user', [
@@ -173,7 +181,7 @@ function convertMessages(effective: AdapterContext['effective'], request: ChatRe
           functionResponse: {
             ...(providerId ? { id: providerId } : {}),
             name,
-            response: toolResponse(message.content, message.isError === true),
+            response: toolResponse({ provider: effective.providerId, model: effective.id }, message.content, message.isError === true),
           },
         },
       ]);
@@ -187,9 +195,7 @@ function convertMessages(effective: AdapterContext['effective'], request: ChatRe
     if (firstUser) firstUser.parts.unshift(...parts);
     else contents.unshift({ role: 'user', parts });
   }
-  const fields = Object.fromEntries(
-    Object.entries(effective.messageFields).filter(([key]) => key !== 'role' && key !== 'parts' && key !== 'content'),
-  );
+  const fields = mergeMessageFields(effective.messageFields);
   if (Object.keys(fields).length > 0) {
     for (const content of contents) Object.assign(content as unknown as Record<string, unknown>, fields);
   }
@@ -374,18 +380,18 @@ function emptyState(): StreamState {
   };
 }
 
-function functionInput(value: unknown): Record<string, unknown> {
+function functionInput(value: unknown, context?: ErrorContext): Record<string, unknown> {
   if (typeof value === 'string') {
     try {
       return obj(JSON.parse(value) as unknown) ?? {};
     } catch {
-      throw new LLMError('INVALID_REQUEST', 'Gemini functionCall.args 不是合法 JSON');
+      throw new LLMError('INVALID_REQUEST', 'Gemini functionCall.args 不是合法 JSON', context);
     }
   }
   return obj(value) ?? {};
 }
 
-function processCandidate(candidate: Record<string, unknown>, emit: Emit, state: StreamState): void {
+function processCandidate(candidate: Record<string, unknown>, emit: Emit, state: StreamState, context?: ErrorContext): void {
   const content = obj(candidate.content);
   const parts = Array.isArray(content?.parts) ? content.parts : [];
   for (const raw of parts) {
@@ -420,7 +426,7 @@ function processCandidate(candidate: Record<string, unknown>, emit: Emit, state:
     if (call) {
       const name = str(call.name);
       if (!name) continue;
-      const input = functionInput(call.args);
+      const input = functionInput(call.args, context);
       const providerId = str(call.id);
       state.sawOutput = true;
       state.toolCalls += 1;
@@ -440,11 +446,11 @@ function processCandidate(candidate: Record<string, unknown>, emit: Emit, state:
   }
 }
 
-function processRoot(root: Record<string, unknown>, emit: Emit, state: StreamState): void {
+function processRoot(root: Record<string, unknown>, emit: Emit, state: StreamState, context?: ErrorContext): void {
   const envelope = errorEnvelope(root);
-  if (envelope) throw new LLMError('TRANSPORT', envelope);
+  if (envelope) throw new LLMError('TRANSPORT', envelope, context);
   const candidate = obj(Array.isArray(root.candidates) ? root.candidates[0] : undefined);
-  if (candidate) processCandidate(candidate, emit, state);
+  if (candidate) processCandidate(candidate, emit, state, context);
   const feedback = obj(root.promptFeedback);
   const block = str(feedback?.blockReason);
   if (block) state.blocked = block;
@@ -487,7 +493,7 @@ function emitJson(ctx: AdapterContext, emit: Emit, json: unknown): void {
         model: ctx.effective.id,
       });
     }
-    processRoot(root, emit, state);
+    processRoot(root, emit, state, { provider: ctx.effective.providerId, model: ctx.effective.id });
   }
   if (!state.sawOutput && !state.textSignature && !state.thinkingSignature && !state.blocked && !state.finishReason) {
     throw new LLMError('EMPTY_RESPONSE', 'Gemini 响应没有候选内容', {
@@ -583,7 +589,7 @@ export const geminiAdapter: Adapter = {
       }
       const wasFinishing = state.finishReason !== undefined;
       const root = obj(data);
-      if (root) processRoot(root, emit, state);
+      if (root) processRoot(root, emit, state, { provider: effective.providerId, model: effective.id });
       if (!state.finishReason) return true;
       if (state.sawUsage || wasFinishing) {
         clearFinishTimer();

@@ -27,8 +27,9 @@
 - SSE 流取消、`[DONE]` 收尾、空闲超时、消费者异常和缓冲区溢出统一收尾；事件队列支持 `maxBufferedEvents` 上限并中止慢消费者。
 - `rawBody` 可省略 `messages`，并跳过对应的映射/能力校验；Anthropic 的 raw-body beta 判定不再依赖 `messages`。
 - Anthropic 工具配对默认严格：未回答的 `tool_use` 抛 `INVALID_REQUEST`；`compat.toolPairing: drop` 保留宽松丢弃模式。
-- 配置上限、全局 defaults、`enabled:false`、错误 envelope、refusal、Responses reasoning item、Anthropic 采样参数与缓存断点等行为补齐；Web 参考实现补 Save 当前草稿、密钥掩码恢复、XSS 防护、断连取消和请求体上限。
-- 测试扩展至 112 个本地 mock 契约测试。
+- 配置上限、全局 defaults、`enabled:false`、错误 envelope、refusal、Responses reasoning item、Anthropic 采样参数与缓存断点等行为补齐；`messageFields` 不再覆盖 `role`/`content`/`parts`/`type`/`call_id` 等 wire 核心字段。
+- Web 参考实现补 Save 当前草稿、密钥掩码恢复、XSS 防护、断连取消、请求体上限与同源 API 校验；`/api/state` 不再返回未消费的 schema。
+- YAML 保存改为基于文档 AST 的增量 patch，保留未变字段的注释；测试扩展至本地 mock 契约测试。
 
 ## 0.1.0 — 2026-11-21
 

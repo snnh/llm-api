@@ -331,7 +331,8 @@ export function loadConfig(path: string, opts: CreateOptions = {}): LLMConfig {
 
 export function saveConfigFile(path: string, raw: LLMConfig): void {
   const ext = path.toLowerCase();
-  const text = ext.endsWith('.yaml') || ext.endsWith('.yml') ? yamlStringify(raw) : `${JSON.stringify(raw, null, 2)}\n`;
+  const yaml = ext.endsWith('.yaml') || ext.endsWith('.yml');
+  const text = yaml ? yamlPatch(path, raw) ?? yamlStringify(raw) : `${JSON.stringify(raw, null, 2)}\n`;
   const mode = existsSync(path) ? statSync(path).mode & 0o777 : 0o600;
   const tmp = `${path}.${process.pid}.tmp`;
   writeFileSync(tmp, text, { encoding: 'utf8', mode });
@@ -339,10 +340,97 @@ export function saveConfigFile(path: string, raw: LLMConfig): void {
   renameSync(tmp, path);
 }
 
-function yamlStringify(value: unknown): string {
-  let mod: { stringify: (value: unknown, options?: unknown) => string };
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value) &&
+    (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null);
+}
+
+interface YamlNode {
+  items?: { key?: { value?: unknown } }[];
+}
+
+interface YamlDocument {
+  contents: unknown;
+  getIn(path: (string | number)[], keepScalar?: boolean): unknown;
+  setIn(path: (string | number)[], value: unknown): void;
+  deleteIn(path: (string | number)[]): void;
+  createNode(value: unknown): unknown;
+  toString(options?: unknown): string;
+}
+
+interface YamlModule {
+  parseDocument(text: string): YamlDocument;
+  isMap(node: unknown): boolean;
+  isSeq(node: unknown): boolean;
+  stringify(value: unknown, options?: unknown): string;
+}
+
+/**
+ * Patch an existing YAML document instead of re-stringifying the whole config,
+ * so top-level comments and comments on unchanged scalar/object nodes survive.
+ * Falls back to yamlStringify when the file is new or cannot be parsed.
+ */
+function yamlPatch(path: string, value: unknown): string | undefined {
+  if (!existsSync(path)) return undefined;
+  let mod: YamlModule;
   try {
-    mod = require('yaml') as { stringify: (value: unknown, options?: unknown) => string };
+    mod = require('yaml') as YamlModule;
+  } catch (cause) {
+    throw new LLMError('INVALID_CONFIG', '保存 YAML 需要安装可选依赖 yaml：pnpm add yaml', { cause });
+  }
+  let doc: YamlDocument;
+  try {
+    doc = mod.parseDocument(readFileSync(path, 'utf8'));
+  } catch {
+    return undefined;
+  }
+  if (!doc.contents || !isPlainObject(value)) return undefined;
+
+  const patch = (nodePath: (string | number)[], next: unknown, current: unknown): void => {
+    if (isPlainObject(next) && mod.isMap(current)) {
+      const keys = new Set(Object.keys(next));
+      for (const item of (current as YamlNode).items ?? []) {
+        const key = item.key?.value;
+        if (typeof key === 'string' && !keys.has(key)) doc.deleteIn([...nodePath, key]);
+      }
+      for (const [key, child] of Object.entries(next)) {
+        if (child === undefined) {
+          doc.deleteIn([...nodePath, key]);
+          continue;
+        }
+        patch([...nodePath, key], child, doc.getIn([...nodePath, key], true));
+      }
+      return;
+    }
+    if (Array.isArray(next) && mod.isSeq(current)) {
+      const items = ((current as YamlNode).items ?? []).length;
+      for (let index = next.length; index < items; index += 1) doc.deleteIn([...nodePath, index]);
+      for (let index = 0; index < next.length; index += 1) {
+        const child = next[index];
+        if (child === undefined) {
+          doc.deleteIn([...nodePath, index]);
+          continue;
+        }
+        patch([...nodePath, index], child, doc.getIn([...nodePath, index], true));
+      }
+      return;
+    }
+    if (current === undefined) doc.setIn(nodePath, next);
+    else if (JSON.stringify(doc.getIn(nodePath)) !== JSON.stringify(next)) doc.setIn(nodePath, next);
+  };
+
+  try {
+    patch([], value, doc.contents);
+    return doc.toString({ lineWidth: 0 });
+  } catch {
+    return undefined;
+  }
+}
+
+function yamlStringify(value: unknown): string {
+  let mod: YamlModule;
+  try {
+    mod = require('yaml') as YamlModule;
   } catch (cause) {
     throw new LLMError('INVALID_CONFIG', '保存 YAML 需要安装可选依赖 yaml：pnpm add yaml', { cause });
   }

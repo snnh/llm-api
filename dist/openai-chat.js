@@ -1,6 +1,6 @@
 import { LLMError } from "./errors.js";
 import { EMPTY_USAGE, joinUrl, mapStopReason, num, obj, str, errorEnvelope, videoDetailOptions, videoUrl, } from "./adapter.js";
-import { applyThinking, buildHeaders, maxTokensField, maxTokensValue, mergeBody, resolveApiKey, samplingBody } from "./params.js";
+import { applyThinking, buildHeaders, maxTokensField, maxTokensValue, mergeBody, mergeMessageFields, resolveApiKey, samplingBody } from "./params.js";
 import { classifyStatus, openStream, readResponseText, readSse, requestJson } from "./transport.js";
 function convertContent(effective, content) {
     if (typeof content === 'string')
@@ -28,10 +28,10 @@ function convertMessages(effective, request) {
     }
     for (const message of request.messages) {
         if (message.role === 'user') {
-            out.push({ role: 'user', content: convertContent(effective, message.content), ...effective.messageFields });
+            out.push(mergeMessageFields(effective.messageFields, { role: 'user', content: convertContent(effective, message.content) }));
         }
         else if (message.role === 'assistant') {
-            const entry = { role: 'assistant', ...effective.messageFields };
+            const entry = mergeMessageFields(effective.messageFields, { role: 'assistant' });
             if (message.content !== undefined)
                 entry.content = convertContent(effective, message.content);
             if (message.reasoning?.text && effective.capabilities.reasoningContent) {
@@ -53,16 +53,15 @@ function convertMessages(effective, request) {
                     model: effective.id,
                 });
             }
-            out.push({ role: 'system', content: convertContent(effective, message.content ?? ''), ...effective.messageFields });
+            out.push(mergeMessageFields(effective.messageFields, { role: 'system', content: convertContent(effective, message.content ?? '') }));
         }
         else {
-            out.push({
+            out.push(mergeMessageFields(effective.messageFields, {
                 role: 'tool',
                 tool_call_id: message.toolCallId,
                 content: typeof message.content === 'string' ? message.content : convertContent(effective, message.content),
                 ...(message.isError === true ? { is_error: true } : {}),
-                ...effective.messageFields,
-            });
+            }));
         }
     }
     return out;

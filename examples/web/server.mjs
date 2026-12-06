@@ -89,9 +89,26 @@ const staticFiles = {
   '/style.css': ['style.css', 'text/css; charset=utf-8'],
 };
 
+function sameOrigin(req) {
+  const origin = req.headers.origin;
+  if (!origin) return true;
+  const host = req.headers.host;
+  if (!host) return false;
+  try {
+    return new URL(origin).host === host;
+  } catch {
+    return false;
+  }
+}
+
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://127.0.0.1:${port}`);
   try {
+    if (url.pathname.startsWith('/api/') && !sameOrigin(req)) {
+      res.writeHead(403, { 'content-type': 'text/plain; charset=utf-8' });
+      res.end('cross-origin request rejected');
+      return;
+    }
     if (req.method === 'GET' && staticFiles[url.pathname]) {
       const [file, type] = staticFiles[url.pathname];
       const body = await readFile(path.join(here, 'public', file));
@@ -103,7 +120,6 @@ const server = http.createServer(async (req, res) => {
       json(res, {
         configPath,
         config: llm.describe(),
-        schema: llm.schema,
         models: llm.models(),
         providers: llm.providers(),
       });

@@ -333,6 +333,45 @@ test('rawBody requests can omit messages and bypass request-level mapping', asyn
   assert.deepEqual(mock.captured[0].body, rawBody);
 });
 
+test('messageFields cannot override wire core fields', async (t) => {
+  const mock = await startMock(({ req, res }) => {
+    if (req.url.includes('/messages')) {
+      sendJson(res, {
+        content: [{ type: 'text', text: 'ok' }],
+        stop_reason: 'end_turn',
+        usage: { input_tokens: 1, output_tokens: 1 },
+      });
+      return;
+    }
+    sendJson(res, {
+      choices: [{ message: { content: 'ok' }, finish_reason: 'stop' }],
+      usage: { prompt_tokens: 1, completion_tokens: 1 },
+    });
+  });
+  t.after(() => mock.close());
+  const config = chatConfig(mock.url);
+  const fields = { role: 'system', content: 'overridden', parts: ['bad'], type: 'bad', call_id: 'bad', custom: 'kept' };
+  config.providers[0].messageFields = fields;
+  config.providers[1].messageFields = fields;
+  const llm = createLLM(config);
+  await llm.chat({ model: 'chat-1', messages: [{ role: 'user', content: 'hello' }] });
+  await llm.chat({ model: 'claude-1', messages: [{ role: 'user', content: 'hello' }] });
+
+  const chatMessage = mock.captured[0].body.messages[0];
+  assert.equal(chatMessage.role, 'user');
+  assert.equal(chatMessage.content, 'hello');
+  assert.equal(chatMessage.type, undefined);
+  assert.equal(chatMessage.call_id, undefined);
+  assert.equal(chatMessage.custom, 'kept');
+
+  const anthropicMessage = mock.captured[1].body.messages[0];
+  assert.equal(anthropicMessage.role, 'user');
+  assert.deepEqual(anthropicMessage.content, [{ type: 'text', text: 'hello' }]);
+  assert.equal(anthropicMessage.type, undefined);
+  assert.equal(anthropicMessage.call_id, undefined);
+  assert.equal(anthropicMessage.custom, 'kept');
+});
+
 test('rawBody works on Anthropic without a messages array', async (t) => {
   const mock = await startMock(({ res }) => sendJson(res, {
     content: [{ type: 'text', text: 'raw-ok' }],
@@ -565,6 +604,24 @@ test('event buffer limit is configurable and aborts slow consumers', async (t) =
     if (event.type === 'error') break;
   }
   assert.ok(events.some((event) => event.type === 'error' && /缓冲区超过/.test(event.error.message)));
+});
+
+test('SSE event size limit is configurable', async (t) => {
+  const mock = await startMock(({ res }) => {
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    res.write(`data: {"choices":[{"delta":{"content":"${'x'.repeat(100)}"}}]}\n\n`);
+    res.write('data: [DONE]\n\n');
+    res.end();
+  });
+  t.after(() => mock.close());
+  const config = chatConfig(mock.url);
+  config.providers[0].maxEventBytes = 20;
+  const llm = createLLM(config);
+  const events = [];
+  for await (const event of llm.chatStream({ model: 'chat-1', messages: [{ role: 'user', content: 'x' }] })) {
+    events.push(event);
+  }
+  assert.ok(events.some((event) => event.type === 'error' && /SSE 事件超过 20 字节/.test(event.error.message)));
 });
 
 test('global defaults provide maxOutput and maxConcurrent fallbacks', async (t) => {

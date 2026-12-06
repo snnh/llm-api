@@ -2,6 +2,11 @@ import type { EffectiveModel } from './config.ts';
 import type { ChatRequest } from './types.ts';
 export declare const PROTECTED_BODY_KEYS: string[];
 export declare const CORE_BODY_KEYS: string[];
+/**
+ * Merge configured message extras without allowing them to replace wire fields
+ * such as role/content/parts/type/call_id. Unknown fields still pass through.
+ */
+export declare function mergeMessageFields(fields: Record<string, unknown>, core?: Record<string, unknown>): Record<string, unknown>;
 export declare function isPresent(value: unknown): boolean;
 export declare function resolveApiKey(effective: EffectiveModel, env: Record<string, string | undefined> | undefined): string | undefined;
 export declare function buildHeaders(effective: EffectiveModel, apiKey: string | undefined, extraHeaders?: Record<string, string>): Record<string, string>;

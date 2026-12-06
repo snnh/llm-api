@@ -1,6 +1,6 @@
 # LLM API 组件 — 设计计划
 
-> 状态：核心计划完成（价格统计、WebSocket mid-turn steering 等会话控制面除外），80 个契约测试通过
+> 状态：核心计划完成（价格统计、WebSocket mid-turn steering 等会话控制面除外），117 个契约测试通过
 > 参考：`snnh/openwebcode`（服务商档案模型）、`snnh/dsh-llm-service-lite`（适配器信条与失败语义）
 
 ## 1. 目标与非目标
@@ -136,7 +136,7 @@ loadConfig(path: string, opts?): LLMConfig    // .json / .yaml / .yml
 | `includeUsage` | `false` | 仅 chat-completions：请求 `stream_options.include_usage` |
 | `extraBody` | 无 | 浅合并进 body 根；核心键不可覆盖 |
 | `toolFields` | 无 | 浅合并进每个工具声明 |
-| `messageFields` | 无 | 浅合并进每条消息对象 |
+| `messageFields` | 无 | 浅合并进每条消息对象；`role`/`content`/`parts`/`type`/`call_id` 等 wire 核心字段不可覆盖 |
 | `fieldMap` | 无 | 归一字段落名覆盖，见 4.7 |
 | `family` | 无 | 端点默认家族 |
 | `maxConcurrent` | 不限制 | 超过后排队（M2 实现，M1 只校验） |

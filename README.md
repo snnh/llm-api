@@ -302,7 +302,7 @@ llm.schema        // JSON Schema，可直接喂表单生成器
 llm.describe()    // 当前配置，密钥脱敏
 llm.validate(next) // 带 JSON 路径的诊断，不动线上配置
 llm.apply(next)   // 事务式热替换：失败则旧配置不变；在途请求保持旧快照
-await llm.save()  // 原子写回 source，保留不认识的字段与原始密钥；YAML 注释不会保留
+await llm.save()  // 原子写回 source，保留不认识的字段、原始密钥与未变字段的 YAML 注释
 llm.onConfigChange(fn)
 await llm.discover('deepseek') // 候选元数据，不落盘
 await llm.refresh('deepseek')  // 候选进内存缓存，models() 能看到
@@ -317,14 +317,14 @@ pnpm web        # http://127.0.0.1:8788
 # 或指定配置：node examples/web/server.mjs --config path/to/config.yaml --port 8788
 ```
 
-三块页面：配置（JSON 编辑 + 校验路径 + 应用 + 写回 + 脱敏）、模型（声明列表 + 家族回退 + 端点发现/加入草稿）、对话（流式 text/thinking/tool/usage）。网页由 `describe()` 拿脱敏配置，保存时服务端把掩码密钥还原，不会写坏文件。
+三块页面：配置（JSON 编辑 + 校验路径 + 应用 + 写回 + 脱敏）、模型（声明列表 + 家族回退 + 端点发现/加入草稿）、对话（流式 text/thinking/tool/usage）。网页由 `describe()` 拿脱敏配置，保存时服务端把掩码密钥还原，不会写坏文件；`/api/*` 只接受同源请求。
 
 ## 示例与测试
 
 ```sh
 export DEEPSEEK_API_KEY=...
 pnpm example    # 流式打印，展示生效模型视图
-pnpm test       # 80 个契约测试（node:test + 本地 mock 上游）
+pnpm test       # 117 个契约测试（node:test + 本地 mock 上游）
 node --test tests/dialects.test.mjs   # 国内模型方言矩阵：只改配置
 ```
 

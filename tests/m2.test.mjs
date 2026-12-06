@@ -38,6 +38,25 @@ test('responses non-stream maps items to text and tools, and omits unconfigured 
   assert.equal(body.temperature, undefined);
 });
 
+test('Responses messageFields cannot override input item core fields', async (t) => {
+  const mock = await startMock(({ res }) => sendJson(res, {
+    status: 'completed',
+    output: [{ type: 'message', content: [{ type: 'output_text', text: 'ok' }] }],
+    usage: { input_tokens: 1, output_tokens: 1 },
+  }));
+  t.after(() => mock.close());
+  const config = responsesConfig(mock.url);
+  config.providers[0].messageFields = { role: 'assistant', content: 'bad', type: 'bad', call_id: 'bad', custom: 'kept' };
+  const llm = createLLM(config);
+  await llm.chat({ model: 'r-1', messages: [{ role: 'user', content: 'hello' }] });
+  const item = mock.captured[0].body.input[0];
+  assert.equal(item.role, 'user');
+  assert.equal(item.type, undefined);
+  assert.equal(item.call_id, undefined);
+  assert.equal(item.custom, 'kept');
+  assert.deepEqual(item.content, [{ type: 'input_text', text: 'hello' }]);
+});
+
 test('jsonMode maps to Responses text.format', async (t) => {
   const mock = await startMock(({ res }) => sendJson(res, {
     status: 'completed',

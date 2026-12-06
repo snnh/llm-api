@@ -1,6 +1,6 @@
 import { LLMError } from "./errors.js";
 import { EMPTY_USAGE, joinUrl, num, obj, str, videoDetailOptions, videoUrl, } from "./adapter.js";
-import { buildHeaders, maxTokensValue, mergeBody, resolveApiKey } from "./params.js";
+import { buildHeaders, maxTokensValue, mergeBody, mergeMessageFields, resolveApiKey } from "./params.js";
 import { classifyStatus, openStream, readResponseText, readSse, requestJson } from "./transport.js";
 /** OpenAI Responses rejects max_output_tokens values below 16. */
 export const MIN_OUTPUT_TOKENS = 16;
@@ -55,11 +55,11 @@ function convertInput(effective, request) {
     }
     for (const message of request.messages) {
         if (message.role === 'user') {
-            items.push({ role: 'user', content: inputContent(effective, message.content, 'user'), ...effective.messageFields });
+            items.push(mergeMessageFields(effective.messageFields, { role: 'user', content: inputContent(effective, message.content, 'user') }));
         }
         else if (message.role === 'assistant') {
             if (message.content !== undefined)
-                items.push({ role: 'assistant', content: inputContent(effective, message.content, 'assistant'), ...effective.messageFields });
+                items.push(mergeMessageFields(effective.messageFields, { role: 'assistant', content: inputContent(effective, message.content, 'assistant') }));
             if (message.reasoning?.item) {
                 items.push(message.reasoning.item);
             }
@@ -94,7 +94,7 @@ function convertInput(effective, request) {
                     model: effective.id,
                 });
             }
-            items.push({ role: 'system', content: inputContent(effective, message.content ?? '', 'system'), ...effective.messageFields });
+            items.push(mergeMessageFields(effective.messageFields, { role: 'system', content: inputContent(effective, message.content ?? '', 'system') }));
         }
         else {
             const output = typeof message.content === 'string'
@@ -110,12 +110,11 @@ function convertInput(effective, request) {
                         model: effective.id,
                     });
                 });
-            items.push({
+            items.push(mergeMessageFields(effective.messageFields, {
                 type: 'function_call_output',
                 call_id: message.toolCallId,
                 output,
-                ...effective.messageFields,
-            });
+            }));
         }
     }
     if (request.configurationUpdates?.length) {

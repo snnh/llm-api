@@ -300,12 +300,85 @@ export function loadConfig(path, opts = {}) {
 }
 export function saveConfigFile(path, raw) {
     const ext = path.toLowerCase();
-    const text = ext.endsWith('.yaml') || ext.endsWith('.yml') ? yamlStringify(raw) : `${JSON.stringify(raw, null, 2)}\n`;
+    const yaml = ext.endsWith('.yaml') || ext.endsWith('.yml');
+    const text = yaml ? yamlPatch(path, raw) ?? yamlStringify(raw) : `${JSON.stringify(raw, null, 2)}\n`;
     const mode = existsSync(path) ? statSync(path).mode & 0o777 : 0o600;
     const tmp = `${path}.${process.pid}.tmp`;
     writeFileSync(tmp, text, { encoding: 'utf8', mode });
     chmodSync(tmp, mode);
     renameSync(tmp, path);
+}
+function isPlainObject(value) {
+    return value !== null && typeof value === 'object' && !Array.isArray(value) &&
+        (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null);
+}
+/**
+ * Patch an existing YAML document instead of re-stringifying the whole config,
+ * so top-level comments and comments on unchanged scalar/object nodes survive.
+ * Falls back to yamlStringify when the file is new or cannot be parsed.
+ */
+function yamlPatch(path, value) {
+    if (!existsSync(path))
+        return undefined;
+    let mod;
+    try {
+        mod = require('yaml');
+    }
+    catch (cause) {
+        throw new LLMError('INVALID_CONFIG', '保存 YAML 需要安装可选依赖 yaml：pnpm add yaml', { cause });
+    }
+    let doc;
+    try {
+        doc = mod.parseDocument(readFileSync(path, 'utf8'));
+    }
+    catch {
+        return undefined;
+    }
+    if (!doc.contents || !isPlainObject(value))
+        return undefined;
+    const patch = (nodePath, next, current) => {
+        if (isPlainObject(next) && mod.isMap(current)) {
+            const keys = new Set(Object.keys(next));
+            for (const item of current.items ?? []) {
+                const key = item.key?.value;
+                if (typeof key === 'string' && !keys.has(key))
+                    doc.deleteIn([...nodePath, key]);
+            }
+            for (const [key, child] of Object.entries(next)) {
+                if (child === undefined) {
+                    doc.deleteIn([...nodePath, key]);
+                    continue;
+                }
+                patch([...nodePath, key], child, doc.getIn([...nodePath, key], true));
+            }
+            return;
+        }
+        if (Array.isArray(next) && mod.isSeq(current)) {
+            const items = (current.items ?? []).length;
+            for (let index = next.length; index < items; index += 1)
+                doc.deleteIn([...nodePath, index]);
+            for (let index = 0; index < next.length; index += 1) {
+                const child = next[index];
+                if (child === undefined) {
+                    doc.deleteIn([...nodePath, index]);
+                    continue;
+                }
+                patch([...nodePath, index], child, doc.getIn([...nodePath, index], true));
+            }
+            return;
+        }
+        if (current === undefined)
+            doc.setIn(nodePath, next);
+        else if (JSON.stringify(doc.getIn(nodePath)) !== JSON.stringify(next))
+            doc.setIn(nodePath, next);
+    };
+    try {
+        patch([], value, doc.contents);
+        return doc.toString({ lineWidth: 0 });
+    }
+    catch {
+        return undefined;
+    }
 }
 function yamlStringify(value) {
     let mod;

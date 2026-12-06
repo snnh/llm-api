@@ -1,6 +1,6 @@
 import { LLMError } from "./errors.js";
 import { EMPTY_USAGE, errorEnvelope, joinUrl, num, obj, parseBase64DataUrl, resolveVideoQuality, str, } from "./adapter.js";
-import { buildHeaders, isPresent, maxTokensValue, mergeBody, resolveApiKey } from "./params.js";
+import { buildHeaders, isPresent, maxTokensValue, mergeBody, mergeMessageFields, resolveApiKey } from "./params.js";
 import { classifyStatus, openStream, readResponseText, readSse, requestJson } from "./transport.js";
 /**
  * Native Gemini `generateContent` / `streamGenerateContent` wire.
@@ -91,7 +91,7 @@ function systemTexts(effective, request) {
         texts.push(request.systemSuffix);
     return texts;
 }
-function toolResponse(content, isError) {
+function toolResponse(context, content, isError) {
     let value;
     if (typeof content === 'string') {
         const text = content;
@@ -104,7 +104,7 @@ function toolResponse(content, isError) {
     }
     else {
         if (content.some((part) => part.type !== 'text')) {
-            throw new LLMError('UNSUPPORTED_FEATURE', 'Gemini functionResponse 暂不支持图片/视频结果');
+            throw new LLMError('UNSUPPORTED_FEATURE', 'Gemini functionResponse 暂不支持图片/视频结果', context);
         }
         const text = content
             .filter((part) => part.type === 'text')
@@ -164,7 +164,10 @@ function convertMessages(effective, request, systemAsMessage, texts) {
         else if (message.role === 'tool') {
             const name = message.name ?? toolNames.get(message.toolCallId);
             if (!name) {
-                throw new LLMError('INVALID_REQUEST', `Gemini 工具结果缺少工具名：${message.toolCallId}`);
+                throw new LLMError('INVALID_REQUEST', `Gemini 工具结果缺少工具名：${message.toolCallId}`, {
+                    provider: effective.providerId,
+                    model: effective.id,
+                });
             }
             const providerId = toolProviderIds.get(message.toolCallId);
             push('user', [
@@ -172,7 +175,7 @@ function convertMessages(effective, request, systemAsMessage, texts) {
                     functionResponse: {
                         ...(providerId ? { id: providerId } : {}),
                         name,
-                        response: toolResponse(message.content, message.isError === true),
+                        response: toolResponse({ provider: effective.providerId, model: effective.id }, message.content, message.isError === true),
                     },
                 },
             ]);
@@ -187,7 +190,7 @@ function convertMessages(effective, request, systemAsMessage, texts) {
         else
             contents.unshift({ role: 'user', parts });
     }
-    const fields = Object.fromEntries(Object.entries(effective.messageFields).filter(([key]) => key !== 'role' && key !== 'parts' && key !== 'content'));
+    const fields = mergeMessageFields(effective.messageFields);
     if (Object.keys(fields).length > 0) {
         for (const content of contents)
             Object.assign(content, fields);
@@ -371,18 +374,18 @@ function emptyState() {
         sawOutput: false,
     };
 }
-function functionInput(value) {
+function functionInput(value, context) {
     if (typeof value === 'string') {
         try {
             return obj(JSON.parse(value)) ?? {};
         }
         catch {
-            throw new LLMError('INVALID_REQUEST', 'Gemini functionCall.args 不是合法 JSON');
+            throw new LLMError('INVALID_REQUEST', 'Gemini functionCall.args 不是合法 JSON', context);
         }
     }
     return obj(value) ?? {};
 }
-function processCandidate(candidate, emit, state) {
+function processCandidate(candidate, emit, state, context) {
     const content = obj(candidate.content);
     const parts = Array.isArray(content?.parts) ? content.parts : [];
     for (const raw of parts) {
@@ -420,7 +423,7 @@ function processCandidate(candidate, emit, state) {
             const name = str(call.name);
             if (!name)
                 continue;
-            const input = functionInput(call.args);
+            const input = functionInput(call.args, context);
             const providerId = str(call.id);
             state.sawOutput = true;
             state.toolCalls += 1;
@@ -440,13 +443,13 @@ function processCandidate(candidate, emit, state) {
         state.blocked = 'SAFETY';
     }
 }
-function processRoot(root, emit, state) {
+function processRoot(root, emit, state, context) {
     const envelope = errorEnvelope(root);
     if (envelope)
-        throw new LLMError('TRANSPORT', envelope);
+        throw new LLMError('TRANSPORT', envelope, context);
     const candidate = obj(Array.isArray(root.candidates) ? root.candidates[0] : undefined);
     if (candidate)
-        processCandidate(candidate, emit, state);
+        processCandidate(candidate, emit, state, context);
     const feedback = obj(root.promptFeedback);
     const block = str(feedback?.blockReason);
     if (block)
@@ -489,7 +492,7 @@ function emitJson(ctx, emit, json) {
                 model: ctx.effective.id,
             });
         }
-        processRoot(root, emit, state);
+        processRoot(root, emit, state, { provider: ctx.effective.providerId, model: ctx.effective.id });
     }
     if (!state.sawOutput && !state.textSignature && !state.thinkingSignature && !state.blocked && !state.finishReason) {
         throw new LLMError('EMPTY_RESPONSE', 'Gemini 响应没有候选内容', {
@@ -588,7 +591,7 @@ export const geminiAdapter = {
             const wasFinishing = state.finishReason !== undefined;
             const root = obj(data);
             if (root)
-                processRoot(root, emit, state);
+                processRoot(root, emit, state, { provider: effective.providerId, model: effective.id });
             if (!state.finishReason)
                 return true;
             if (state.sawUsage || wasFinishing) {

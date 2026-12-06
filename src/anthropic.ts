@@ -13,7 +13,7 @@ import {
   type AdapterContext,
   type Emit,
 } from './adapter.ts';
-import { applyThinking, buildHeaders, isPresent, maxTokensValue, mergeBody, resolveApiKey } from './params.ts';
+import { applyThinking, buildHeaders, isPresent, maxTokensValue, mergeBody, mergeMessageFields, resolveApiKey } from './params.ts';
 import { classifyStatus, openStream, readResponseText, readSse, requestJson, type RawEvent } from './transport.ts';
 import type { ChatRequest, ContentPart, ThinkingBlock, Usage } from './types.ts';
 
@@ -101,7 +101,7 @@ function convertMessages(
         blocks = [{ type: 'text', text: system }, ...(blocks ?? [])];
         system = undefined;
       }
-      out.push({ role: 'user', content: blocks, ...effective.messageFields });
+      out.push(mergeMessageFields(effective.messageFields, { role: 'user', content: blocks }));
       ids.push(message.id);
     } else if (message.role === 'assistant') {
       pendingToolIndex = undefined;
@@ -136,7 +136,7 @@ function convertMessages(
       // In drop mode an assistant turn may consist only of dangling tool calls;
       // sending an empty assistant content block is invalid on the Messages wire.
       if (blocks.length === 0) continue;
-      out.push({ role: 'assistant', content: blocks, ...effective.messageFields });
+      out.push(mergeMessageFields(effective.messageFields, { role: 'assistant', content: blocks }));
       ids.push(message.id);
     } else if (message.role === 'system') {
       pendingToolIndex = undefined;
@@ -156,12 +156,11 @@ function convertMessages(
         blocks.push({ type: 'tool_addition', tool: { type: 'tool_reference', name } });
       }
       if (blocks.length === 0 && !message.outputConfig?.effort) continue;
-      out.push({
+      out.push(mergeMessageFields(effective.messageFields, {
         role: 'system',
         content: blocks,
         ...(message.outputConfig?.effort ? { output_config: { effort: message.outputConfig.effort } } : {}),
-        ...effective.messageFields,
-      });
+      }));
       ids.push(message.id);
     } else {
       // Orphaned or duplicate tool results are invalid in the Messages wire.
@@ -179,11 +178,10 @@ function convertMessages(
         (target.content as Record<string, unknown>[]).push(block);
         ids[pendingToolIndex] = message.id;
       } else {
-        out.push({
+        out.push(mergeMessageFields(effective.messageFields, {
           role: 'user',
           content: [block],
-          ...effective.messageFields,
-        });
+        }));
         ids.push(message.id);
         pendingToolIndex = out.length - 1;
       }
@@ -313,7 +311,13 @@ interface BlockState {
   args: string;
 }
 
-function parseBlock(data: unknown, emit: Emit, blocks: Map<number, BlockState>, state: { usage: Usage; stopReason?: string; sawStreamEnd?: boolean }) {
+function parseBlock(
+  data: unknown,
+  emit: Emit,
+  blocks: Map<number, BlockState>,
+  state: { usage: Usage; stopReason?: string; sawStreamEnd?: boolean },
+  context?: { provider: string; model: string },
+) {
   const json = obj(data);
   const type = str(json?.type);
   if (type === 'message_start') {
@@ -371,7 +375,7 @@ function parseBlock(data: unknown, emit: Emit, blocks: Map<number, BlockState>, 
         try {
           input = obj(JSON.parse(entry.args)) ?? {};
         } catch {
-          throw new LLMError('INVALID_REQUEST', `工具 ${entry.name} 的参数不是合法 JSON`);
+          throw new LLMError('INVALID_REQUEST', `工具 ${entry.name} 的参数不是合法 JSON`, context);
         }
       }
       emit({ type: 'tool_call', id: entry.id ?? 'tool_0', name: entry.name ?? '', input });
@@ -390,7 +394,7 @@ function parseBlock(data: unknown, emit: Emit, blocks: Map<number, BlockState>, 
   }
   if (type === 'error') {
     const error = obj(json?.error);
-    throw new LLMError('TRANSPORT', str(error?.message) ?? '上游返回 error 事件');
+    throw new LLMError('TRANSPORT', str(error?.message) ?? '上游返回 error 事件', context);
   }
 }
 
@@ -548,7 +552,10 @@ export const anthropicAdapter: Adapter = {
         return true;
       }
       const type = str(obj(data)?.type) ?? event.event;
-      if (type) parseBlock({ ...(obj(data) ?? {}), type }, emit, blocks, state);
+      if (type) parseBlock({ ...(obj(data) ?? {}), type }, emit, blocks, state, {
+        provider: effective.providerId,
+        model: effective.id,
+      });
       return !state.sawStreamEnd;
     };
     await readSse(handle, { ...spec }, onEvent);
