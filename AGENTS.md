@@ -70,7 +70,7 @@ pnpm web         # examples/web/server.mjs，默认 http://127.0.0.1:8788
 | `examples/` | 基础示例与网页参考实现；网页不是库本体 |
 | `tests/` | `node:test` 契约测试；`tests/helpers/mock.mjs` 提供本地 mock HTTP 上游；`tests/type-contracts.ts` 参与 `tsc` 编译期契约检查 |
 | `dist/` | `tsc` 构建产物，仓库跟踪并随源码提交 |
-| `README.md` / `PLAN.md` / `CHANGELOG.md` | 使用文档、设计决策记录、版本记录 |
+| `README.md` / `CHANGELOG.md` | 使用文档、版本记录；`PLAN.md` 为本地设计记录，不提交 |
 
 ## 约定与边界
 
@@ -94,7 +94,7 @@ pnpm web         # examples/web/server.mjs，默认 http://127.0.0.1:8788
 - 不要手改 `dist/`。修改 `src/` 后运行 `pnpm build`，并把生成的 `dist/` 一起提交。
 - `src/` 内 TypeScript 使用 ESM、NodeNext 和 `.ts` 导入后缀；构建配置会重写到 `.js`。
 - 现有风格是 2 空格、单引号、分号；没有自动格式化脚本，跟随相邻代码。
-- 改公共 API/配置形状时同步更新 `types.ts`、README、PLAN（设计决策）和 CHANGELOG，并补测试。
+- 改公共 API/配置形状时同步更新 `types.ts`、README、CHANGELOG，并补测试；本地 `PLAN.md` 可按需同步，但不提交。
 
 ### 测试
 

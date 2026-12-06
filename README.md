@@ -9,7 +9,7 @@
 - 配置接口：`schema` / `describe` / `validate` / `apply` / `save` / `onConfigChange` / `discover`
 - 参数克制：未提供、未声明、非必需的字段一律不发
 
-详细设计与决策记录见 [PLAN.md](./PLAN.md)，版本记录见 [CHANGELOG.md](./CHANGELOG.md)。
+详细设计记录保存在本地、不随仓库发布；版本记录见 [CHANGELOG.md](./CHANGELOG.md)。
 
 > 当前尚未发布 npm；git 依赖安装时仓库内附带 `dist/`（`npm ci --ignore-scripts` 也能直接用），
 > 发布后再补 `@snnh/llm-api` 的 npm 安装说明。

@@ -39,4 +39,5 @@ test('published package ships dist, declarations and runnable examples', () => {
   ]) {
     assert.ok(paths.has(required), `发布包缺少 ${required}`);
   }
+  assert.equal(paths.has('PLAN.md'), false, '本地 PLAN.md 不应进入发布包');
 });

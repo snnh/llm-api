@@ -7,3 +7,5 @@ node_modules/
 .owc/
 .tmp/
 *.log
+# Local-only design notes; not part of the repository or published package.
+PLAN.md
