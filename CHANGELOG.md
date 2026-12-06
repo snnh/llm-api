@@ -44,7 +44,7 @@
 - 连接超时不再依赖 fetch 的 `AbortError` 名称；`retry.maxAttempts` 明确为包含首次请求的总尝试次数（`1` 不重试）。
 - 并发队列改为动态读取 `limits`，`apply()` 提高 `maxConcurrent` 时立即唤醒等待者；Web `/api/chat` 先校验 body 再发 SSE，并对慢客户端施加背压。
 - 构建改为 clean build，CI 校验 `dist` 同步；presets 增加 `./presets/*` 子路径导出；移除 transport 死分支、未使用的 `requestJson.status`、重复的 `EMPTY_USAGE`，复用 `KNOWN.endpointMapping`。
-- `dist` 生成 source map / declaration map 并随包发布（保留 `src/` 供映射），增加基础 CI workflow；测试扩展至 145 个本地 mock 契约测试。
+- `dist` 生成 source map / declaration map 并随包发布（保留 `src/` 供映射），增加基础 CI workflow；测试扩展至 146 个本地 mock 契约测试。
 
 ## 0.1.0 — 2026-11-21
 

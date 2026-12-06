@@ -142,6 +142,16 @@ test('raising maxConcurrent through apply wakes queued requests immediately', as
   }
 });
 
+test('provider.family references are reported by validate and provider views', () => {
+  const config = baseConfig('http://127.0.0.1:1');
+  config.providers[0].family = 'missing-family';
+  const llm = createLLM(config);
+  assert.ok(llm.validate().some((item) =>
+    item.code === 'UNRESOLVED_REF' && item.path === 'providers[0].family'));
+  const provider = llm.providers().find((item) => item.id === 'mock-chat');
+  assert.equal(provider.state, 'error');
+});
+
 test('provider displayName is exposed in ProviderView', () => {
   const config = baseConfig('http://127.0.0.1:1');
   config.providers[0].displayName = 'Mock Chat';

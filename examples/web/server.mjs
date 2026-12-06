@@ -48,6 +48,24 @@ function isRecord(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
+function baseUrlIdentity(value) {
+  if (typeof value !== 'string') return value;
+  try {
+    const url = new URL(value);
+    url.username = '';
+    url.password = '';
+    for (const key of [...url.searchParams.keys()]) {
+      if (/authorization|cookie|api[-_]?key|access[-_]?token|refresh[-_]?token|token|secret|password|passwd|private[-_]?key|^key$/i.test(key) ||
+          isMasked(url.searchParams.get(key))) {
+        url.searchParams.delete(key);
+      }
+    }
+    return url.toString();
+  } catch {
+    return value;
+  }
+}
+
 function restoreMaskedTree(incoming, previous, path) {
   if (typeof incoming === 'string') {
     if (!isMasked(incoming)) return incoming;
@@ -116,7 +134,7 @@ function restoreSecrets(current, candidate) {
     const byAddress = previousProviders.filter(({ item, index: itemIndex }) =>
       !used.has(itemIndex) &&
       item.interfaceType === provider.interfaceType &&
-      item.baseUrl === provider.baseUrl,
+      baseUrlIdentity(item.baseUrl) === baseUrlIdentity(provider.baseUrl),
     );
     if (byAddress.length === 1) return byAddress[0];
     const byIndex = previousProviders[index];
@@ -417,6 +435,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && url.pathname === '/api/chat') {
       const body = await readBody(req);
       validateChatBody(body);
+      if (!llm.model(body.model)) throw new HttpError(400, `模型不存在或无法解析：${body.model}`);
       const controller = new AbortController();
       res.on('close', () => controller.abort());
       const request = {

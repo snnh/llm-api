@@ -173,7 +173,10 @@ test('web API rejects malformed, missing and oversized config payloads', async (
   const configPath = path.join(dir, 'config.json');
   writeFileSync(configPath, JSON.stringify({
     version: 1,
-    providers: [{ id: 'mock', interfaceType: 'openai-chat-completions', baseUrl: 'http://127.0.0.1:1' }],
+    providers: [
+      { id: 'mock', interfaceType: 'openai-chat-completions', baseUrl: 'http://127.0.0.1:1' },
+      { id: 'other', interfaceType: 'openai-chat-completions', baseUrl: 'http://127.0.0.1:2' },
+    ],
   }));
 
   const { child, ready } = startServer(configPath, ['--max-body-bytes', '128']);
@@ -228,6 +231,13 @@ test('web API rejects malformed, missing and oversized config payloads', async (
     body: JSON.stringify({ model: 'chat-1', prompt: 'x', maxTokens: 0 }),
   });
   assert.equal(badChatMax.status, 400);
+
+  const unknownChat = await fetch(`${base}/api/chat`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', origin: base },
+    body: JSON.stringify({ model: 'missing-model', prompt: 'x' }),
+  });
+  assert.equal(unknownChat.status, 400);
 });
 
 test('web save restores masked API, query, URL and nested secrets', async (t) => {

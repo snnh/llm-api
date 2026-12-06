@@ -636,6 +636,11 @@ export class ConfigState {
         out.push({ path: `families[${i}].provider`, code: 'UNRESOLVED_REF', severity: 'error', message: `provider 不存在：${f.provider}` });
       }
     });
+    this.raw.providers.forEach((p, i) => {
+      if (p.family !== undefined && !familyIds.has(p.family)) {
+        out.push({ path: `providers[${i}].family`, code: 'UNRESOLVED_REF', severity: 'error', message: `family 不存在：${p.family}` });
+      }
+    });
     const addresses = new Set<string>();
     (this.raw.models ?? []).forEach((m, i) => {
       if (addresses.has(m.id)) {
