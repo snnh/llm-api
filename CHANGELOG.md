@@ -39,12 +39,12 @@
 - embed/rerank/image 使用各自端点默认路径（不再误用 provider.path），请求级 `extra` 不能覆盖 model/input 等核心字段；200 错误 envelope 统一抛 `TRANSPORT`，rerank 缺失 index/score 不再伪造 0。
 - Gemini 流缺少 `finishReason` 时以 `done.stopReason="error"` 收尾；discover 改用 provider 级配置并从 `provider.path` 推导 `/models`，discovered 视图复用 provider 诊断/force/caching。
 - `createLLM()` 拒绝重复 provider/family/model id，alias 请求使用声明模型的 id 作为 upstream。
-- 配置合并支持在 `capabilities` / `defaults` / `fieldMap` 子键写 `null` 删除继承值；strict 模式补齐 `embed/rerank/image` 与 `defaults.retry` 未知字段诊断。
+- 配置合并支持在 `capabilities` / `defaults` / `fieldMap` 子键写 `null` 删除继承值；strict 模式补齐 `embed/rerank/image` 与 `defaults.retry` 未知字段诊断；`families.match` 的无效正则进入配置诊断，不再静默当作不匹配。
 - `describe()` 递归脱敏 provider/family/model 的 `extraBody` 等嵌套秘密，并对 `baseUrl` 的 userinfo / 敏感 query 参数脱敏；Web 保存同步恢复这些掩码值；`displayName` 进入 `ProviderView`。
 - 连接超时不再依赖 fetch 的 `AbortError` 名称；`retry.maxAttempts` 明确为包含首次请求的总尝试次数（`1` 不重试）。
 - 并发队列改为动态读取 `limits`，`apply()` 提高 `maxConcurrent` 时立即唤醒等待者；Web `/api/chat` 先校验 body 再发 SSE，并对慢客户端施加背压。
 - 构建改为 clean build，CI 校验 `dist` 同步；presets 增加 `./presets/*` 子路径导出；移除 transport 死分支、未使用的 `requestJson.status`、重复的 `EMPTY_USAGE`，复用 `KNOWN.endpointMapping`。
-- `dist` 生成 source map / declaration map 并随包发布（保留 `src/` 供映射），增加基础 CI workflow；测试扩展至 146 个本地 mock 契约测试。
+- `dist` 生成 source map / declaration map 并随包发布（保留 `src/` 供映射），增加基础 CI workflow；测试扩展至 147 个本地 mock 契约测试。
 
 ## 0.1.0 — 2026-11-21
 

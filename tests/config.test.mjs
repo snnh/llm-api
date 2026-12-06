@@ -25,6 +25,20 @@ test('provider/model addressing resolves to the right endpoint', () => {
   assert.equal(llm.model('claude/claude-3').provider, 'claude');
 });
 
+test('invalid regex family patterns are reported instead of silently ignored', () => {
+  const config = {
+    ...base,
+    families: [{ id: 'broken', match: ['^('], provider: 'chat' }],
+  };
+  const parsed = parseConfig(config);
+  assert.ok(parsed.config);
+  assert.deepEqual(parsed.diagnostics, []);
+  const llm = createLLM(config);
+  const diagnostic = llm.validate().find((item) => item.code === 'INVALID_VALUE' && item.path === 'families[0].match');
+  assert.ok(diagnostic);
+  assert.match(diagnostic.message, /无效正则/);
+});
+
 test('family match supplies context, defaults and capabilities', () => {
   const llm = createLLM(base);
   const view = llm.model('deepseek-chat');

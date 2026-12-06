@@ -1,6 +1,6 @@
 # LLM API 组件 — 设计计划
 
-> 状态：核心计划完成（价格统计、WebSocket mid-turn steering 等会话控制面除外），146 个契约测试通过
+> 状态：核心计划完成（价格统计、WebSocket mid-turn steering 等会话控制面除外），147 个契约测试通过
 > 参考：`snnh/openwebcode`（服务商档案模型）、`snnh/dsh-llm-service-lite`（适配器信条与失败语义）
 
 ## 1. 目标与非目标

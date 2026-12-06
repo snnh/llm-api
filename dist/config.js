@@ -544,6 +544,11 @@ export class ConfigState {
             if (f.provider !== undefined && !providerIds.has(f.provider)) {
                 out.push({ path: `families[${i}].provider`, code: 'UNRESOLVED_REF', severity: 'error', message: `provider 不存在：${f.provider}` });
             }
+            for (const pattern of f.match ?? []) {
+                if ((pattern.startsWith('^') || pattern.endsWith('$')) && !regexFor(pattern)) {
+                    out.push({ path: `families[${i}].match`, code: 'INVALID_VALUE', severity: 'error', message: `无效正则：${pattern}` });
+                }
+            }
         });
         this.raw.providers.forEach((p, i) => {
             if (p.family !== undefined && !familyIds.has(p.family)) {
