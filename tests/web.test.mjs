@@ -238,6 +238,11 @@ test('web API rejects malformed, missing and oversized config payloads', async (
     body: JSON.stringify({ model: 'missing-model', prompt: 'x' }),
   });
   assert.equal(unknownChat.status, 400);
+
+  const missingDiscover = await fetch(`${base}/api/discover`, { headers: { origin: base } });
+  assert.equal(missingDiscover.status, 400);
+  const unknownDiscover = await fetch(`${base}/api/discover?provider=missing`, { headers: { origin: base } });
+  assert.equal(unknownDiscover.status, 400);
 });
 
 test('web save restores masked API, query, URL and nested secrets', async (t) => {

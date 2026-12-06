@@ -95,7 +95,9 @@ function hasMaskedTree(value) {
 
 function hostnameOf(hostHeader) {
   try {
-    return new URL(`http://${hostHeader}`).hostname.toLowerCase().replace(/\.$/, '');
+    const url = new URL(`http://${hostHeader}`);
+    if (url.username || url.password) return undefined;
+    return url.hostname.toLowerCase().replace(/\.$/, '');
   } catch {
     return undefined;
   }
@@ -429,6 +431,7 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === 'GET' && url.pathname === '/api/discover') {
       const provider = url.searchParams.get('provider');
+      if (!provider) throw new HttpError(400, 'provider 必填');
       json(res, { candidates: await llm.discover(provider) });
       return;
     }
@@ -466,7 +469,9 @@ const server = http.createServer(async (req, res) => {
     res.writeHead(404).end('not found');
   } catch (error) {
     if (!res.headersSent) {
-      const status = error instanceof HttpError ? error.status : 500;
+      const configError = error && typeof error === 'object' &&
+        ['INVALID_CONFIG', 'INVALID_REQUEST', 'UNKNOWN_MODEL', 'UNSUPPORTED_FEATURE'].includes(error.code);
+      const status = error instanceof HttpError ? error.status : configError ? 400 : 500;
       if (status === 413) res.setHeader('connection', 'close');
       json(res, { error: error.message }, status);
     } else {
