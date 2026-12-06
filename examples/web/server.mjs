@@ -15,6 +15,10 @@ const flag = (name, fallback) => {
 const configPath = flag('--config', path.join(here, '../llm-api.config.yaml'));
 const port = Number(flag('--port', '8788'));
 const maxBodyBytes = Number(flag('--max-body-bytes', String(2 * 1024 * 1024)));
+if (!Number.isSafeInteger(port) || port < 0 || port > 65_535) {
+  console.error('--port 必须是 0-65535 的整数（0 表示临时端口）');
+  process.exit(1);
+}
 if (!Number.isSafeInteger(maxBodyBytes) || maxBodyBytes <= 0) {
   console.error('--max-body-bytes 必须是正整数');
   process.exit(1);
@@ -27,7 +31,13 @@ try {
   console.error(`无法读取 ${configPath}：${error.message}`);
   process.exit(1);
 }
-const llm = createLLM(raw, { source: configPath });
+let llm;
+try {
+  llm = createLLM(raw, { source: configPath });
+} catch (error) {
+  console.error(`无法初始化 ${configPath}：${error.message}`);
+  process.exit(1);
+}
 
 class HttpError extends Error {
   constructor(status, message) {
@@ -254,12 +264,19 @@ function restoreSecrets(current, candidate) {
   return next;
 }
 
+const SECURITY_HEADERS = {
+  'x-content-type-options': 'nosniff',
+  'x-frame-options': 'DENY',
+  'referrer-policy': 'no-referrer',
+  'content-security-policy': "default-src 'self'; connect-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'",
+};
+
 const json = (res, value, status = 200) => {
   const body = JSON.stringify(value);
   res.writeHead(status, {
+    ...SECURITY_HEADERS,
     'content-type': 'application/json; charset=utf-8',
     'cache-control': 'no-store',
-    'x-content-type-options': 'nosniff',
   });
   res.end(body);
 };
@@ -390,10 +407,10 @@ const server = http.createServer(async (req, res) => {
       res.end('cross-origin request rejected');
       return;
     }
-    if (req.method === 'GET' && staticFiles[url.pathname]) {
+    if (req.method === 'GET' && Object.hasOwn(staticFiles, url.pathname)) {
       const [file, type] = staticFiles[url.pathname];
       const body = await readFile(path.join(here, 'public', file));
-      res.writeHead(200, { 'content-type': type });
+      res.writeHead(200, { ...SECURITY_HEADERS, 'content-type': type });
       res.end(body);
       return;
     }
@@ -467,6 +484,7 @@ const server = http.createServer(async (req, res) => {
       };
       const events = llm.chatStream(request);
       res.writeHead(200, {
+        ...SECURITY_HEADERS,
         'content-type': 'text/event-stream; charset=utf-8',
         'cache-control': 'no-cache',
         connection: 'keep-alive',

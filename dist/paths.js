@@ -1,8 +1,9 @@
-/** Minimal path reader: supports `$.a.b`, arrays by index, and `[*]` expansion. */
+/** Minimal path reader: supports `$.a.b`, `[0]`/`.0` indexes, and `[*]` expansion. */
 export function selectPath(root, expression) {
     const segments = expression
         .replace(/^\$\.?/, '')
         .replace(/\[\*\]/g, '.[*]')
+        .replace(/\[(\d+)\]/g, '.$1')
         .split('.')
         .filter(Boolean);
     const walk = (value, index) => {

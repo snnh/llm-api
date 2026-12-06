@@ -801,7 +801,9 @@ export function createLLM(input, opts = {}) {
             }
             if (message.role !== 'user' && hasImage) {
                 const allowed = (message.role === 'assistant' && effective.interfaceType === 'gemini-generate-content') ||
-                    (message.role === 'tool' && effective.interfaceType !== 'openai-chat-completions');
+                    (message.role === 'tool' &&
+                        effective.interfaceType !== 'openai-chat-completions' &&
+                        effective.interfaceType !== 'gemini-generate-content');
                 if (!allowed) {
                     throw new LLMError('UNSUPPORTED_FEATURE', `图片输入不支持 ${message.role} 消息（${effective.interfaceType}）`, {
                         provider: effective.providerId,
@@ -1039,6 +1041,20 @@ export function createLLM(input, opts = {}) {
                 });
             }
         }
+        if (!effective.force && request.thinking &&
+            effective.interfaceType === 'openai-chat-completions' &&
+            effective.capabilities.thinkingStyle === 'effort_only') {
+            throw new LLMError('INVALID_REQUEST', `模型 ${effective.id} 使用 effort_only，不能发送 thinking 开关`, {
+                provider: effective.providerId,
+                model: effective.id,
+            });
+        }
+        if (!effective.force && request.thinking === 'disabled' && effective.capabilities.thinkingStyle === 'fixed') {
+            throw new LLMError('UNSUPPORTED_FEATURE', `模型 ${effective.id} 的 fixed 思考形态不支持 disabled`, {
+                provider: effective.providerId,
+                model: effective.id,
+            });
+        }
         if (!effective.force && request.thinking && effective.capabilities.thinking && !effective.capabilities.thinking.includes(request.thinking)) {
             throw new LLMError('INVALID_REQUEST', `模型 ${effective.id} 不支持思考模式 ${request.thinking}`, {
                 provider: effective.providerId,
@@ -1065,19 +1081,28 @@ export function createLLM(input, opts = {}) {
         return errors.length > 0 && errors.every((diagnostic) => diagnostic.code === 'NO_MATCH');
     }
     function splitAddress(snapshot, model, provider) {
+        const isDeclared = (name) => (snapshot.raw.models ?? []).some((item) => item.id === name || (item.aliases ?? []).includes(name));
+        // Exact declared ids/aliases and exact discovered ids win over slash parsing.
+        if (isDeclared(model))
+            return { name: model, ...(provider ? { provider } : {}) };
+        const discovered = findDiscoveredCandidate(model, provider);
+        if (discovered)
+            return { name: model, provider: provider ?? discovered.providerId };
         if (provider) {
             return model.startsWith(`${provider}/`)
                 ? { name: model.slice(provider.length + 1), provider }
                 : { name: model, provider };
         }
-        const slash = model.indexOf('/');
-        if (slash > 0) {
-            const maybeProvider = model.slice(0, slash);
-            const name = model.slice(slash + 1);
-            if (name && snapshot.providers().some((item) => item.id === maybeProvider)) {
-                return { name, provider: maybeProvider };
-            }
+        // Provider ids may contain `/`; use the longest matching prefix.
+        let best;
+        for (const item of snapshot.providers()) {
+            if (!model.startsWith(`${item.id}/`))
+                continue;
+            if (!best || item.id.length > best.id.length)
+                best = item;
         }
+        if (best)
+            return { name: model.slice(best.id.length + 1), provider: best.id };
         return { name: model };
     }
     function findDiscoveredCandidate(model, provider) {
@@ -1118,8 +1143,9 @@ export function createLLM(input, opts = {}) {
             for (const alias of model.aliases ?? [])
                 declared.add(alias);
         }
+        const providerIds = new Set(state.providers().map((item) => item.id));
         for (const [providerId, candidates] of discovered) {
-            if (!state.providers().some((item) => item.id === providerId))
+            if (!providerIds.has(providerId))
                 continue;
             for (const candidate of candidates) {
                 // A declared model already appears through state.views(); avoid showing

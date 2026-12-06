@@ -19,7 +19,7 @@ const interfaceType = z.enum([
 const caching = z.enum(['explicit', 'auto', 'none']);
 const thinkingStyle = z.enum(['thinking', 'enable_thinking', 'effort_only', 'fixed', 'extended', 'adaptive']);
 const stringMap = z.record(z.string(), z.unknown());
-const idSchema = z.string().regex(/^[A-Za-z0-9._-]{1,64}$/, 'id 只能包含字母、数字、点、下划线和短横线，长度 1-64');
+const idSchema = z.string().regex(/^[A-Za-z0-9._:/-]{1,64}$/, 'id 只能包含字母、数字、点、下划线、短横线、冒号和斜杠，长度 1-64');
 const capabilities = z
     .object({
     modalities: z.array(z.enum(['text', 'image', 'video'])).nullable().optional(),
@@ -543,6 +543,9 @@ export class ConfigState {
     /** Global diagnostics snapshot; retained as a compatibility alias. */
     diagnostics;
     globalDiagnostics;
+    viewsCache;
+    familyDiagnosticsCache;
+    providerViewsCache;
     constructor(raw, _opts = {}) {
         this.raw = raw;
         this.globalDiagnostics = this.inspectGlobal();
@@ -558,6 +561,9 @@ export class ConfigState {
             seen.add(p.id);
             if (p.baseUrl !== undefined && !/^https?:\/\//.test(p.baseUrl)) {
                 out.push({ path: `providers[${i}].baseUrl`, code: 'INVALID_URL', severity: 'error', message: 'baseUrl 必须是 http/https URL' });
+            }
+            if (p.path !== undefined && p.path.trim().length === 0) {
+                out.push({ path: `providers[${i}].path`, code: 'INVALID_VALUE', severity: 'error', message: 'provider.path 不能为空' });
             }
             if (p.apiKey !== undefined && p.apiKeyEnv !== undefined) {
                 out.push({ path: `providers[${i}]`, code: 'INVALID_VALUE', severity: 'warning', message: 'apiKey 与 apiKeyEnv 同时存在，优先 apiKey' });
@@ -624,6 +630,9 @@ export class ConfigState {
             if (m.baseUrl !== undefined && !/^https?:\/\//.test(m.baseUrl)) {
                 out.push({ path: `models[${i}].baseUrl`, code: 'INVALID_URL', severity: 'error', message: 'baseUrl 必须是 http/https URL' });
             }
+            if (m.upstream !== undefined && m.upstream.trim().length === 0) {
+                out.push({ path: `models[${i}].upstream`, code: 'INVALID_VALUE', severity: 'error', message: 'model.upstream 不能为空' });
+            }
             for (const key of Object.keys(m.extraBody ?? {})) {
                 if (PROTECTED_BODY_KEYS.includes(key)) {
                     out.push({ path: `models[${i}].extraBody.${key}`, code: 'INVALID_VALUE', severity: 'error', message: `extraBody 不允许覆盖核心字段 ${key}` });
@@ -636,8 +645,32 @@ export class ConfigState {
         return this.raw.providers;
     }
     providerViews() {
-        return this.raw.providers.map((p, index) => {
-            const diagnostics = this.globalDiagnostics.filter((d) => d.path.startsWith(`providers[${index}]`));
+        if (this.providerViewsCache)
+            return this.providerViewsCache.slice();
+        this.providerViewsCache = this.raw.providers.map((p, index) => {
+            const diagnostics = [];
+            const seen = new Set();
+            const add = (diagnostic) => {
+                const key = `${diagnostic.path}\u0000${diagnostic.message}`;
+                if (seen.has(key))
+                    return;
+                seen.add(key);
+                diagnostics.push(diagnostic);
+            };
+            for (const diagnostic of this.globalDiagnostics) {
+                if (diagnostic.path === `providers[${index}]` || diagnostic.path.startsWith(`providers[${index}].`))
+                    add(diagnostic);
+            }
+            for (const diagnostic of this.providerEffective(p.id).diagnostics)
+                add(diagnostic);
+            const familyIds = new Set((this.raw.families ?? [])
+                .filter((family) => family.provider === p.id || (!family.provider && this.singleProvider()?.id === p.id))
+                .map((family) => family.id));
+            for (const diagnostic of this.familyDiagnostics()) {
+                const match = /^families\[([^\]]+)\]/.exec(diagnostic.path);
+                if (match?.[1] && familyIds.has(match[1]))
+                    add(diagnostic);
+            }
             return {
                 id: p.id,
                 ...(p.displayName ? { displayName: p.displayName } : {}),
@@ -649,6 +682,7 @@ export class ConfigState {
                 diagnostics,
             };
         });
+        return this.providerViewsCache.slice();
     }
     familyIndex() {
         return this.raw.families ?? [];
@@ -672,6 +706,25 @@ export class ConfigState {
         if (unbound)
             return { model: unbound };
         return { mismatch: matches.length > 0 };
+    }
+    splitAddress(value, hint) {
+        if (hint) {
+            return value.startsWith(`${hint}/`)
+                ? { name: value.slice(hint.length + 1), provider: hint }
+                : { name: value, provider: hint };
+        }
+        // Provider ids may themselves contain `/`; prefer the longest matching
+        // prefix so `a/b/model` resolves provider `a/b`, not provider `a`.
+        let best;
+        for (const provider of this.raw.providers) {
+            if (!value.startsWith(`${provider.id}/`))
+                continue;
+            if (!best || provider.id.length > best.id.length)
+                best = provider;
+        }
+        return best
+            ? { name: value.slice(best.id.length + 1), provider: best.id }
+            : { name: value };
     }
     singleProvider() {
         const enabled = this.raw.providers.filter((p) => p.enabled !== false);
@@ -705,6 +758,8 @@ export class ConfigState {
      * because no literal probe could be derived from their pattern.
      */
     familyDiagnostics() {
+        if (this.familyDiagnosticsCache)
+            return this.familyDiagnosticsCache.slice();
         const out = [];
         for (const family of this.raw.families ?? []) {
             let provider = family.provider
@@ -723,7 +778,8 @@ export class ConfigState {
                     out.push(diagnostic);
             }
         }
-        return out;
+        this.familyDiagnosticsCache = out;
+        return out.slice();
     }
     /**
      * Resolve a discovered candidate as a provider-level draft when no declared
@@ -758,19 +814,17 @@ export class ConfigState {
         return effective;
     }
     resolve(idOrAddress, providerHint) {
+        // An exact declared id/alias wins over provider/model address parsing. This
+        // keeps OpenRouter-style ids containing `/` addressable without a hint.
+        const exact = this.declaredFor(idOrAddress, providerHint);
         let name = idOrAddress;
         let hint = providerHint;
-        if (!hint && idOrAddress.includes('/')) {
-            const [maybeProvider, ...rest] = idOrAddress.split('/');
-            if (this.raw.providers.some((p) => p.id === maybeProvider)) {
-                hint = maybeProvider;
-                name = rest.join('/');
-            }
+        if (!exact.model && !exact.mismatch) {
+            const split = this.splitAddress(idOrAddress, providerHint);
+            name = split.name;
+            hint = split.provider;
         }
-        else if (hint && idOrAddress.startsWith(`${hint}/`)) {
-            name = idOrAddress.slice(hint.length + 1);
-        }
-        const declaredLookup = this.declaredFor(name, hint);
+        const declaredLookup = exact.model || exact.mismatch ? exact : this.declaredFor(name, hint);
         const declared = declaredLookup.model;
         const diagnostics = [];
         if (declaredLookup.mismatch) {
@@ -1038,6 +1092,31 @@ export class ConfigState {
         if (capabilities.parallelToolCalls === false && interfaceType !== 'openai-chat-completions') {
             diagnostics.push({ path: `${this.entryPath(model, family, provider)}.capabilities.parallelToolCalls`, code: 'UNSUPPORTED_FEATURE', severity: 'error', message: 'parallelToolCalls 开关只在 chat-completions 上可用' });
         }
+        const thinkingModes = capabilities.thinking ?? [];
+        const effortModes = Array.isArray(capabilities.effort) ? capabilities.effort : [];
+        const capabilityPath = `${this.entryPath(model, family, provider)}.capabilities`;
+        if (thinkingModes.length > 0 && !capabilities.thinkingStyle) {
+            diagnostics.push({ path: `${capabilityPath}.thinking`, code: 'INVALID_VALUE', severity: 'error', message: '声明了 thinking 但没有 thinkingStyle，思考模式不会下发' });
+        }
+        if (effortModes.length > 0 && !capabilities.thinkingStyle) {
+            diagnostics.push({ path: `${capabilityPath}.effort`, code: 'INVALID_VALUE', severity: 'error', message: '声明了 effort 但没有 thinkingStyle，effort 不会下发' });
+        }
+        if (capabilities.thinkingStyle === 'effort_only' && thinkingModes.length > 0) {
+            diagnostics.push({ path: `${capabilityPath}.thinking`, code: 'INVALID_VALUE', severity: 'error', message: 'effort_only 只消费 effort，不消费 thinking' });
+        }
+        if (capabilities.thinkingStyle === 'fixed' && thinkingModes.includes('disabled')) {
+            diagnostics.push({ path: `${capabilityPath}.thinking`, code: 'INVALID_VALUE', severity: 'error', message: 'fixed 思考形态不支持 disabled' });
+        }
+        if (interfaceType === 'openai-responses' && thinkingModes.length > 0) {
+            diagnostics.push({ path: `${capabilityPath}.thinking`, code: 'UNSUPPORTED_FEATURE', severity: 'error', message: 'Responses 不支持 request.thinking，请使用 effort' });
+        }
+        if (interfaceType === 'openai-chat-completions' && capabilities.thinkingStyle === 'thinking' && thinkingModes.includes('adaptive')) {
+            diagnostics.push({ path: `${capabilityPath}.thinking`, code: 'UNSUPPORTED_FEATURE', severity: 'error', message: 'chat-completions 的 thinking 形态不支持 adaptive' });
+        }
+        if (interfaceType === 'anthropic-messages' && capabilities.thinkingStyle === 'thinking' &&
+            effortModes.length > 0 && !capabilities.outputConfigEffort) {
+            diagnostics.push({ path: `${capabilityPath}.effort`, code: 'UNSUPPORTED_FEATURE', severity: 'error', message: 'Anthropic thinking 形态需要 outputConfigEffort 才能下发 effort' });
+        }
         if (compat.omitMaxTokens && interfaceType === 'anthropic-messages') {
             diagnostics.push({ path: `${this.entryPath(model, family, provider)}.compat.omitMaxTokens`, code: 'UNSUPPORTED_FEATURE', severity: 'error', message: 'Anthropic Messages 必须发送 max_tokens，omitMaxTokens 不适用' });
         }
@@ -1068,6 +1147,8 @@ export class ConfigState {
         return `providers[${provider.id}]`;
     }
     views() {
+        if (this.viewsCache)
+            return this.viewsCache.slice();
         const out = [];
         for (const m of this.raw.models ?? []) {
             try {
@@ -1093,16 +1174,24 @@ export class ConfigState {
                 });
             }
         }
-        return out;
+        this.viewsCache = out;
+        return out.slice();
     }
     modelView(id, provider) {
-        const name = provider && id.startsWith(`${provider}/`) ? id.slice(provider.length + 1) : id;
-        const declaredLookup = this.declaredFor(name, provider);
+        const exact = this.declaredFor(id, provider);
+        let name = id;
+        let hint = provider;
+        if (!exact.model && !exact.mismatch) {
+            const split = this.splitAddress(id, provider);
+            name = split.name;
+            hint = split.provider;
+        }
+        const declaredLookup = exact.model || exact.mismatch ? exact : this.declaredFor(name, hint);
         if (provider && declaredLookup.mismatch)
             return undefined;
         const declared = declaredLookup.model;
         try {
-            const effective = this.resolve(name, provider);
+            const effective = this.resolve(name, hint);
             return toView(effective);
         }
         catch (cause) {

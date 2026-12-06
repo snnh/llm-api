@@ -262,7 +262,7 @@ families:
     maxOutput: 128000
     capabilities:
       tools: true
-      thinking: [enabled, disabled]
+      thinking: [enabled]
       effort: [low, high, max]
       thinkingStyle: fixed     # 思考恒开；给 effort 时原样下发 reasoning_effort
       deferLoading: true
@@ -275,7 +275,6 @@ families:
     capabilities:
       tools: true
       thinking: [enabled, disabled]
-      effort: [low, high, max]
       thinkingStyle: thinking
       deferLoading: true
 
@@ -287,7 +286,6 @@ families:
     capabilities:
       tools: true
       thinking: [enabled, disabled]
-      effort: [low, high, max]
       thinkingStyle: thinking
 
   # ---------------------------------------------------------------- Kimi
@@ -361,7 +359,7 @@ families:
       tools: true
       modalities: [text, image, video]
       videoQuality: { low: low, medium: default, default: default, high: high }
-      thinking: [adaptive, disabled]
+      thinking: [enabled, disabled]
       thinkingStyle: thinking
       reasoningContent: true
 
@@ -397,7 +395,6 @@ families:
       tools: true
       modalities: [text, image, video]
       videoQuality: { low: low, medium: default, default: default, high: high }
-      thinking: [enabled, adaptive]
       effort: [low, medium, high, xhigh, max]
       thinkingStyle: effort_only
       reasoningContent: true
@@ -411,7 +408,6 @@ families:
       tools: true
       modalities: [text, image, video]
       videoQuality: { low: low, medium: default, default: default, high: high }
-      thinking: [enabled, adaptive]
       effort: [low, medium, high, xhigh, max]
       thinkingStyle: effort_only
       reasoningContent: true
@@ -479,8 +475,7 @@ families:
     capabilities:
       tools: true
       modalities: [text, image]
-      effort: [low, medium, high, xhigh, max]   # none / minimal 会被 400
-      thinking: [enabled]                       # 推理常开，无法关闭
+      effort: [low, medium, high, xhigh, max]   # none / minimal 会被 400；推理常开
       thinkingStyle: effort_only
       responsesEncryptedReplay: true
       unsupportedParams: [temperature, topP, top_p, topLogprobs, top_logprobs, logprobs]  # 官方：reasoning effort 非 none 时移除；仅建议，不拦截

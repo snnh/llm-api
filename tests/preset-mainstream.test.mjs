@@ -94,7 +94,6 @@ test('preset declares each vendor dialect exactly once', () => {
   });
   assert.equal(llm.model('gpt-6.2-astra').capabilities.thinkingStyle, 'effort_only');
   assert.deepEqual(llm.model('gpt-6.2-astra').capabilities.effort, ['low', 'medium', 'high', 'xhigh', 'max']);
-  assert.deepEqual(llm.model('gpt-6.2-astra').capabilities.thinking, ['enabled']);
   assert.deepEqual(llm.model('gpt-6.2-astra').capabilities.unsupportedParams, [
     'temperature', 'topP', 'top_p', 'topLogprobs', 'top_logprobs', 'logprobs',
   ]);
@@ -222,7 +221,7 @@ test('preset requests hit the right wire shapes', async (t) => {
   );
 
   // MiniMax M4 OpenAI：reasoning_effort + reasoning_content，不默认发上限
-  await ask('MiniMax-M4-openai', { effort: 'high', thinking: 'enabled' });
+  await ask('MiniMax-M4-openai', { effort: 'high' });
   assert.ok(mock.captured.at(-1).path.endsWith('/chat/completions'));
   assert.equal(lastBody().reasoning_effort, 'high');
   assert.equal(lastBody().thinking, undefined);
@@ -249,7 +248,7 @@ test('preset requests hit the right wire shapes', async (t) => {
   assert.equal(lastBody().max_output_tokens, 1024);
   await assert.rejects(
     ask('MiniMax-M4-responses', { thinking: 'disabled' }),
-    (error) => error.code === 'INVALID_REQUEST',
+    (error) => error.code === 'UNSUPPORTED_FEATURE',
   );
 
   // Claude 5.5：adaptive + output_config.effort + 显式缓存断点

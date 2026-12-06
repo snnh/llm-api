@@ -320,6 +320,9 @@ export declare class ConfigState {
     /** Global diagnostics snapshot; retained as a compatibility alias. */
     readonly diagnostics: Diagnostic[];
     readonly globalDiagnostics: Diagnostic[];
+    private viewsCache?;
+    private familyDiagnosticsCache?;
+    private providerViewsCache?;
     constructor(raw: LLMConfig, _opts?: CreateOptions);
     private inspectGlobal;
     providers(): ProviderConfig[];
@@ -327,6 +330,7 @@ export declare class ConfigState {
     private familyIndex;
     private modelProviderId;
     private declaredFor;
+    private splitAddress;
     private singleProvider;
     /** Provider-level effective config for endpoint discovery, independent of any model entry. */
     providerEffective(providerId: string): EffectiveModel;

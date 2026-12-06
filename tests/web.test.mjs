@@ -93,6 +93,9 @@ test('web API exposes state without schema and rejects cross-origin requests', a
   const modelUtils = await fetch(`${base}/model-utils.js`);
   assert.equal(modelUtils.status, 200);
   assert.match(await modelUtils.text(), /modelIdFor/);
+  assert.equal(modelUtils.headers.get('x-frame-options'), 'DENY');
+  assert.match(modelUtils.headers.get('content-security-policy') ?? '', /frame-ancestors 'none'/);
+  assert.equal((await fetch(`${base}/__proto__`)).status, 404);
 
   const cross = await fetch(`${base}/api/validate`, {
     method: 'POST',
