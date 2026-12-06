@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.0 — 2026-12-06
+## 0.2.1 — 2026-12-06
 
 - provider/family/model 的 `id` 和 `aliases` 现在接受汉字（CJK 统一表意文字、扩展 A、兼容表意文字及 `〇`），仍拒绝空白、emoji 和超长值。
 - 暂不支持的能力声明（如 `deferLoading`、`thinkingStyle`、`parallelToolCalls`、`caching: explicit`）不再在配置期报错；声明保留，只有请求实际使用到该能力时才返回 `UNSUPPORTED_FEATURE`，消息为“暂不支持该功能”。
