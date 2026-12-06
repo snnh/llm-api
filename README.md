@@ -335,7 +335,7 @@ pnpm web        # http://127.0.0.1:8788
 # 或指定配置：node examples/web/server.mjs --config path/to/config.yaml --port 8788
 ```
 
-三块页面：配置（JSON 编辑 + 校验路径 + 应用 + 写回 + 脱敏）、模型（声明列表 + 家族回退 + 端点发现/加入草稿）、对话（流式 text/thinking/tool/usage）。Web 对 HTTP 错误、前端网络错误和 SSE error 都会给出明确提示；“加入 models”会生成符合 `idSchema` 的安全 id，把候选原始 id 写入 `upstream`，按最长 provider 兼容 family 匹配并保留上下文/输出元数据。网页由 `describe()` 拿脱敏配置，保存时服务端把掩码密钥还原（含 `baseUrl` 的 userinfo/敏感 query、provider/family/model 的 `extraBody` 等嵌套值），不会写坏文件；provider id 重命名时密钥按 id → 端点 → 原位置恢复，无法恢复的占位符直接拒绝写盘，删除 `apiKey` 视为显式清除。`/api/*` 只接受 Host 为 `127.0.0.1` / `localhost` / `[::1]` 的同源请求；静态页面和 JSON/SSE 响应带 CSP、`X-Frame-Options: DENY` 等安全头，静态路径查询不会走对象原型链。
+三块页面：配置（JSON 编辑 + 校验路径 + 应用 + 写回 + 脱敏）、模型（声明列表 + 家族回退 + 端点发现/加入草稿）、对话（流式 text/thinking/tool/usage）。Web 对 HTTP 错误、前端网络错误和 SSE error 都会给出明确提示；“加入 models”会生成符合 `idSchema` 的安全 id，把候选原始 id 写入 `upstream`，按最长 provider 兼容 family 匹配并保留上下文/输出元数据。网页由 `describe()` 拿脱敏配置，保存时服务端把掩码密钥还原（含 `baseUrl` 的 userinfo/敏感 query、provider/family/model 的 `extraBody` 等嵌套值），不会写坏文件；provider id 重命名时密钥按 id 或端点恢复；同位置的新 provider 不会继承旧密钥，无法恢复的占位符直接拒绝写盘，删除 `apiKey` 视为显式清除。`/api/*` 只接受 Host 为 `127.0.0.1` / `localhost` / `[::1]` 的同源请求；静态页面和 JSON/SSE 响应带 CSP、`X-Frame-Options: DENY` 等安全头，静态路径查询不会走对象原型链。
 写配置的接口要求 `application/json` 和 `{ config }`，非 JSON / 非法 JSON / 缺少 config / 超大 body 分别返回 `415` / `400` / `400` / `413`；`/api/save` 先应用再写回；写盘失败会回滚内存配置，避免“页面显示已应用但文件没变”。`/api/chat` 在写 200/SSE 响应头前校验请求体，并对 SSE 写入施加背压，避免浏览器慢读时无限堆积。
 
 ## 示例与测试
@@ -343,7 +343,7 @@ pnpm web        # http://127.0.0.1:8788
 ```sh
 export DEEPSEEK_API_KEY=...
 pnpm example    # 流式打印，展示生效模型视图
-pnpm test       # 185 个契约测试（node:test + 本地 mock 上游）
+pnpm test       # 197 个契约测试（node:test + 本地 mock 上游）
 # CI 会同时执行 typecheck、test 和 npm pack --dry-run
 # 发布包包含 source map / declaration map，并保留 src/ 供映射回源码
 node --test tests/dialects.test.mjs   # 国内模型方言矩阵：只改配置

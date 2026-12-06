@@ -7,6 +7,7 @@ test('web model ids are safe, bounded and collision-free', () => {
   assert.equal(modelIdFor('llama3.2:7b', []), 'llama3.2-7b');
   assert.equal(modelIdFor('x'.repeat(80), []).length, 64);
   assert.equal(modelIdFor('a/b', [{ id: 'a-b' }, { id: 'a-b-2' }]), 'a-b-3');
+  assert.equal(modelIdFor('a/b', [{ id: 'other', aliases: ['a-b'] }]), 'a-b-2');
 });
 
 test('web family adoption uses the longest provider-compatible match', () => {

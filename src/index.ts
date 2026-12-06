@@ -381,7 +381,8 @@ function validateRequestShape(
       optionalString(message.id, `messages[${index}].id`);
       const content = message.content;
       if (content !== undefined) validateContent(content, `messages[${index}].content`);
-      const emptyContent = content === '' || (Array.isArray(content) && content.length === 0);
+      const emptyContent = content === undefined || content === '' ||
+        (Array.isArray(content) && content.length === 0);
       if ((role === 'user' || role === 'tool') && content === undefined) {
         fail(`messages[${index}].content 不能为空`);
       }
@@ -1169,6 +1170,15 @@ export function createLLM(input: LLMConfig | unknown, opts: CreateOptions = {}):
     body: Record<string, unknown>,
     signal?: AbortSignal,
   ): Promise<{ json: unknown }> {
+    for (const field of ['path', 'readPath'] as const) {
+      const value = mapping?.[field];
+      if (value !== undefined && value.trim().length === 0) {
+        throw new LLMError('INVALID_CONFIG', `端点 ${field} 不能为空`, {
+          provider: effective.providerId,
+          model: effective.id,
+        });
+      }
+    }
     const apiKey = resolveApiKey(effective, opts.env);
     const headers = buildHeaders(effective, apiKey);
     const url = joinUrl(effective.baseUrl, mapping?.path ?? defaultPath, defaultPath, effective.query);
@@ -1457,6 +1467,18 @@ export function createLLM(input: LLMConfig | unknown, opts: CreateOptions = {}):
           model: effective.id,
         });
       }
+      if (provider.discover?.path !== undefined && provider.discover.path.trim().length === 0) {
+        throw new LLMError('INVALID_CONFIG', 'discover.path 不能为空', {
+          provider: effective.providerId,
+          model: effective.id,
+        });
+      }
+      if (provider.discover?.readPath !== undefined && provider.discover.readPath.trim().length === 0) {
+        throw new LLMError('INVALID_CONFIG', 'discover.readPath 不能为空', {
+          provider: effective.providerId,
+          model: effective.id,
+        });
+      }
       const apiKey = resolveApiKey(effective, opts.env);
       const headers = buildHeaders(effective, apiKey);
       const path = discoveryPath(provider);
@@ -1510,9 +1532,17 @@ export function createLLM(input: LLMConfig | unknown, opts: CreateOptions = {}):
       const mapping = effective.provider.embed;
       const { json } = await endpointCall(effective, mapping, '/embeddings', body, request.signal);
       const defaultRead = mapping?.readPath === undefined;
-      const raw = defaultRead
+      const selected = defaultRead
         ? selectArray(json, '$.data')
         : selectPath(json, mapping.readPath!);
+      // A custom readPath may point at the container (`$.data`) rather than
+      // its members. Unwrap one array level when the members look like
+      // embeddings, but keep `$.data[0].embedding` (a single vector) intact.
+      const container = selected.length === 1 ? selected[0] : undefined;
+      const raw = Array.isArray(container) && container.length > 0 &&
+        container.every((item) => Array.isArray(item) || obj(item)?.embedding !== undefined)
+        ? container
+        : selected;
       if (raw.length === 0) {
         throw new LLMError('EMPTY_RESPONSE', 'embedding 响应没有数据', {
           provider: effective.providerId,
@@ -1520,7 +1550,7 @@ export function createLLM(input: LLMConfig | unknown, opts: CreateOptions = {}):
         });
       }
       const entries = raw.map((value, position) => {
-        const entry = defaultRead ? obj(value) : undefined;
+        const entry = obj(value);
         const vector = entry && Array.isArray(entry.embedding) ? entry.embedding : value;
         const index = entry ? (num(entry.index) ?? position) : position;
         if (!Number.isSafeInteger(index) || index < 0) {
@@ -1666,19 +1696,29 @@ function readCandidates(
   } else if (Array.isArray(root.models)) {
     items = root.models;
   } else if (root.models && typeof root.models === 'object') {
-    items = Object.entries(root.models as Record<string, unknown>).map(([id, value]) => ({ id, ...(obj(value) ?? {}) }));
+    items = Object.entries(root.models as Record<string, unknown>).map(([id, value]) => ({ ...(obj(value) ?? {}), id }));
   }
   const out: ModelCandidate[] = [];
+  const seen = new Set<string>();
+  const add = (candidate: ModelCandidate): void => {
+    if (!candidate.id.trim() || seen.has(candidate.id)) return;
+    seen.add(candidate.id);
+    out.push(candidate);
+  };
+  const normalizeId = (rawId: string): string =>
+    options.stripModelsPrefix ? rawId.replace(/^models\//, '') : rawId;
   for (const item of items) {
     if (typeof item === 'string') {
-      out.push({ id: item });
+      add({ id: normalizeId(item) });
       continue;
     }
     const entry = obj(item);
     if (!entry) continue;
-    const rawId = str(entry.id) ?? str(entry.model) ?? str(entry.name);
+    const rawId = [entry.id, entry.model, entry.name]
+      .find((value): value is string => typeof value === 'string' && value.trim().length > 0);
     if (!rawId) continue;
-    const id = options.stripModelsPrefix ? rawId.replace(/^models\//, '') : rawId;
+    const id = normalizeId(rawId);
+    if (!id) continue;
     const topProvider = obj(entry.top_provider);
     const contextWindow =
       positiveSafeInteger(entry.context_length) ?? positiveSafeInteger(entry.context_window) ??
@@ -1691,7 +1731,7 @@ function readCandidates(
       positiveSafeInteger(entry.output_token_limit) ?? positiveSafeInteger(entry.outputTokenLimit) ??
       positiveSafeInteger(topProvider?.max_completion_tokens);
     const displayName = str(entry.display_name) ?? str(entry.displayName) ?? str(entry.name);
-    out.push({
+    add({
       id,
       ...(displayName ? { name: displayName } : {}),
       ...(contextWindow !== undefined ? { contextWindow } : {}),
@@ -1707,4 +1747,3 @@ export type { ErrorCode } from './errors.ts';
 export type * from './types.ts';
 export type { EffectiveModel } from './config.ts';
 export { ConfigState } from './config.ts';
-export type { ProviderConfig, ProviderView, ModelView, Diagnostic, ApplyResult, ChangeEvent };

@@ -46,7 +46,7 @@ class HttpError extends Error {
   }
 }
 
-const MASK = /…|^•+$/;
+const MASK = /…|•{3,}/;
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]', '::1']);
 
 function isMasked(value) {
@@ -103,6 +103,27 @@ function hasMaskedTree(value) {
   return false;
 }
 
+function restoreUnknownFields(target, previous, known, path) {
+  for (const [key, value] of Object.entries(target)) {
+    if (known.has(key)) continue;
+    target[key] = restoreMaskedTree(value, previous?.[key], `${path}.${key}`);
+  }
+}
+
+const ROOT_KEYS = new Set(['version', 'force', 'defaults', 'providers', 'families', 'models']);
+const PROVIDER_KEYS = new Set([
+  'id', 'enabled', 'force', 'interfaceType', 'displayName', 'baseUrl', 'path', 'query', 'headers', 'auth',
+  'apiKey', 'apiKeyEnv', 'caching', 'includeUsage', 'extraBody', 'toolFields', 'messageFields', 'fieldMap',
+  'family', 'maxConcurrent', 'maxBufferedEvents', 'maxBufferedBytes', 'streamIdleTimeoutMs', 'bodyIdleTimeoutMs',
+  'connectTimeoutMs', 'maxEventBytes', 'maxResponseBytes', 'retry', 'discover', 'embed', 'rerank', 'image',
+  'errors', 'compat',
+]);
+const ENTRY_KEYS = new Set([
+  'id', 'force', 'aliases', 'enabled', 'provider', 'family', 'upstream', 'interfaceType', 'baseUrl',
+  'contextWindow', 'maxOutput', 'defaults', 'capabilities', 'caching', 'extraBody', 'toolFields',
+  'messageFields', 'fieldMap', 'compat', 'match',
+]);
+
 function hostnameOf(hostHeader) {
   try {
     const url = new URL(`http://${hostHeader}`);
@@ -134,11 +155,11 @@ function restoreSecrets(current, candidate) {
   const used = new Set();
 
   /**
-   * Provider ids can be renamed in the editor. Prefer id, then the endpoint
-   * (interface + baseUrl), then the original position; never invent a secret
-   * for a provider that has no predecessor.
+   * Provider ids can be renamed in the editor. Match by id first, then by the
+   * endpoint (interface + baseUrl). Never transfer a secret from a provider
+   * that merely occupied the same array position.
    */
-  function previousFor(provider, index) {
+  function previousFor(provider) {
     const byId = previousProviders.find(({ item, index: itemIndex }) =>
       !used.has(itemIndex) && item.id === provider.id,
     );
@@ -149,8 +170,9 @@ function restoreSecrets(current, candidate) {
       baseUrlIdentity(item.baseUrl) === baseUrlIdentity(provider.baseUrl),
     );
     if (byAddress.length === 1) return byAddress[0];
-    const byIndex = previousProviders[index];
-    return byIndex && !used.has(index) ? byIndex : undefined;
+    // Do not fall back to the old array position: replacing a provider at the
+    // same index must not transfer the previous provider's credentials.
+    return undefined;
   }
 
   function restoreEntrySecrets(section) {
@@ -166,11 +188,12 @@ function restoreSecrets(current, candidate) {
           entry[key] = restoreMaskedTree(entry[key], old?.[key], `${section}[${index}].${key}`);
         }
       }
+      restoreUnknownFields(entry, old, ENTRY_KEYS, `${section}[${index}]`);
     }
   }
 
   for (const [index, provider] of (next.providers ?? []).entries()) {
-    const previous = previousFor(provider, index);
+    const previous = previousFor(provider);
     if (previous) used.add(previous.index);
     const old = previous?.item;
 
@@ -231,10 +254,15 @@ function restoreSecrets(current, candidate) {
         }
       }
     }
+    restoreUnknownFields(provider, old, PROVIDER_KEYS, `providers[${index}]`);
   }
 
   restoreEntrySecrets('families');
   restoreEntrySecrets('models');
+  for (const [key, value] of Object.entries(next)) {
+    if (ROOT_KEYS.has(key)) continue;
+    next[key] = restoreMaskedTree(value, current[key], key);
+  }
 
   const unresolved = [];
   for (const [index, provider] of (next.providers ?? []).entries()) {
@@ -295,7 +323,7 @@ function validateChatBody(body) {
     throw new HttpError(400, 'system 必须是字符串');
   }
   if (body.maxTokens !== undefined &&
-      (!Number.isSafeInteger(Number(body.maxTokens)) || Number(body.maxTokens) <= 0)) {
+      (typeof body.maxTokens !== 'number' || !Number.isSafeInteger(body.maxTokens) || body.maxTokens <= 0)) {
     throw new HttpError(400, 'maxTokens 必须是正整数');
   }
   if (body.thinking !== undefined && !['enabled', 'disabled', 'adaptive'].includes(body.thinking)) {
@@ -400,7 +428,17 @@ function sameOrigin(req) {
 }
 
 const server = http.createServer(async (req, res) => {
-  const url = new URL(req.url, `http://127.0.0.1:${port}`);
+  let url;
+  try {
+    if (typeof req.url !== 'string') throw new TypeError('missing request target');
+    url = new URL(req.url, `http://127.0.0.1:${port}`);
+  } catch {
+    // Node's HTTP parser accepts some targets that WHATWG URL rejects (for
+    // example `http://[`). Reject them without letting the async handler
+    // reject and take down the process.
+    json(res, { error: '非法的请求目标' }, 400);
+    return;
+  }
   try {
     if (url.pathname.startsWith('/api/') && !sameOrigin(req)) {
       res.writeHead(403, { 'content-type': 'text/plain; charset=utf-8' });

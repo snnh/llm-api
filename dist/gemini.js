@@ -525,7 +525,7 @@ export const geminiAdapter = {
             return;
         }
         const handle = await openStream(spec);
-        const contentType = handle.response.headers.get('content-type') ?? '';
+        const contentType = (handle.response.headers.get('content-type') ?? '').toLowerCase();
         if (!contentType.includes('text/event-stream')) {
             const { json, text } = await readNonSseJson(handle, spec);
             ctx.onRawEvent?.(text);

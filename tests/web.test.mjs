@@ -248,6 +248,13 @@ test('web API rejects malformed, missing and oversized config payloads', async (
   });
   assert.equal(badChatMax.status, 400);
 
+  const badChatMaxType = await fetch(`${base}/api/chat`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', origin: base },
+    body: JSON.stringify({ model: 'chat-1', prompt: 'x', maxTokens: '5' }),
+  });
+  assert.equal(badChatMaxType.status, 400);
+
   const unknownChat = await fetch(`${base}/api/chat`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', origin: base },
@@ -266,11 +273,13 @@ test('web save restores masked API, query, URL and nested secrets', async (t) =>
   const configPath = path.join(dir, 'config.json');
   const original = {
     version: 1,
+    rootToken: 'sk-root-secret-value',
     providers: [{
       id: 'mock',
       interfaceType: 'openai-chat-completions',
       baseUrl: 'http://user:pass@127.0.0.1:1/v1?access_token=sk-url-secret',
       apiKey: 'sk-real-secret-value-1234',
+      futureSecret: 'sk-provider-custom-secret',
       headers: { authorization: 'Bearer real-header-secret', 'x-keep': 'plain' },
       query: { key: 'real-query-secret' },
       extraBody: { nested: { access_token: 'sk-extra-secret' } },
@@ -302,6 +311,8 @@ test('web save restores masked API, query, URL and nested secrets', async (t) =>
   assert.notEqual(masked.apiKey, original.providers[0].apiKey);
   assert.notEqual(masked.headers.authorization, original.providers[0].headers.authorization);
   assert.notEqual(masked.query.key, original.providers[0].query.key);
+  assert.notEqual(masked.futureSecret, original.providers[0].futureSecret);
+  assert.notEqual(state.config.rootToken, original.rootToken);
   assert.match(masked.apiKey, /…/);
 
   masked.displayName = 'Masked Save';
@@ -316,6 +327,8 @@ test('web save restores masked API, query, URL and nested secrets', async (t) =>
   const written = JSON.parse(readFileSync(configPath, 'utf8')).providers[0];
   assert.equal(written.displayName, 'Masked Save');
   assert.equal(written.apiKey, original.providers[0].apiKey);
+  assert.equal(written.futureSecret, original.providers[0].futureSecret);
+  assert.equal(JSON.parse(readFileSync(configPath, 'utf8')).rootToken, original.rootToken);
   assert.equal(written.headers.authorization, original.providers[0].headers.authorization);
   assert.equal(written.headers['x-keep'], 'plain');
   assert.equal(written.query.key, original.providers[0].query.key);
@@ -341,6 +354,8 @@ test('web save restores masked API, query, URL and nested secrets', async (t) =>
   const renamed = JSON.parse(readFileSync(configPath, 'utf8')).providers[0];
   assert.equal(renamed.id, 'renamed');
   assert.equal(renamed.apiKey, original.providers[0].apiKey);
+  assert.equal(renamed.futureSecret, original.providers[0].futureSecret);
+  assert.equal(JSON.parse(readFileSync(configPath, 'utf8')).rootToken, original.rootToken);
   assert.equal(renamed.headers.authorization, original.providers[0].headers.authorization);
   assert.equal(renamed.query.key, original.providers[0].query.key);
   assert.equal(renamed.baseUrl, original.providers[0].baseUrl);
@@ -427,6 +442,60 @@ test('web chat aborts the upstream stream when the browser disconnects', async (
   } finally {
     clearTimeout(timeout);
   }
+});
+
+test('web server rejects malformed request targets without exiting', async (t) => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'llm-api-web-target-'));
+  const configPath = path.join(dir, 'config.json');
+  writeFileSync(configPath, JSON.stringify({
+    version: 1,
+    providers: [{ id: 'mock', interfaceType: 'openai-chat-completions', baseUrl: 'http://127.0.0.1:1' }],
+  }));
+  const { child, ready } = startServer(configPath);
+  t.after(() => child.kill());
+  const base = await ready;
+
+  const malformed = await rawRequest(base, 'http://[');
+  assert.equal(malformed.status, 400);
+  assert.equal(child.exitCode, null);
+  assert.equal((await rawRequest(base, '/api/state')).status, 200);
+});
+
+test('web save never transfers a masked secret to a replacement provider', async (t) => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'llm-api-web-replace-'));
+  const configPath = path.join(dir, 'config.json');
+  const original = {
+    version: 1,
+    providers: [{
+      id: 'old',
+      interfaceType: 'openai-chat-completions',
+      baseUrl: 'http://127.0.0.1:1',
+      apiKey: 'sk-old-secret-value',
+    }],
+    families: [{ id: 'default', match: ['m-'], provider: 'old' }],
+  };
+  writeFileSync(configPath, JSON.stringify(original));
+  const { child, ready } = startServer(configPath);
+  t.after(() => child.kill());
+  const base = await ready;
+
+  const state = await (await fetch(`${base}/api/state`)).json();
+  const next = structuredClone(state.config);
+  next.providers[0] = {
+    id: 'new',
+    interfaceType: 'openai-chat-completions',
+    baseUrl: 'http://127.0.0.1:9',
+    apiKey: state.config.providers[0].apiKey,
+  };
+  next.families[0].provider = 'new';
+  const save = await fetch(`${base}/api/save`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', origin: base },
+    body: JSON.stringify({ config: next }),
+  });
+  assert.equal(save.status, 400);
+  assert.match((await save.json()).error, /脱敏/);
+  assert.deepEqual(JSON.parse(readFileSync(configPath, 'utf8')).providers[0], original.providers[0]);
 });
 
 test('web save rolls the in-memory config back when disk write fails', async (t) => {

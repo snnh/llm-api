@@ -538,6 +538,19 @@ function bestFamily(families, id) {
         return { family: winners[0], ambiguous: [] };
     return { ambiguous: winners.length > 1 ? winners : [] };
 }
+const HEADER_NAME = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+function isHttpUrl(value) {
+    try {
+        const url = new URL(value);
+        return (url.protocol === 'http:' || url.protocol === 'https:') && url.hostname.length > 0;
+    }
+    catch {
+        return false;
+    }
+}
+function hasInvalidHeaderValue(value) {
+    return /[\r\n]/.test(value);
+}
 export class ConfigState {
     raw;
     /** Global diagnostics snapshot; retained as a compatibility alias. */
@@ -559,11 +572,35 @@ export class ConfigState {
                 out.push({ path: `providers[${i}].id`, code: 'DUPLICATE_ID', severity: 'error', message: `provider id 重复：${p.id}` });
             }
             seen.add(p.id);
-            if (p.baseUrl !== undefined && !/^https?:\/\//.test(p.baseUrl)) {
-                out.push({ path: `providers[${i}].baseUrl`, code: 'INVALID_URL', severity: 'error', message: 'baseUrl 必须是 http/https URL' });
+            if (p.baseUrl !== undefined && !isHttpUrl(p.baseUrl)) {
+                out.push({ path: `providers[${i}].baseUrl`, code: 'INVALID_URL', severity: 'error', message: 'baseUrl 必须是有效的 http/https URL' });
             }
             if (p.path !== undefined && p.path.trim().length === 0) {
                 out.push({ path: `providers[${i}].path`, code: 'INVALID_VALUE', severity: 'error', message: 'provider.path 不能为空' });
+            }
+            if (p.auth?.header !== undefined && (p.auth.header.trim().length === 0 || !HEADER_NAME.test(p.auth.header))) {
+                out.push({ path: `providers[${i}].auth.header`, code: 'INVALID_VALUE', severity: 'error', message: 'auth.header 必须是有效的 HTTP header 名' });
+            }
+            if (p.auth?.scheme !== undefined && hasInvalidHeaderValue(p.auth.scheme)) {
+                out.push({ path: `providers[${i}].auth.scheme`, code: 'INVALID_VALUE', severity: 'error', message: 'auth.scheme 不能包含换行' });
+            }
+            for (const [key, value] of Object.entries(p.headers ?? {})) {
+                if (!HEADER_NAME.test(key) || hasInvalidHeaderValue(value)) {
+                    out.push({ path: `providers[${i}].headers.${key}`, code: 'INVALID_VALUE', severity: 'error', message: 'headers 包含无效的 HTTP header 名或值' });
+                }
+            }
+            for (const key of ['discover', 'embed', 'rerank', 'image']) {
+                const mapping = p[key];
+                if (!mapping)
+                    continue;
+                for (const field of ['path', 'readPath']) {
+                    const value = mapping[field];
+                    if (value !== undefined && value.trim().length === 0) {
+                        // Endpoint mappings are only used by discover/embed/rerank/image;
+                        // keep chat usable while surfacing the malformed endpoint setting.
+                        out.push({ path: `providers[${i}].${key}.${field}`, code: 'INVALID_VALUE', severity: 'warning', message: `${key}.${field} 不能为空` });
+                    }
+                }
             }
             if (p.apiKey !== undefined && p.apiKeyEnv !== undefined) {
                 out.push({ path: `providers[${i}]`, code: 'INVALID_VALUE', severity: 'warning', message: 'apiKey 与 apiKeyEnv 同时存在，优先 apiKey' });
@@ -617,8 +654,8 @@ export class ConfigState {
             }
         });
         (this.raw.families ?? []).forEach((f, i) => {
-            if (f.baseUrl !== undefined && !/^https?:\/\//.test(f.baseUrl)) {
-                out.push({ path: `families[${i}].baseUrl`, code: 'INVALID_URL', severity: 'error', message: 'baseUrl 必须是 http/https URL' });
+            if (f.baseUrl !== undefined && !isHttpUrl(f.baseUrl)) {
+                out.push({ path: `families[${i}].baseUrl`, code: 'INVALID_URL', severity: 'error', message: 'baseUrl 必须是有效的 http/https URL' });
             }
             for (const key of Object.keys(f.extraBody ?? {})) {
                 if (PROTECTED_BODY_KEYS.includes(key)) {
@@ -627,8 +664,8 @@ export class ConfigState {
             }
         });
         (this.raw.models ?? []).forEach((m, i) => {
-            if (m.baseUrl !== undefined && !/^https?:\/\//.test(m.baseUrl)) {
-                out.push({ path: `models[${i}].baseUrl`, code: 'INVALID_URL', severity: 'error', message: 'baseUrl 必须是 http/https URL' });
+            if (m.baseUrl !== undefined && !isHttpUrl(m.baseUrl)) {
+                out.push({ path: `models[${i}].baseUrl`, code: 'INVALID_URL', severity: 'error', message: 'baseUrl 必须是有效的 http/https URL' });
             }
             if (m.upstream !== undefined && m.upstream.trim().length === 0) {
                 out.push({ path: `models[${i}].upstream`, code: 'INVALID_VALUE', severity: 'error', message: 'model.upstream 不能为空' });
@@ -1302,7 +1339,10 @@ function redactUrl(value) {
         return changed ? url.toString() : value;
     }
     catch {
-        return value;
+        // Keep an invalid baseUrl editable, but still mask credentials/query
+        // secrets that a user may have pasted into it.
+        const userinfo = value.replace(/(\/\/)([^/?#@\s]+)@/, '$1••••@');
+        return userinfo.replace(/([?&])([^=&#\s]+)=([^&#\s]*)/g, (match, prefix, key, secret) => isSecretKey(key) ? `${prefix}${key}=${maskSecret(secret)}` : match);
     }
 }
 function redactValue(value, secretContext = false) {
@@ -1334,20 +1374,9 @@ function redactValue(value, secretContext = false) {
         }
     }
 }
-function redactProvider(provider) {
-    redactValue(provider);
-}
-function redactEntry(entry) {
-    redactValue(entry);
-}
 export function redact(value) {
     const clone = structuredClone(value);
-    for (const provider of clone.providers ?? [])
-        redactProvider(provider);
-    for (const family of clone.families ?? [])
-        redactEntry(family);
-    for (const model of clone.models ?? [])
-        redactEntry(model);
+    redactValue(clone);
     return clone;
 }
 //# sourceMappingURL=config.js.map

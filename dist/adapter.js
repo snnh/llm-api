@@ -47,15 +47,27 @@ export async function readNonSseJson(handle, spec) {
     }
 }
 export function joinUrl(baseUrl, path, fallback, query) {
-    let url = baseUrl.replace(/\/+$/, '');
     const suffix = path ?? fallback;
-    if (!suffix.startsWith('/'))
-        url += '/';
-    url += suffix;
-    if (query && Object.keys(query).length > 0) {
-        const params = new URLSearchParams(query);
-        url += `${url.includes('?') ? '&' : '?'}${params.toString()}`;
-    }
+    // Keep the endpoint path before any query/fragment carried by baseUrl.
+    // Naive concatenation turns `/v1?x=1` into `/v1?x=1/chat/completions`.
+    const baseHash = baseUrl.indexOf('#');
+    const baseWithoutHash = baseHash >= 0 ? baseUrl.slice(0, baseHash) : baseUrl;
+    const fragment = baseHash >= 0 ? baseUrl.slice(baseHash) : '';
+    const baseQueryIndex = baseWithoutHash.indexOf('?');
+    const basePath = (baseQueryIndex >= 0 ? baseWithoutHash.slice(0, baseQueryIndex) : baseWithoutHash).replace(/\/+$/, '');
+    const baseQuery = baseQueryIndex >= 0 ? baseWithoutHash.slice(baseQueryIndex + 1) : '';
+    const suffixHash = suffix.indexOf('#');
+    const suffixWithoutHash = suffixHash >= 0 ? suffix.slice(0, suffixHash) : suffix;
+    const suffixFragment = suffixHash >= 0 ? suffix.slice(suffixHash) : '';
+    const suffixQueryIndex = suffixWithoutHash.indexOf('?');
+    const suffixPath = suffixQueryIndex >= 0 ? suffixWithoutHash.slice(0, suffixQueryIndex) : suffixWithoutHash;
+    const suffixQuery = suffixQueryIndex >= 0 ? suffixWithoutHash.slice(suffixQueryIndex + 1) : '';
+    let url = basePath + (suffixPath.startsWith('/') ? suffixPath : `/${suffixPath}`);
+    const queries = [baseQuery, suffixQuery, query && Object.keys(query).length > 0 ? new URLSearchParams(query).toString() : '']
+        .filter(Boolean);
+    if (queries.length > 0)
+        url += `?${queries.join('&')}`;
+    url += suffixFragment || fragment;
     return url;
 }
 export function mapStopReason(reason) {

@@ -265,7 +265,7 @@ function buildBody(ctx) {
         messages: convertMessages(effective, request, explicitCaching, maxMessageBreakpoints),
         max_tokens: maxTokens,
     };
-    const outputField = effective.compat.maxTokensField;
+    const outputField = effective.compat.maxTokensField ?? effective.fieldMap.maxTokens;
     if (outputField && outputField !== 'max_tokens') {
         core[outputField] = core.max_tokens;
         delete core.max_tokens;
@@ -280,9 +280,9 @@ function buildBody(ctx) {
     if (isPresent(temperature))
         core.temperature = temperature;
     if (isPresent(topP))
-        core.top_p = topP;
+        core[effective.fieldMap.topP ?? 'top_p'] = topP;
     if (isPresent(topK))
-        core.top_k = topK;
+        core[effective.fieldMap.topK ?? 'top_k'] = topK;
     if (isPresent(request.stop))
         core.stop_sequences = request.stop;
     if (request.seed !== undefined) {
@@ -539,7 +539,7 @@ export const anthropicAdapter = {
             return;
         }
         const handle = await openStream(spec);
-        const contentType = handle.response.headers.get('content-type') ?? '';
+        const contentType = (handle.response.headers.get('content-type') ?? '').toLowerCase();
         if (!contentType.includes('text/event-stream')) {
             const { json, text } = await readNonSseJson(handle, spec);
             ctx.onRawEvent?.(text);
