@@ -33,7 +33,13 @@
 - Web 以 loopback Host（`127.0.0.1` / `localhost` / `[::1]`）白名单阻断 DNS rebinding 的 Host/Origin 同源伪造；provider id 重命名时按 id → 端点 → 原位置恢复掩码密钥，无法恢复的脱敏占位符直接拒绝写盘，删除 `apiKey` 视为显式清除。
 - YAML 保存改为基于文档 AST 的增量 patch，保留未变字段的注释、flow style 和未变 anchor/alias；补 flow style、anchor 与掩码密钥保存回归测试。
 - 修复 YAML 增量 patch 在删除多个 map key 时跳过条目、缩短数组时残留尾部条目的问题；新增多 key 删除、provider/family/model 数组缩短和嵌套数组清空回归测试。
-- `dist` 生成 source map / declaration map 并随包发布（保留 `src/` 供映射），增加基础 CI workflow；测试扩展至 128 个本地 mock 契约测试。
+- 请求校验补齐内容块、toolCalls、reasoning、toolChanges、configurationUpdates、headers、stop/seed/thinking 等嵌套结构，畸形输入统一为 `INVALID_REQUEST` 而不是适配器 `TRANSPORT`；SSE 解析器增加 `maxBufferSize`，未闭合超长事件在缓冲阶段即中止。
+- Responses 对 `stop` / `seed` / `topK` / `thinking` 显式拒绝，`maxTokens < 16` 返回 `INVALID_REQUEST` 而不是静默改写；多个 reasoning item 按输出顺序保存到 `thinking.items` 并在下一轮按序回放，修复 reasoning 在 assistant 内容之后发送的问题。
+- Anthropic adaptive 支持 `thinking: disabled`；strict 工具配对会拒绝重复/孤儿 `tool_result`，超过 4 个缓存断点直接报错而不是截断。effort-only system 按官方要求保留空 `content: []`。
+- embed/rerank/image 使用各自端点默认路径（不再误用 provider.path），请求级 `extra` 不能覆盖 model/input 等核心字段；200 错误 envelope 统一抛 `TRANSPORT`，rerank 缺失 index/score 不再伪造 0。
+- Gemini 流缺少 `finishReason` 时以 `done.stopReason="error"` 收尾；discover 改用 provider 级配置并从 `provider.path` 推导 `/models`，discovered 视图复用 provider 诊断/force/caching。
+- `createLLM()` 拒绝重复 provider/family/model id，alias 请求使用声明模型的 id 作为 upstream。
+- `dist` 生成 source map / declaration map 并随包发布（保留 `src/` 供映射），增加基础 CI workflow；测试扩展至 138 个本地 mock 契约测试。
 
 ## 0.1.0 — 2026-11-21
 

@@ -113,6 +113,8 @@ await llm.chat({
 
 `ttl` 只接受 `'30m'` / `'12h'`；`prewarm: true` 用于只写缓存、不生成输出；`promptCacheKey` 用于独立缓存记账。`promptCacheOptions`、`promptCacheBreakpoint` 与 `promptCacheKey` 都只在 `openai-responses` 上可用，其他 wire 会结构性拒绝。
 
+Responses 没有 `stop` / `seed` / `topK` / `thinking` 的直接字段，这四个请求参数会结构性拒绝；需要透传时用 `extra`。`maxTokens` 低于 16 会返回 `INVALID_REQUEST`，不会被静默改成 16。
+
 DeepSeek 的 Responses 线用请求级 effort 切换，并回放纯文本 reasoning：
 
 ```ts
@@ -280,7 +282,7 @@ wire 不支持的结构会抛 `UNSUPPORTED_FEATURE`，`force: true` 不绕过这
 `chatStream()` 统一事件：`text_delta` / `text_end` / `thinking_delta` / `thinking_end` /
 `tool_call_delta` / `tool_call` / `server_tool` / `web_search_call` / `usage` / `done` / `error`。
 
-- `thinking_end.item`：Responses 返回的完整 reasoning item，适合原样回放；`signature` 保留 item id / Gemini thought signature。
+- `thinking_end.item`：Responses 返回的完整 reasoning item，适合原样回放；`signature` 保留 item id / Gemini thought signature。聚合结果包含多个 reasoning item 时，`thinking.items` 按输出顺序给出全部 item（`thinking.item` 保留最后一个以兼容旧代码）。
 - `text_end.itemId` / `phase`：Responses message item 的权威 id/phase，调用方可自行编码成签名落盘。
 - `text_end.signature` / `tool_call.signature`：Gemini `thoughtSignature`，原样回放才能通过多轮工具签名校验；`tool_call.providerId` 是 provider 的 `functionCall.id`，应与 `functionResponse.id` 配对。
 - `server_tool` 是实时活动；`web_search_call` 携带完整 item，按「Pass back as-is」回放。
@@ -306,6 +308,8 @@ await llm.save()  // 原子写回 source，保留不认识的字段、原始密�
 llm.onConfigChange(fn)
 await llm.discover('deepseek') // 候选元数据，不落盘
 await llm.refresh('deepseek')  // 候选进内存缓存，models() 能看到
+// 未配置 discover.path 时，从 provider.path 推导同目录的 /models
+// （例如 /v1/chat/completions -> /v1/models）；不依赖第一个模型条目。
 llm.concurrency()              // { active, queued, peak }，按 provider
 ```
 
@@ -325,7 +329,7 @@ pnpm web        # http://127.0.0.1:8788
 ```sh
 export DEEPSEEK_API_KEY=...
 pnpm example    # 流式打印，展示生效模型视图
-pnpm test       # 128 个契约测试（node:test + 本地 mock 上游）
+pnpm test       # 138 个契约测试（node:test + 本地 mock 上游）
 # CI 会同时执行 typecheck、test 和 npm pack --dry-run
 # 发布包包含 source map / declaration map，并保留 src/ 供映射回源码
 node --test tests/dialects.test.mjs   # 国内模型方言矩阵：只改配置

@@ -52,6 +52,7 @@ export function errorEnvelope(value) {
         const message = str(error.message) ?? str(error.msg);
         if (message)
             return message;
+        return str(error.code) ?? str(error.type) ?? '上游返回错误';
     }
     const base = obj(root.base_resp);
     if (base) {

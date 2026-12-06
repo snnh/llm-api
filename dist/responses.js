@@ -1,6 +1,6 @@
 import { LLMError } from "./errors.js";
 import { EMPTY_USAGE, joinUrl, num, obj, str, videoDetailOptions, videoUrl, } from "./adapter.js";
-import { buildHeaders, maxTokensValue, mergeBody, mergeMessageFields, resolveApiKey } from "./params.js";
+import { buildHeaders, isPresent, maxTokensValue, mergeBody, mergeMessageFields, resolveApiKey } from "./params.js";
 import { classifyStatus, openStream, readResponseText, readSse, requestJson } from "./transport.js";
 /** OpenAI Responses rejects max_output_tokens values below 16. */
 export const MIN_OUTPUT_TOKENS = 16;
@@ -58,10 +58,13 @@ function convertInput(effective, request) {
             items.push(mergeMessageFields(effective.messageFields, { role: 'user', content: inputContent(effective, message.content, 'user') }));
         }
         else if (message.role === 'assistant') {
-            if (message.content !== undefined)
-                items.push(mergeMessageFields(effective.messageFields, { role: 'assistant', content: inputContent(effective, message.content, 'assistant') }));
-            if (message.reasoning?.item) {
-                items.push(message.reasoning.item);
+            // Responses replays output items in their original order: reasoning items
+            // precede the assistant message/tool calls that follow them.
+            const reasoningItems = message.reasoning?.items?.length
+                ? message.reasoning.items
+                : message.reasoning?.item ? [message.reasoning.item] : undefined;
+            if (reasoningItems) {
+                items.push(...reasoningItems);
             }
             else if (message.reasoning?.encrypted) {
                 items.push({
@@ -76,6 +79,8 @@ function convertInput(effective, request) {
                     content: [{ type: 'reasoning_text', text: message.reasoning.text }],
                 });
             }
+            if (message.content !== undefined)
+                items.push(mergeMessageFields(effective.messageFields, { role: 'assistant', content: inputContent(effective, message.content, 'assistant') }));
             for (const call of message.toolCalls ?? []) {
                 items.push({
                     type: 'function_call',
@@ -158,6 +163,20 @@ function convertTools(effective, request) {
 }
 function buildBody(ctx) {
     const { effective, request, stream } = ctx;
+    const unsupported = (field) => {
+        throw new LLMError('UNSUPPORTED_FEATURE', `Responses API 不支持 ${field}，请改用 effort / configurationUpdates 或 extra 显式透传`, {
+            provider: effective.providerId,
+            model: effective.id,
+        });
+    };
+    if (isPresent(request.stop))
+        unsupported('stop');
+    if (request.seed !== undefined)
+        unsupported('seed');
+    if (request.topK !== undefined)
+        unsupported('topK');
+    if (request.thinking !== undefined)
+        unsupported('thinking');
     const core = {
         model: effective.upstream,
         input: convertInput(effective, request),
@@ -169,8 +188,14 @@ function buildBody(ctx) {
         core.stream = true;
     const maxTokens = maxTokensValue(effective, request);
     if (maxTokens !== undefined && !effective.compat.omitMaxTokens) {
+        if (maxTokens < MIN_OUTPUT_TOKENS) {
+            throw new LLMError('INVALID_REQUEST', `Responses API 的 maxTokens 至少为 ${MIN_OUTPUT_TOKENS}`, {
+                provider: effective.providerId,
+                model: effective.id,
+            });
+        }
         const field = effective.compat.maxTokensField ?? effective.fieldMap.maxTokens ?? 'max_output_tokens';
-        core[field] = Math.max(maxTokens, MIN_OUTPUT_TOKENS);
+        core[field] = maxTokens;
     }
     const tools = convertTools(effective, request);
     if (tools)
@@ -402,7 +427,9 @@ function handleCompleted(emit, state, response, context) {
                 }
             }
             else {
-                const match = [...state.reasoningAccums.entries()].find(([, acc]) => acc.id === id);
+                const match = id
+                    ? [...state.reasoningAccums.entries()].find(([, acc]) => acc.id === id)
+                    : undefined;
                 if (match)
                     state.reasoningAccums.delete(match[0]);
                 finishReasoning(emit, state, item, match?.[1].text);

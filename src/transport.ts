@@ -334,7 +334,28 @@ export async function readSse(
   }
   const maxEventBytes = spec.maxEventBytes ?? DEFAULT_MAX_EVENT_BYTES;
   let stopped = false;
+  let parserError: unknown;
+  const parserFailure = (): LLMError => {
+    const type = (parserError as { type?: string } | undefined)?.type;
+    const detail = parserError instanceof Error ? parserError.message : '未知解析错误';
+    return new LLMError(
+      'TRANSPORT',
+      type === 'max-buffer-size-exceeded'
+        ? `SSE 事件超过 ${maxEventBytes} 字节上限`
+        : `SSE 解析失败：${detail}`,
+      {
+        ...(spec.provider ? { provider: spec.provider } : {}),
+        ...(spec.model ? { model: spec.model } : {}),
+      },
+    );
+  };
   const parser = createParser({
+    // eventsource-parser buffers an unterminated line/event before onEvent.
+    // Bound that buffer too; the per-event byte check alone runs too late.
+    maxBufferSize: maxEventBytes,
+    onError: (error) => {
+      parserError ??= error;
+    },
     onEvent: (event) => {
       if (stopped) return;
       // Only data events reset the watchdog: proxy heartbeat comments must not
@@ -357,10 +378,12 @@ export async function readSse(
   try {
     for await (const chunk of body as unknown as AsyncIterable<Uint8Array>) {
       parser.feed(decoder.decode(chunk, { stream: true }));
+      if (parserError) throw parserFailure();
       if (stopped) break;
     }
     if (!stopped) {
       parser.feed(decoder.decode());
+      if (parserError) throw parserFailure();
       parser.reset({ consume: true });
     }
     if (!stopped && handle.idleTimedOut) {

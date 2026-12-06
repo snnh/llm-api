@@ -1,6 +1,6 @@
 # LLM API 组件 — 设计计划
 
-> 状态：核心计划完成（价格统计、WebSocket mid-turn steering 等会话控制面除外），126 个契约测试通过
+> 状态：核心计划完成（价格统计、WebSocket mid-turn steering 等会话控制面除外），138 个契约测试通过
 > 参考：`snnh/openwebcode`（服务商档案模型）、`snnh/dsh-llm-service-lite`（适配器信条与失败语义）
 
 ## 1. 目标与非目标
@@ -655,3 +655,6 @@ presets/
 23. **Gemini 原生线**：`contents/parts`、`systemInstruction`、`functionDeclarations`、`generationConfig` 由适配器映射；`thoughtSignature` 通过 `ContentPart.signature` / `ToolCall.signature` / `textSignature` 保留并回放，`functionCall.id` 通过 `ToolCall.providerId` 回放到 `functionResponse.id`。`system` / `systemSuffix` 与所有 system 消息折进 `systemInstruction`，原生线没有会话中 system 语义；延迟/异步工具、显式缓存、`enable_thinking`、`effort_only + disabled`、`streamFunctionCallArguments` / built-in tools 结构性拒绝。preset 同时保留 `google` OpenAI 兼容线与 `google-native` 原生线。
 24. **MiniMax M4**：新增 `minimax-anthropic` / `minimax-responses` 两个 provider；M4 三条线分别使用 `thinking: adaptive` + `output_config.effort`、`reasoning_effort`、`reasoning.effort`。`maxOutput` 记 262144，Anthropic 模型用 `defaults.maxTokens: 131072` 把默认请求限制在官方推荐值。思考恒开，`thinking` 只声明 `enabled` / `adaptive`，`disabled` 由请求校验拒绝；三条线都声明 `modalities: [text, image, video]`。
 25. **视频输入**：统一 `VideoPart` 为 `{type:'video', url, mediaType?, fps?, quality?}` 或 `{type:'video', data, mediaType, fps?, quality?}`；只允许 user 消息；若声明了 `modalities` 则必须包含 `video`（`force` 只跳过能力声明，不跳过位置/形状校验）。Chat → `video_url`，Responses → `input_video`，Anthropic → `video` + `source`（MiniMax；原生 Claude 不声明即可本地拒绝），Gemini → URL `fileData` / base64 `inlineData`。`fps` 落 `videoMetadata.fps`（Gemini）或视频 `fps`（MiniMax）；`quality` 经 `capabilities.videoQuality` 映射后落 `detail`（MiniMax）或 `mediaResolution.level`（Gemini），未命中原样下发。preset 提供 MiniMax `medium→default` 与 Gemini native `MEDIA_RESOLUTION_*` 预设；`maxLongSidePixel` 仍走 `rawBody`。
+26. **请求形状校验**：内容块、toolCalls、reasoning、toolChanges、configurationUpdates、headers、signal 等在 adapter 之前校验；畸形输入为 `INVALID_REQUEST`，不再被事件管道包装成 `TRANSPORT`。`extra` 对 embed/rerank/image 也不允许覆盖核心字段。
+27. **Responses 多 reasoning**：`thinking.items` 保存全部 reasoning item，按输出顺序回放；`thinking.item` 保留最后一个兼容旧调用方。Responses 不支持的 stop/seed/topK/thinking 结构性拒绝，`maxTokens` 低于 16 直接报错。
+28. **端点与发现**：embed/rerank/image 只使用各自的 `path/readPath` 映射和默认路径；discover 使用 provider 级 effective 配置，未显式配置 `discover.path` 时从 `provider.path` 推导同目录 `/models`；discovered 视图复用 provider 诊断。

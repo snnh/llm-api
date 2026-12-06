@@ -112,8 +112,17 @@ function convertMessages(effective, request, explicitCaching, maxMessageBreakpoi
             for (const call of message.toolCalls ?? []) {
                 // Dangling calls were rejected above in strict mode. In drop mode they
                 // (and duplicate ids) are omitted rather than sent as an invalid wire.
-                if (!validCallIds.has(call.id) || knownCalls.has(call.id))
+                if (!validCallIds.has(call.id))
                     continue;
+                if (knownCalls.has(call.id)) {
+                    if (effective.compat.toolPairing === 'error') {
+                        throw new LLMError('INVALID_REQUEST', `Anthropic 工具调用 id 重复：${call.id}`, {
+                            provider: effective.providerId,
+                            model: effective.id,
+                        });
+                    }
+                    continue;
+                }
                 knownCalls.add(call.id);
                 blocks.push({ type: 'tool_use', id: call.id, name: call.name, input: call.input ?? {} });
             }
@@ -152,8 +161,16 @@ function convertMessages(effective, request, explicitCaching, maxMessageBreakpoi
         }
         else {
             // Orphaned or duplicate tool results are invalid in the Messages wire.
-            if (!validCallIds.has(message.toolCallId) || answeredCalls.has(message.toolCallId))
+            const orphan = !validCallIds.has(message.toolCallId);
+            const duplicate = answeredCalls.has(message.toolCallId);
+            if (orphan || duplicate) {
+                if (effective.compat.toolPairing === 'error') {
+                    throw new LLMError('INVALID_REQUEST', duplicate
+                        ? `Anthropic tool_result 重复：${message.toolCallId}`
+                        : `Anthropic tool_result 没有匹配的工具调用：${message.toolCallId}`, { provider: effective.providerId, model: effective.id });
+                }
                 continue;
+            }
             answeredCalls.add(message.toolCallId);
             const blocks = contentBlocks(effective, message.content) ?? [{ type: 'text', text: '' }];
             const block = {
@@ -237,9 +254,13 @@ function buildBody(ctx) {
     const system = buildSystem(effective, request, explicitCaching);
     const tools = buildTools(effective, request, explicitCaching);
     const reserved = explicitCaching ? (system !== undefined ? 1 : 0) + (tools !== undefined ? 1 : 0) : 0;
+    const maxMessageBreakpoints = Math.max(0, MAX_CACHE_BREAKPOINTS - reserved);
+    if (explicitCaching && new Set(request.cacheBreakpoints ?? []).size > maxMessageBreakpoints) {
+        throw new LLMError('INVALID_REQUEST', `Anthropic 最多支持 ${MAX_CACHE_BREAKPOINTS} 个缓存断点；system/tools 已占用 ${reserved} 个，messages 最多 ${maxMessageBreakpoints} 个`, { provider: effective.providerId, model: effective.id });
+    }
     const core = {
         model: effective.upstream,
-        messages: convertMessages(effective, request, explicitCaching, Math.max(0, MAX_CACHE_BREAKPOINTS - reserved)),
+        messages: convertMessages(effective, request, explicitCaching, maxMessageBreakpoints),
         max_tokens: effective.compat.maxTokensField
             ? (request.maxTokens ?? effective.defaults.maxTokens ?? effective.maxOutput)
             : maxTokens,

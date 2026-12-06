@@ -458,7 +458,7 @@ function processRoot(root, emit, state, context) {
         state.sawUsage = true;
     state.usage = usageFrom(root.usageMetadata, state.usage);
 }
-function finalize(emit, state) {
+function finalize(emit, state, options = {}) {
     if (state.thinking || state.thinkingSignature) {
         emit({
             type: 'thinking_end',
@@ -478,7 +478,9 @@ function finalize(emit, state) {
         type: 'done',
         stopReason: state.blocked
             ? 'refusal'
-            : mapFinishReason(state.finishReason, state.toolCalls > 0, state.sawOutput),
+            : options.stream && state.finishReason === undefined
+                ? 'error'
+                : mapFinishReason(state.finishReason, state.toolCalls > 0, state.sawOutput),
     });
 }
 function emitJson(ctx, emit, json) {
@@ -607,7 +609,7 @@ export const geminiAdapter = {
         finally {
             clearFinishTimer();
         }
-        finalize(emit, state);
+        finalize(emit, state, { stream: true });
     },
 };
 //# sourceMappingURL=gemini.js.map

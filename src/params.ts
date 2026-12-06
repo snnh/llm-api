@@ -193,6 +193,7 @@ export function applyThinking(
       }
       return { anthropic: { thinking: { type: 'disabled' } } };
     case 'adaptive':
+      if (request.thinking === 'disabled') return { anthropic: { thinking: { type: 'disabled' } } };
       return { anthropic: { thinking: { type: 'adaptive' } } };
     case 'fixed':
       return { anthropic: { thinking: { type: 'enabled' } } };

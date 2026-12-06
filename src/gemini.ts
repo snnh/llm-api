@@ -458,7 +458,7 @@ function processRoot(root: Record<string, unknown>, emit: Emit, state: StreamSta
   state.usage = usageFrom(root.usageMetadata, state.usage);
 }
 
-function finalize(emit: Emit, state: StreamState): void {
+function finalize(emit: Emit, state: StreamState, options: { stream?: boolean } = {}): void {
   if (state.thinking || state.thinkingSignature) {
     emit({
       type: 'thinking_end',
@@ -478,7 +478,9 @@ function finalize(emit: Emit, state: StreamState): void {
     type: 'done',
     stopReason: state.blocked
       ? 'refusal'
-      : mapFinishReason(state.finishReason, state.toolCalls > 0, state.sawOutput),
+      : options.stream && state.finishReason === undefined
+        ? 'error'
+        : mapFinishReason(state.finishReason, state.toolCalls > 0, state.sawOutput),
   });
 }
 
@@ -603,6 +605,6 @@ export const geminiAdapter: Adapter = {
     } finally {
       clearFinishTimer();
     }
-    finalize(emit, state);
+    finalize(emit, state, { stream: true });
   },
 };

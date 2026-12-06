@@ -5,10 +5,104 @@ import { geminiAdapter } from "./gemini.js";
 import { openaiChatAdapter } from "./openai-chat.js";
 import { responsesAdapter } from "./responses.js";
 import { selectArray, selectPath } from "./paths.js";
-import { buildHeaders, PROTECTED_BODY_KEYS, resolveApiKey } from "./params.js";
+import { buildHeaders, PROTECTED_BODY_KEYS, resolveApiKey, isPresent } from "./params.js";
 import { requestJson } from "./transport.js";
-import { joinUrl, num, obj, parseBase64DataUrl, str } from "./adapter.js";
+import { joinUrl, num, obj, errorEnvelope, parseBase64DataUrl, str } from "./adapter.js";
 const EMPTY_USAGE = { inputTokens: 0, outputTokens: 0, cacheRead: 0, cacheWrite: 0 };
+const ENDPOINT_CORE_KEYS = {
+    embed: new Set(['model', 'input', 'dimensions']),
+    rerank: new Set(['model', 'query', 'documents', 'top_n']),
+    image: new Set(['model', 'prompt', 'size', 'n']),
+};
+function validateEndpointRequest(kind, request) {
+    const fail = (message) => {
+        throw new LLMError('INVALID_REQUEST', message);
+    };
+    const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+    const requireRecord = (value, message) => {
+        if (!isRecord(value))
+            fail(message);
+    };
+    requireRecord(request, `${kind} 请求必须是对象`);
+    if (typeof request.model !== 'string' || request.model.trim().length === 0)
+        fail('model 必须是非空字符串');
+    if (request.provider !== undefined && typeof request.provider !== 'string')
+        fail('provider 必须是字符串');
+    if (request.signal !== undefined && !(request.signal instanceof AbortSignal))
+        fail('signal 必须是 AbortSignal');
+    if (request.extra !== undefined)
+        requireRecord(request.extra, 'extra 必须是对象');
+    if (kind === 'embed') {
+        const input = request.input;
+        if (typeof input !== 'string' &&
+            (!Array.isArray(input) || input.some((item) => typeof item !== 'string'))) {
+            fail('input 必须是字符串或字符串数组');
+        }
+        if (request.dimensions !== undefined &&
+            (typeof request.dimensions !== 'number' || !Number.isSafeInteger(request.dimensions) || request.dimensions <= 0)) {
+            fail('dimensions 必须是正整数');
+        }
+    }
+    else if (kind === 'rerank') {
+        if (typeof request.query !== 'string')
+            fail('query 必须是字符串');
+        if (!Array.isArray(request.documents) || request.documents.some((item) => typeof item !== 'string')) {
+            fail('documents 必须是字符串数组');
+        }
+        if (request.topN !== undefined &&
+            (typeof request.topN !== 'number' || !Number.isSafeInteger(request.topN) || request.topN <= 0)) {
+            fail('topN 必须是正整数');
+        }
+    }
+    else {
+        if (typeof request.prompt !== 'string')
+            fail('prompt 必须是字符串');
+        optionalEndpointString(request.size, 'size');
+        if (request.n !== undefined &&
+            (typeof request.n !== 'number' || !Number.isSafeInteger(request.n) || request.n <= 0)) {
+            fail('n 必须是正整数');
+        }
+    }
+    function optionalEndpointString(value, path) {
+        if (value !== undefined && typeof value !== 'string')
+            fail(`${path} 必须是字符串`);
+    }
+}
+function mergeEndpointExtra(body, extra, kind) {
+    for (const [key, value] of Object.entries(extra ?? {})) {
+        if (ENDPOINT_CORE_KEYS[kind].has(key))
+            continue;
+        if (!isPresent(value))
+            continue;
+        body[key] = value;
+    }
+    return body;
+}
+/**
+ * Discovery defaults to `/models` under the directory that already serves the
+ * provider's chat endpoint, so gateways mounted at `/v1/chat/completions`
+ * discover `/v1/models` instead of the host root.
+ */
+function discoveryPath(provider) {
+    if (provider.discover?.path)
+        return provider.discover.path;
+    let endpoint = provider.path?.split(/[?#]/)[0]?.replace(/\/+$/, '');
+    if (!endpoint)
+        return '/models';
+    // Templates such as `/models/{model}:{method}` do not identify a stable
+    // discovery directory; require an explicit discover.path for those.
+    if (endpoint.includes('{') || endpoint.includes('}'))
+        return '/models';
+    if (endpoint.endsWith('/models'))
+        return endpoint;
+    for (const suffix of ['/chat/completions', '/completions', '/messages', '/responses']) {
+        if (endpoint.endsWith(suffix)) {
+            endpoint = endpoint.slice(0, -suffix.length);
+            break;
+        }
+    }
+    return endpoint ? `${endpoint}/models` : '/models';
+}
 class Queue {
     onCancel;
     items = [];
@@ -107,55 +201,166 @@ function validateRequestShape(request) {
     const fail = (message) => {
         throw new LLMError('INVALID_REQUEST', message);
     };
+    const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+    const requireRecord = (value, message) => {
+        if (!isRecord(value))
+            fail(message);
+    };
+    const optionalString = (value, path) => {
+        if (value !== undefined && typeof value !== 'string')
+            fail(`${path} 必须是字符串`);
+    };
+    const optionalBoolean = (value, path) => {
+        if (value !== undefined && typeof value !== 'boolean')
+            fail(`${path} 必须是布尔值`);
+    };
+    const stringArray = (value, path) => {
+        if (!Array.isArray(value) || value.some((item) => typeof item !== 'string')) {
+            fail(`${path} 必须是字符串数组`);
+        }
+    };
+    const validateContent = (content, path) => {
+        if (typeof content === 'string')
+            return;
+        if (!Array.isArray(content))
+            return fail(`${path} 必须是字符串或内容块数组`);
+        for (const [index, raw] of content.entries()) {
+            const partPath = `${path}[${index}]`;
+            requireRecord(raw, `${partPath} 必须是对象`);
+            if (raw.promptCacheBreakpoint !== undefined) {
+                requireRecord(raw.promptCacheBreakpoint, `${partPath}.promptCacheBreakpoint 必须是对象`);
+            }
+            optionalString(raw.signature, `${partPath}.signature`);
+            switch (raw.type) {
+                case 'text':
+                    if (typeof raw.text !== 'string')
+                        fail(`${partPath}.text 必须是字符串`);
+                    break;
+                case 'image':
+                    if (typeof raw.data !== 'string')
+                        fail(`${partPath}.data 必须是字符串`);
+                    if (typeof raw.mediaType !== 'string')
+                        fail(`${partPath}.mediaType 必须是字符串`);
+                    break;
+                case 'video':
+                    // Position and url/data/mediaType invariants stay in validateRequest()
+                    // so their established error messages remain intact.
+                    break;
+                default:
+                    fail(`${partPath}.type 不支持 ${String(raw.type)}`);
+            }
+        }
+    };
+    const validateToolCall = (raw, path) => {
+        requireRecord(raw, `${path} 必须是对象`);
+        if (typeof raw.id !== 'string' || raw.id.length === 0)
+            fail(`${path}.id 必须是非空字符串`);
+        if (typeof raw.name !== 'string' || raw.name.length === 0)
+            fail(`${path}.name 必须是非空字符串`);
+        if (!isRecord(raw.input))
+            fail(`${path}.input 必须是对象`);
+        optionalString(raw.itemId, `${path}.itemId`);
+        optionalString(raw.signature, `${path}.signature`);
+        optionalString(raw.providerId, `${path}.providerId`);
+        optionalBoolean(raw.async, `${path}.async`);
+    };
+    const validateReasoning = (raw, path) => {
+        requireRecord(raw, `${path} 必须是对象`);
+        for (const key of ['text', 'signature', 'redacted', 'encrypted']) {
+            optionalString(raw[key], `${path}.${key}`);
+        }
+        if (raw.item !== undefined)
+            requireRecord(raw.item, `${path}.item 必须是对象`);
+        if (raw.items !== undefined) {
+            const items = raw.items;
+            if (!Array.isArray(items))
+                return fail(`${path}.items 必须是对象数组`);
+            for (const [index, item] of items.entries()) {
+                requireRecord(item, `${path}.items[${index}] 必须是对象`);
+            }
+        }
+        if (raw.blocks !== undefined) {
+            const blocks = raw.blocks;
+            if (!Array.isArray(blocks))
+                return fail(`${path}.blocks 必须是数组`);
+            for (const [index, block] of blocks.entries()) {
+                const blockPath = `${path}.blocks[${index}]`;
+                requireRecord(block, `${blockPath} 必须是对象`);
+                if (block.type !== 'thinking' && block.type !== 'redacted_thinking') {
+                    fail(`${blockPath}.type 不支持 ${String(block.type)}`);
+                }
+                optionalString(block.text, `${blockPath}.text`);
+                optionalString(block.signature, `${blockPath}.signature`);
+                optionalString(block.data, `${blockPath}.data`);
+            }
+        }
+    };
     if (request === null || typeof request !== 'object' || Array.isArray(request))
         fail('请求必须是对象');
     if (typeof request.model !== 'string' || request.model.trim().length === 0)
         fail('model 必须是非空字符串');
     if (request.provider !== undefined && typeof request.provider !== 'string')
         fail('provider 必须是字符串');
+    if (request.signal !== undefined && !(request.signal instanceof AbortSignal))
+        fail('signal 必须是 AbortSignal');
     if (request.system !== undefined && typeof request.system !== 'string')
         fail('system 必须是字符串');
     if (request.systemSuffix !== undefined && typeof request.systemSuffix !== 'string')
         fail('systemSuffix 必须是字符串');
     const rawBody = request.rawBody;
-    if (rawBody !== undefined && (rawBody === null || typeof rawBody !== 'object' || Array.isArray(rawBody))) {
-        fail('rawBody 必须是对象');
-    }
+    if (rawBody !== undefined)
+        requireRecord(rawBody, 'rawBody 必须是对象');
     const hasRawBody = rawBody !== undefined;
     if (!hasRawBody) {
         const messages = request.messages;
         if (!Array.isArray(messages))
             return fail('messages 必须是数组');
         for (const [index, message] of messages.entries()) {
-            if (message === null || typeof message !== 'object' || Array.isArray(message))
-                fail(`messages[${index}] 必须是对象`);
+            requireRecord(message, `messages[${index}] 必须是对象`);
             const role = message.role;
             if (role !== 'user' && role !== 'assistant' && role !== 'tool' && role !== 'system') {
                 fail(`messages[${index}].role 不支持 ${String(role)}`);
             }
             const content = message.content;
-            if (content !== undefined && typeof content !== 'string' && !Array.isArray(content)) {
-                fail(`messages[${index}].content 必须是字符串或内容块数组`);
-            }
+            if (content !== undefined)
+                validateContent(content, `messages[${index}].content`);
             if ((role === 'user' || role === 'tool') && content === undefined) {
                 fail(`messages[${index}].content 不能为空`);
             }
-            if (role === 'tool' && typeof message.toolCallId !== 'string') {
-                fail(`messages[${index}].toolCallId 必须是字符串`);
+            if (role === 'tool') {
+                if (typeof message.toolCallId !== 'string' || message.toolCallId.length === 0) {
+                    fail(`messages[${index}].toolCallId 必须是非空字符串`);
+                }
+                optionalString(message.name, `messages[${index}].name`);
+                optionalBoolean(message.isError, `messages[${index}].isError`);
             }
             if (role === 'assistant') {
                 const calls = message.toolCalls;
-                if (calls !== undefined && !Array.isArray(calls))
-                    fail(`messages[${index}].toolCalls 必须是数组`);
+                if (calls !== undefined) {
+                    if (!Array.isArray(calls))
+                        fail(`messages[${index}].toolCalls 必须是数组`);
+                    for (const [callIndex, call] of calls.entries()) {
+                        validateToolCall(call, `messages[${index}].toolCalls[${callIndex}]`);
+                    }
+                }
+                if (message.reasoning !== undefined)
+                    validateReasoning(message.reasoning, `messages[${index}].reasoning`);
             }
             if (role === 'system') {
                 const changes = message.toolChanges;
-                if (changes !== undefined && (changes === null || typeof changes !== 'object' || Array.isArray(changes))) {
-                    fail(`messages[${index}].toolChanges 必须是对象`);
+                if (changes !== undefined) {
+                    if (!isRecord(changes))
+                        fail(`messages[${index}].toolChanges 必须是对象`);
+                    if (changes.add !== undefined)
+                        stringArray(changes.add, `messages[${index}].toolChanges.add`);
+                    if (changes.remove !== undefined)
+                        stringArray(changes.remove, `messages[${index}].toolChanges.remove`);
                 }
                 const output = message.outputConfig;
-                if (output !== undefined && (output === null || typeof output !== 'object' || Array.isArray(output))) {
-                    fail(`messages[${index}].outputConfig 必须是对象`);
+                if (output !== undefined) {
+                    if (!isRecord(output))
+                        fail(`messages[${index}].outputConfig 必须是对象`);
+                    optionalString(output.effort, `messages[${index}].outputConfig.effort`);
                 }
             }
         }
@@ -172,13 +377,56 @@ function validateRequestShape(request) {
         if (value !== undefined && (typeof value !== 'number' || !Number.isFinite(value)))
             fail(`${key} 必须是有限数字`);
     }
-    if (request.cacheBreakpoints !== undefined &&
-        (!Array.isArray(request.cacheBreakpoints) || request.cacheBreakpoints.some((id) => typeof id !== 'string'))) {
-        fail('cacheBreakpoints 必须是字符串数组');
+    if (request.thinking !== undefined && request.thinking !== 'enabled' && request.thinking !== 'disabled' && request.thinking !== 'adaptive') {
+        fail(`thinking 不支持 ${String(request.thinking)}`);
     }
-    if (request.extra !== undefined && (request.extra === null || typeof request.extra !== 'object' || Array.isArray(request.extra))) {
-        fail('extra 必须是对象');
+    optionalString(request.effort, 'effort');
+    if (request.thinkingBudgetTokens !== undefined &&
+        (typeof request.thinkingBudgetTokens !== 'number' || !Number.isSafeInteger(request.thinkingBudgetTokens) || request.thinkingBudgetTokens <= 0)) {
+        fail('thinkingBudgetTokens 必须是正整数');
     }
+    if (request.stop !== undefined)
+        stringArray(request.stop, 'stop');
+    if (request.seed !== undefined && (typeof request.seed !== 'number' || !Number.isFinite(request.seed))) {
+        fail('seed 必须是有限数字');
+    }
+    optionalBoolean(request.jsonMode, 'jsonMode');
+    optionalBoolean(request.serverWebSearch, 'serverWebSearch');
+    if (request.configurationUpdates !== undefined) {
+        if (!Array.isArray(request.configurationUpdates))
+            fail('configurationUpdates 必须是数组');
+        for (const [index, update] of request.configurationUpdates.entries()) {
+            requireRecord(update, `configurationUpdates[${index}] 必须是对象`);
+            if (update.reasoning !== undefined) {
+                requireRecord(update.reasoning, `configurationUpdates[${index}].reasoning 必须是对象`);
+                optionalString(update.reasoning.effort, `configurationUpdates[${index}].reasoning.effort`);
+            }
+            if (update.text !== undefined) {
+                requireRecord(update.text, `configurationUpdates[${index}].text 必须是对象`);
+                if (update.text.format !== undefined) {
+                    requireRecord(update.text.format, `configurationUpdates[${index}].text.format 必须是对象`);
+                }
+            }
+        }
+    }
+    if (request.cacheBreakpoints !== undefined)
+        stringArray(request.cacheBreakpoints, 'cacheBreakpoints');
+    if (request.promptCacheOptions !== undefined) {
+        requireRecord(request.promptCacheOptions, 'promptCacheOptions 必须是对象');
+        optionalString(request.promptCacheOptions.mode, 'promptCacheOptions.mode');
+        optionalString(request.promptCacheOptions.ttl, 'promptCacheOptions.ttl');
+        optionalBoolean(request.promptCacheOptions.prewarm, 'promptCacheOptions.prewarm');
+    }
+    optionalString(request.promptCacheKey, 'promptCacheKey');
+    if (request.headers !== undefined) {
+        requireRecord(request.headers, 'headers 必须是对象');
+        for (const [key, value] of Object.entries(request.headers)) {
+            if (typeof value !== 'string')
+                fail(`headers.${key} 必须是字符串`);
+        }
+    }
+    if (request.extra !== undefined)
+        requireRecord(request.extra, 'extra 必须是对象');
     for (const key of Object.keys(request.extra ?? {})) {
         if (PROTECTED_BODY_KEYS.includes(key))
             fail(`extra 不允许覆盖核心字段 ${key}`);
@@ -186,20 +434,18 @@ function validateRequestShape(request) {
     if (request.tools !== undefined && !Array.isArray(request.tools))
         fail('tools 必须是数组');
     for (const [index, tool] of (request.tools ?? []).entries()) {
-        if (tool === null || typeof tool !== 'object' || Array.isArray(tool))
-            fail(`tools[${index}] 必须是对象`);
+        requireRecord(tool, `tools[${index}] 必须是对象`);
         if (typeof tool.name !== 'string' || tool.name.length === 0) {
             fail(`tools[${index}].name 必须是非空字符串`);
         }
-        const parameters = tool.parameters;
-        if (parameters === null || typeof parameters !== 'object' || Array.isArray(parameters)) {
+        if (!isRecord(tool.parameters))
             fail(`tools[${index}].parameters 必须是对象`);
-        }
+        optionalString(tool.description, `tools[${index}].description`);
+        optionalBoolean(tool.async, `tools[${index}].async`);
+        optionalBoolean(tool.deferLoading, `tools[${index}].deferLoading`);
     }
-    if (request.deferredTools !== undefined &&
-        (!Array.isArray(request.deferredTools) || request.deferredTools.some((name) => typeof name !== 'string'))) {
-        fail('deferredTools 必须是字符串数组');
-    }
+    if (request.deferredTools !== undefined)
+        stringArray(request.deferredTools, 'deferredTools');
 }
 function diagnosticsOf(state) {
     const out = [];
@@ -244,6 +490,8 @@ function aggregate(events, opts = {}) {
         let encrypted;
         let thinkingItem;
         const thinkingBlocks = [];
+        const thinkingItems = [];
+        const thinkingEndTexts = [];
         const toolCalls = [];
         let usage = { ...EMPTY_USAGE };
         let stopReason = 'end_turn';
@@ -263,14 +511,22 @@ function aggregate(events, opts = {}) {
                     if (event.block) {
                         thinkingBlocks.push(event.block);
                     }
-                    else {
-                        thinking = event.text || thinking;
+                    else if (event.text) {
+                        thinkingEndTexts.push(event.text);
                     }
                     if (event.signature !== undefined)
                         signature = event.signature;
                     redacted = event.redacted ?? redacted;
                     encrypted = event.encrypted ?? encrypted;
-                    thinkingItem = event.item ?? thinkingItem;
+                    if (event.item) {
+                        const itemId = typeof event.item.id === 'string' ? event.item.id : undefined;
+                        const existing = itemId ? thinkingItems.findIndex((item) => item.id === itemId) : -1;
+                        if (existing >= 0)
+                            thinkingItems[existing] = event.item;
+                        else
+                            thinkingItems.push(event.item);
+                        thinkingItem = event.item;
+                    }
                     break;
                 case 'tool_call':
                     toolCalls.push({
@@ -299,7 +555,9 @@ function aggregate(events, opts = {}) {
             .filter((block) => block.type === 'thinking')
             .map((block) => block.text)
             .join('');
-        const effectiveThinking = thinkingBlocks.length > 0 ? blockText : thinking;
+        const effectiveThinking = thinkingBlocks.length > 0
+            ? blockText
+            : (thinking || thinkingEndTexts.join('\n\n'));
         if (!opts.allowEmpty &&
             stopReason !== 'refusal' &&
             !text &&
@@ -308,14 +566,14 @@ function aggregate(events, opts = {}) {
             thinkingBlocks.length === 0 &&
             !signature &&
             !redacted &&
-            !thinkingItem &&
+            thinkingItems.length === 0 &&
             toolCalls.length === 0) {
             throw new LLMError('EMPTY_RESPONSE', '模型返回了空响应');
         }
         return {
             text,
             ...(textSignature ? { textSignature } : {}),
-            ...(effectiveThinking || thinkingBlocks.length > 0 || signature || redacted || encrypted || thinkingItem
+            ...(effectiveThinking || thinkingBlocks.length > 0 || signature || redacted || encrypted || thinkingItems.length > 0
                 ? {
                     thinking: {
                         text: effectiveThinking,
@@ -324,6 +582,7 @@ function aggregate(events, opts = {}) {
                         ...(thinkingBlocks.length > 0 ? { blocks: thinkingBlocks } : {}),
                         ...(encrypted ? { encrypted } : {}),
                         ...(thinkingItem ? { item: thinkingItem } : {}),
+                        ...(thinkingItems.length > 1 ? { items: thinkingItems } : {}),
                     },
                 }
                 : {}),
@@ -355,6 +614,10 @@ export function createLLM(input, opts = {}) {
     }
     let config = parsed.config;
     let state = new ConfigState(config, opts);
+    const duplicates = state.globalDiagnostics.filter((diagnostic) => diagnostic.code === 'DUPLICATE_ID' && diagnostic.severity === 'error');
+    if (duplicates.length > 0) {
+        throw new LLMError('INVALID_CONFIG', duplicates.map((d) => `${d.path}: ${d.message}`).join('; '));
+    }
     const listeners = new Set();
     const discovered = new Map();
     const active = new Map();
@@ -689,26 +952,28 @@ export function createLLM(input, opts = {}) {
     }
     function discoveredViews() {
         const out = [];
+        const providerViews = new Map(state.providerViews().map((view) => [view.id, view]));
         for (const [providerId, candidates] of discovered) {
             const provider = state.providers().find((item) => item.id === providerId);
             if (!provider)
                 continue;
+            const providerView = providerViews.get(providerId);
             for (const candidate of candidates) {
                 out.push({
                     id: candidate.id,
                     provider: providerId,
-                    force: state.raw.force ?? false,
+                    force: provider.force ?? state.raw.force ?? false,
                     upstream: candidate.id,
                     interfaceType: provider.interfaceType,
                     contextWindow: candidate.contextWindow ?? state.raw.defaults?.contextWindow ?? 256_000,
                     maxOutput: candidate.maxOutput ?? state.raw.defaults?.maxOutput ?? 65_536,
                     capabilities: {},
                     defaults: {},
-                    caching: state.raw.defaults?.caching ?? 'auto',
+                    caching: provider.caching ?? state.raw.defaults?.caching ?? 'auto',
                     enabled: provider.enabled !== false,
                     source: 'discovered',
-                    state: 'ok',
-                    diagnostics: [],
+                    state: providerView?.state ?? 'error',
+                    diagnostics: providerView?.diagnostics ?? [],
                 });
             }
         }
@@ -727,7 +992,7 @@ export function createLLM(input, opts = {}) {
     async function endpointCall(effective, mapping, defaultPath, body, signal) {
         const apiKey = resolveApiKey(effective, opts.env);
         const headers = buildHeaders(effective, apiKey);
-        const url = joinUrl(effective.baseUrl, mapping?.path ?? effective.path ?? defaultPath, defaultPath, effective.query);
+        const url = joinUrl(effective.baseUrl, mapping?.path ?? defaultPath, defaultPath, effective.query);
         const spec = {
             url,
             method: 'POST',
@@ -749,6 +1014,13 @@ export function createLLM(input, opts = {}) {
         await acquire(effective.providerId, limit, signal);
         try {
             const { json } = await requestJson(spec);
+            const envelope = errorEnvelope(json);
+            if (envelope) {
+                throw new LLMError('TRANSPORT', envelope, {
+                    provider: effective.providerId,
+                    model: effective.id,
+                });
+            }
             return { json };
         }
         finally {
@@ -791,9 +1063,6 @@ export function createLLM(input, opts = {}) {
         const controller = new AbortController();
         const queue = new Queue(() => controller.abort(new Error('stream cancelled')));
         const snapshot = state;
-        const requestSignal = request?.signal;
-        const signals = [controller.signal, ...(requestSignal ? [requestSignal] : []), ...(streamOpts.signal ? [streamOpts.signal] : [])];
-        const signal = signals.length === 1 ? signals[0] : AbortSignal.any(signals);
         let started = false;
         const start = () => {
             if (started)
@@ -802,6 +1071,15 @@ export function createLLM(input, opts = {}) {
             void (async () => {
                 try {
                     validateRequestShape(request);
+                    if (streamOpts.signal !== undefined && !(streamOpts.signal instanceof AbortSignal)) {
+                        throw new LLMError('INVALID_REQUEST', 'stream signal 必须是 AbortSignal');
+                    }
+                    const signals = [
+                        controller.signal,
+                        ...(request.signal ? [request.signal] : []),
+                        ...(streamOpts.signal ? [streamOpts.signal] : []),
+                    ];
+                    const signal = signals.length === 1 ? signals[0] : AbortSignal.any(signals);
                     const normalized = { ...request, messages: request.messages ?? [] };
                     const effective = snapshot.resolve(normalized.model, normalized.provider);
                     if (effective.state === 'error') {
@@ -950,7 +1228,7 @@ export function createLLM(input, opts = {}) {
                 throw new LLMError('INVALID_CONFIG', `provider 不存在：${providerId}`);
             if (provider.enabled === false)
                 throw new LLMError('INVALID_CONFIG', `provider 已停用：${providerId}`);
-            const effective = state.resolve((state.raw.models ?? []).find((m) => m.provider === providerId)?.id ?? `${providerId}/discover`, providerId);
+            const effective = state.providerEffective(providerId);
             const discoveryErrors = effective.diagnostics.filter((diagnostic) => diagnostic.severity === 'error' && diagnostic.code !== 'NO_MATCH' && diagnostic.code !== 'AMBIGUOUS_MATCH');
             if (discoveryErrors.length > 0) {
                 throw new LLMError('INVALID_CONFIG', discoveryErrors.map((d) => `${d.path}: ${d.message}`).join('; '), {
@@ -960,7 +1238,7 @@ export function createLLM(input, opts = {}) {
             }
             const apiKey = resolveApiKey(effective, opts.env);
             const headers = buildHeaders(effective, apiKey);
-            const path = provider.discover?.path ?? '/models';
+            const path = discoveryPath(provider);
             const url = joinUrl(effective.baseUrl, path, '/models', provider.query);
             const spec = {
                 url,
@@ -985,6 +1263,13 @@ export function createLLM(input, opts = {}) {
             finally {
                 release(providerId);
             }
+            const envelope = errorEnvelope(json);
+            if (envelope) {
+                throw new LLMError('TRANSPORT', envelope, {
+                    provider: providerId,
+                    model: effective.id,
+                });
+            }
             return readCandidates(json, provider.discover?.readPath, {
                 stripModelsPrefix: provider.interfaceType === 'gemini-generate-content',
             });
@@ -995,17 +1280,28 @@ export function createLLM(input, opts = {}) {
             return candidates;
         },
         async embed(request) {
+            validateEndpointRequest('embed', request);
             const effective = effectiveFor(request.model, request.provider);
             const body = { model: effective.upstream, input: request.input };
             if (request.dimensions !== undefined)
                 body.dimensions = request.dimensions;
-            Object.assign(body, request.extra ?? {});
+            mergeEndpointExtra(body, request.extra, 'embed');
             const mapping = effective.provider.embed;
             const { json } = await endpointCall(effective, mapping, '/embeddings', body, request.signal);
-            const vectors = selectPath(json, mapping?.readPath ?? '$.data[*].embedding');
+            const raw = selectPath(json, mapping?.readPath ?? '$.data[*].embedding');
+            const vectors = raw.map((value) => {
+                if (!Array.isArray(value) || value.some((item) => typeof item !== 'number' || !Number.isFinite(item))) {
+                    throw new LLMError('TRANSPORT', 'embedding 响应不是数字向量', {
+                        provider: effective.providerId,
+                        model: effective.id,
+                    });
+                }
+                return value;
+            });
             return { vectors, usage: usageOf(json) };
         },
         async rerank(request) {
+            validateEndpointRequest('rerank', request);
             const effective = effectiveFor(request.model, request.provider);
             const body = {
                 model: effective.upstream,
@@ -1014,28 +1310,43 @@ export function createLLM(input, opts = {}) {
             };
             if (request.topN !== undefined)
                 body.top_n = request.topN;
-            Object.assign(body, request.extra ?? {});
+            mergeEndpointExtra(body, request.extra, 'rerank');
             const mapping = effective.provider.rerank;
             const { json } = await endpointCall(effective, mapping, '/rerank', body, request.signal);
             const items = selectArray(json, mapping?.readPath ?? '$.results');
-            const results = items.map((item, index) => {
-                const entry = obj(item) ?? {};
+            const results = items.map((item) => {
+                const entry = obj(item);
+                if (!entry) {
+                    throw new LLMError('TRANSPORT', 'rerank 响应项必须是对象', {
+                        provider: effective.providerId,
+                        model: effective.id,
+                    });
+                }
+                const itemIndex = num(entry.index);
+                const score = num(entry.relevance_score) ?? num(entry.score);
+                if (itemIndex === undefined || !Number.isSafeInteger(itemIndex) || itemIndex < 0 || score === undefined) {
+                    throw new LLMError('TRANSPORT', 'rerank 响应缺少合法的 index 或 score', {
+                        provider: effective.providerId,
+                        model: effective.id,
+                    });
+                }
                 return {
-                    index: num(entry.index) ?? index,
-                    score: num(entry.relevance_score) ?? num(entry.score) ?? 0,
+                    index: itemIndex,
+                    score,
                     ...(str(entry.document) ? { document: str(entry.document) } : {}),
                 };
             });
             return { results, usage: usageOf(json) };
         },
         async image(request) {
+            validateEndpointRequest('image', request);
             const effective = effectiveFor(request.model, request.provider);
             const body = { model: effective.upstream, prompt: request.prompt };
             if (request.size !== undefined)
                 body.size = request.size;
             if (request.n !== undefined)
                 body.n = request.n;
-            Object.assign(body, request.extra ?? {});
+            mergeEndpointExtra(body, request.extra, 'image');
             const mapping = effective.provider.image;
             const { json } = await endpointCall(effective, mapping, '/images/generations', body, request.signal);
             const items = selectArray(json, mapping?.readPath ?? '$.data[*]');

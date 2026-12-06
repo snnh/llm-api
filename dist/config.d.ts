@@ -318,6 +318,8 @@ export declare class ConfigState {
     providerViews(): ProviderView[];
     private familyIndex;
     private singleProvider;
+    /** Provider-level effective config for endpoint discovery, independent of any model entry. */
+    providerEffective(providerId: string): EffectiveModel;
     resolve(idOrAddress: string, providerHint?: string): EffectiveModel;
     private buildEffective;
     private entryPath;

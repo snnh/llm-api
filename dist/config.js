@@ -606,6 +606,28 @@ export class ConfigState {
         const enabled = this.raw.providers.filter((p) => p.enabled !== false);
         return enabled.length === 1 ? enabled[0] : undefined;
     }
+    /** Provider-level effective config for endpoint discovery, independent of any model entry. */
+    providerEffective(providerId) {
+        const provider = this.raw.providers.find((item) => item.id === providerId);
+        if (!provider)
+            throw new LLMError('INVALID_CONFIG', `provider 不存在：${providerId}`);
+        const diagnostics = [];
+        const family = provider.family
+            ? this.familyIndex().find((item) => item.id === provider.family)
+            : this.familyIndex().find((item) => item.id === 'default');
+        if (provider.family && !family) {
+            diagnostics.push({
+                path: `providers[${this.raw.providers.indexOf(provider)}].family`,
+                code: 'UNRESOLVED_REF',
+                severity: 'error',
+                message: `family 不存在：${provider.family}`,
+            });
+        }
+        const effective = this.buildEffective(provider.id, undefined, family, provider, diagnostics);
+        if (effective.diagnostics.some((diagnostic) => diagnostic.severity === 'error'))
+            effective.state = 'error';
+        return effective;
+    }
     resolve(idOrAddress, providerHint) {
         let name = idOrAddress;
         let hint = providerHint;
@@ -766,7 +788,7 @@ export class ConfigState {
         const maxBufferedEvents = provider.maxBufferedEvents ?? this.raw.defaults?.maxBufferedEvents ?? 100_000;
         const effective = {
             id: model?.id ?? name,
-            upstream: model?.upstream ?? name,
+            upstream: model?.upstream ?? model?.id ?? name,
             provider,
             providerId: provider.id,
             force,

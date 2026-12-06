@@ -250,6 +250,9 @@ export interface Thinking {
   /** Responses API: complete reasoning item as returned by the endpoint (id/status/
    * summary/content/encrypted_content). Use this when exact replay matters. */
   item?: Record<string, unknown>;
+  /** Responses API: every reasoning item in output order. Present when an answer
+   * contains more than one reasoning item, so callers can replay all of them. */
+  items?: Record<string, unknown>[];
 }
 
 export interface PromptCacheOptions {
