@@ -79,6 +79,77 @@ providers:
   assert.match(text, /displayName: renamed/);
 });
 
+test('save removes multiple stale keys and shrinks arrays without leftovers', async () => {
+  const dir = tempDir();
+  const file = path.join(dir, 'shrink.yaml');
+  writeFileSync(file, `version: 1
+rootOne: 1
+rootTwo: 2
+rootThree: 3
+providers:
+  - id: a
+    interfaceType: openai-chat-completions
+    baseUrl: http://127.0.0.1:1
+    displayName: A
+    staleOne: x
+    apiKey: sk-delete-me
+    staleTwo: y
+    staleThree: z
+  - id: b
+    interfaceType: openai-chat-completions
+    baseUrl: http://127.0.0.1:2
+  - id: c
+    interfaceType: openai-chat-completions
+    baseUrl: http://127.0.0.1:3
+families:
+  - id: keep
+    match: ['a-']
+    provider: a
+    capabilities:
+      modalities: [text, image]
+  - id: remove
+    match: ['b-']
+    provider: b
+models:
+  - id: a-1
+    provider: a
+    family: keep
+  - id: b-1
+    provider: b
+    family: remove
+`);
+  const config = loadConfig(file);
+  const next = structuredClone(config);
+  delete next.rootOne;
+  delete next.rootTwo;
+  delete next.rootThree;
+  next.providers = next.providers.slice(0, 1);
+  next.families = next.families.slice(0, 1);
+  next.models = next.models.slice(0, 1);
+  delete next.providers[0].displayName;
+  delete next.providers[0].staleOne;
+  delete next.providers[0].apiKey;
+  delete next.providers[0].staleTwo;
+  delete next.providers[0].staleThree;
+  next.families[0].capabilities.modalities = [];
+
+  await createLLM(next, { source: file }).save();
+  const reloaded = loadConfig(file);
+  assert.equal(Object.hasOwn(reloaded, 'rootOne'), false);
+  assert.equal(Object.hasOwn(reloaded, 'rootTwo'), false);
+  assert.equal(Object.hasOwn(reloaded, 'rootThree'), false);
+  assert.deepEqual(reloaded.providers.map((provider) => provider.id), ['a']);
+  assert.equal(reloaded.providers[0].displayName, undefined);
+  assert.equal(reloaded.providers[0].staleOne, undefined);
+  assert.equal(reloaded.providers[0].staleTwo, undefined);
+  assert.equal(reloaded.providers[0].staleThree, undefined);
+  assert.equal(reloaded.providers[0].apiKey, undefined);
+  assert.doesNotMatch(readFileSync(file, 'utf8'), /sk-delete-me/);
+  assert.deepEqual(reloaded.families.map((family) => family.id), ['keep']);
+  assert.deepEqual(reloaded.models.map((model) => model.id), ['a-1']);
+  assert.deepEqual(reloaded.families[0].capabilities.modalities, []);
+});
+
 test('validate reports the failing path without touching live state', () => {
   const llm = createLLM(baseConfig('http://127.0.0.1:1'));
   const diagnostics = llm.validate({

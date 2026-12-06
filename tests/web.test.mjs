@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import http from 'node:http';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -37,6 +38,31 @@ function startServer(configPath, extraArgs = []) {
     });
   });
   return { child, ready };
+}
+
+/** Raw HTTP is required to spoof the Host header the way a rebinding attack does. */
+function rawRequest(base, pathname, headers = {}, method = 'GET', body) {
+  const url = new URL(base);
+  return new Promise((resolve, reject) => {
+    const req = http.request({
+      host: url.hostname,
+      port: Number(url.port),
+      path: pathname,
+      method,
+      headers,
+    }, (res) => {
+      const chunks = [];
+      res.on('data', (chunk) => chunks.push(chunk));
+      res.on('end', () => resolve({
+        status: res.statusCode,
+        headers: res.headers,
+        body: Buffer.concat(chunks).toString('utf8'),
+      }));
+    });
+    req.on('error', reject);
+    if (body !== undefined) req.write(body);
+    req.end();
+  });
 }
 
 test('web API exposes state without schema and rejects cross-origin requests', async (t) => {
@@ -106,6 +132,40 @@ test('web API exposes state without schema and rejects cross-origin requests', a
   assert.equal(save.status, 200);
   assert.equal((await save.json()).ok, true);
   assert.equal(JSON.parse(readFileSync(configPath, 'utf8')).providers[0].baseUrl, 'http://127.0.0.1:2');
+});
+
+test('web API rejects DNS-rebinding Host headers even when Origin matches', async (t) => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'llm-api-web-rebind-'));
+  const configPath = path.join(dir, 'config.json');
+  writeFileSync(configPath, JSON.stringify({
+    version: 1,
+    providers: [{ id: 'mock', interfaceType: 'openai-chat-completions', baseUrl: 'http://127.0.0.1:1' }],
+  }));
+  const { child, ready } = startServer(configPath);
+  t.after(() => child.kill());
+  const base = await ready;
+  const port = new URL(base).port;
+  const rebindingHeaders = {
+    host: `evil.example:${port}`,
+    origin: `http://evil.example:${port}`,
+    'sec-fetch-site': 'same-origin',
+  };
+  const rebound = await rawRequest(base, '/api/state', rebindingHeaders);
+  assert.equal(rebound.status, 403);
+  const reboundWithoutOrigin = await rawRequest(base, '/api/state', {
+    host: `evil.example:${port}`,
+  });
+  assert.equal(reboundWithoutOrigin.status, 403);
+  const loopback = await rawRequest(base, '/api/state', {
+    host: `127.0.0.1:${port}`,
+    origin: base,
+  });
+  assert.equal(loopback.status, 200);
+  const localhost = await rawRequest(base, '/api/state', {
+    host: `localhost:${port}`,
+    origin: `http://localhost:${port}`,
+  });
+  assert.equal(localhost.status, 200);
 });
 
 test('web API rejects malformed, missing and oversized config payloads', async (t) => {
@@ -193,6 +253,52 @@ test('web save restores masked API keys, headers and query secrets', async (t) =
   assert.equal(written.headers.authorization, original.providers[0].headers.authorization);
   assert.equal(written.headers['x-keep'], 'plain');
   assert.equal(written.query.key, original.providers[0].query.key);
+
+  // Renaming a provider must not persist the masked placeholder as a real key.
+  const renamedState = await (await fetch(`${base}/api/state`)).json();
+  renamedState.config.providers[0].id = 'renamed';
+  const renameSave = await fetch(`${base}/api/save`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', origin: base },
+    body: JSON.stringify({ config: renamedState.config }),
+  });
+  assert.equal(renameSave.status, 200);
+  assert.equal((await renameSave.json()).ok, true);
+  const renamed = JSON.parse(readFileSync(configPath, 'utf8')).providers[0];
+  assert.equal(renamed.id, 'renamed');
+  assert.equal(renamed.apiKey, original.providers[0].apiKey);
+  assert.equal(renamed.headers.authorization, original.providers[0].headers.authorization);
+  assert.equal(renamed.query.key, original.providers[0].query.key);
+
+  // A new provider with a pasted mask has no predecessor: reject instead of writing it.
+  const currentState = await (await fetch(`${base}/api/state`)).json();
+  const unresolved = structuredClone(currentState.config);
+  unresolved.providers.push({
+    id: 'new-provider',
+    interfaceType: 'openai-chat-completions',
+    baseUrl: 'http://127.0.0.1:9',
+    apiKey: currentState.config.providers[0].apiKey,
+  });
+  const unresolvedSave = await fetch(`${base}/api/save`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', origin: base },
+    body: JSON.stringify({ config: unresolved }),
+  });
+  assert.equal(unresolvedSave.status, 400);
+  assert.match((await unresolvedSave.json()).error, /脱敏/);
+
+  // Removing apiKey is an explicit clear.
+  const cleared = structuredClone(currentState.config);
+  delete cleared.providers[0].apiKey;
+  const clearSave = await fetch(`${base}/api/save`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', origin: base },
+    body: JSON.stringify({ config: cleared }),
+  });
+  assert.equal(clearSave.status, 200);
+  assert.equal((await clearSave.json()).ok, true);
+  const clearedProvider = JSON.parse(readFileSync(configPath, 'utf8')).providers[0];
+  assert.equal(clearedProvider.apiKey, undefined);
 });
 
 test('web chat aborts the upstream stream when the browser disconnects', async (t) => {

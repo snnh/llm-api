@@ -30,8 +30,10 @@
 - 配置上限、全局 defaults、`enabled:false`、错误 envelope、refusal、Responses reasoning item、Anthropic 采样参数与缓存断点等行为补齐；`messageFields` 不再覆盖 `role`/`content`/`parts`/`type`/`call_id` 等 wire 核心字段。
 - Web 参考实现补 Save 当前草稿、密钥掩码恢复、XSS 防护、断连取消、请求体上限与同源 API 校验；`/api/state` 不再返回未消费的 schema，并增加 Web API 集成测试。
 - Web 写配置接口统一要求 `application/json` + `{ config }`：非法 JSON / 缺 config 返回 400，非 JSON 返回 415，超大 body 返回 413；同源比较规范化默认端口与 Host，保存前先应用再落盘；浏览器断连会取消上游流。
+- Web 以 loopback Host（`127.0.0.1` / `localhost` / `[::1]`）白名单阻断 DNS rebinding 的 Host/Origin 同源伪造；provider id 重命名时按 id → 端点 → 原位置恢复掩码密钥，无法恢复的脱敏占位符直接拒绝写盘，删除 `apiKey` 视为显式清除。
 - YAML 保存改为基于文档 AST 的增量 patch，保留未变字段的注释、flow style 和未变 anchor/alias；补 flow style、anchor 与掩码密钥保存回归测试。
-- `dist` 生成 source map / declaration map 并随包发布（保留 `src/` 供映射），增加基础 CI workflow；测试扩展至 126 个本地 mock 契约测试。
+- 修复 YAML 增量 patch 在删除多个 map key 时跳过条目、缩短数组时残留尾部条目的问题；新增多 key 删除、provider/family/model 数组缩短和嵌套数组清空回归测试。
+- `dist` 生成 source map / declaration map 并随包发布（保留 `src/` 供映射），增加基础 CI workflow；测试扩展至 128 个本地 mock 契约测试。
 
 ## 0.1.0 — 2026-11-21
 

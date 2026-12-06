@@ -354,11 +354,13 @@ function yamlPatch(path, value) {
         }
         if (isPlainObject(next) && mod.isMap(current)) {
             const keys = new Set(Object.keys(next));
-            for (const item of current.items ?? []) {
-                const key = item.key?.value;
-                if (typeof key === 'string' && !keys.has(key))
-                    doc.deleteIn([...nodePath, key]);
-            }
+            // Snapshot the keys first: deleteIn() mutates the YAML map items array,
+            // so deleting while iterating it would skip every other stale key.
+            const staleKeys = (current.items ?? [])
+                .map((item) => item.key?.value)
+                .filter((key) => typeof key === 'string' && !keys.has(key));
+            for (const key of staleKeys)
+                doc.deleteIn([...nodePath, key]);
             for (const [key, child] of Object.entries(next)) {
                 if (child === undefined) {
                     doc.deleteIn([...nodePath, key]);
@@ -370,15 +372,19 @@ function yamlPatch(path, value) {
         }
         if (Array.isArray(next) && mod.isSeq(current)) {
             const items = (current.items ?? []).length;
-            for (let index = next.length; index < items; index += 1)
+            // Delete from the tail so earlier indexes stay valid while splicing.
+            for (let index = items - 1; index >= next.length; index -= 1)
                 doc.deleteIn([...nodePath, index]);
+            let removed = 0;
             for (let index = 0; index < next.length; index += 1) {
                 const child = next[index];
+                const target = index - removed;
                 if (child === undefined) {
-                    doc.deleteIn([...nodePath, index]);
+                    doc.deleteIn([...nodePath, target]);
+                    removed += 1;
                     continue;
                 }
-                patch([...nodePath, index], child, doc.getIn([...nodePath, index], true));
+                patch([...nodePath, target], child, doc.getIn([...nodePath, target], true));
             }
             return;
         }

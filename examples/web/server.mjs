@@ -37,9 +37,18 @@ class HttpError extends Error {
 }
 
 const MASK = /…|^•+$/;
-function keepMasked(current, incoming) {
-  if (incoming === undefined || incoming === '') return current;
-  return typeof incoming === 'string' && MASK.test(incoming) ? current : incoming;
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]', '::1']);
+
+function isMasked(value) {
+  return typeof value === 'string' && MASK.test(value);
+}
+
+function hostnameOf(hostHeader) {
+  try {
+    return new URL(`http://${hostHeader}`).hostname.toLowerCase().replace(/\.$/, '');
+  } catch {
+    return undefined;
+  }
 }
 
 /** Merge masked secrets from the live config back into a candidate edited in the browser. */
@@ -48,21 +57,92 @@ function restoreSecrets(current, candidate) {
     throw new HttpError(400, 'config 必须是对象');
   }
   const next = structuredClone(candidate);
-  for (const provider of next.providers ?? []) {
-    const previous = (current.providers ?? []).find((item) => item.id === provider.id);
-    if (!previous) continue;
-    provider.apiKey = keepMasked(previous.apiKey, provider.apiKey);
-    if (provider.apiKey === undefined) delete provider.apiKey;
-    if (provider.headers && previous.headers) {
+  const previousProviders = (current.providers ?? []).map((item, index) => ({ item, index }));
+  const used = new Set();
+
+  /**
+   * Provider ids can be renamed in the editor. Prefer id, then the endpoint
+   * (interface + baseUrl), then the original position; never invent a secret
+   * for a provider that has no predecessor.
+   */
+  function previousFor(provider, index) {
+    const byId = previousProviders.find(({ item, index: itemIndex }) =>
+      !used.has(itemIndex) && item.id === provider.id,
+    );
+    if (byId) return byId;
+    const byAddress = previousProviders.filter(({ item, index: itemIndex }) =>
+      !used.has(itemIndex) &&
+      item.interfaceType === provider.interfaceType &&
+      item.baseUrl === provider.baseUrl,
+    );
+    if (byAddress.length === 1) return byAddress[0];
+    const byIndex = previousProviders[index];
+    return byIndex && !used.has(index) ? byIndex : undefined;
+  }
+
+  for (const [index, provider] of (next.providers ?? []).entries()) {
+    const previous = previousFor(provider, index);
+    if (previous) used.add(previous.index);
+    const old = previous?.item;
+
+    // Absence/null/empty is an explicit clear; masked values restore the live secret.
+    if (provider.apiKey === undefined || provider.apiKey === null || provider.apiKey === '') {
+      delete provider.apiKey;
+    } else if (isMasked(provider.apiKey)) {
+      if (typeof old?.apiKey === 'string' && old.apiKey.length > 0 && !isMasked(old.apiKey)) {
+        provider.apiKey = old.apiKey;
+      } else {
+        throw new HttpError(400, `providers[${index}].apiKey 仍是脱敏占位符，请重新填写`);
+      }
+    }
+
+    if (provider.headers) {
       for (const key of Object.keys(provider.headers)) {
-        if (MASK.test(String(provider.headers[key]))) provider.headers[key] = previous.headers[key];
+        const value = provider.headers[key];
+        if (value === null || value === undefined) {
+          delete provider.headers[key];
+          continue;
+        }
+        if (!isMasked(value)) continue;
+        const stored = old?.headers?.[key];
+        if (typeof stored === 'string' && !isMasked(stored)) {
+          provider.headers[key] = stored;
+        } else {
+          throw new HttpError(400, `providers[${index}].headers.${key} 仍是脱敏占位符，请重新填写`);
+        }
       }
     }
-    if (provider.query && previous.query) {
+
+    if (provider.query) {
       for (const key of Object.keys(provider.query)) {
-        if (MASK.test(String(provider.query[key]))) provider.query[key] = previous.query[key];
+        const value = provider.query[key];
+        if (value === null || value === undefined) {
+          delete provider.query[key];
+          continue;
+        }
+        if (!isMasked(value)) continue;
+        const stored = old?.query?.[key];
+        if (typeof stored === 'string' && !isMasked(stored)) {
+          provider.query[key] = stored;
+        } else {
+          throw new HttpError(400, `providers[${index}].query.${key} 仍是脱敏占位符，请重新填写`);
+        }
       }
     }
+  }
+
+  const unresolved = [];
+  for (const [index, provider] of (next.providers ?? []).entries()) {
+    if (isMasked(provider.apiKey)) unresolved.push(`providers[${index}].apiKey`);
+    for (const [key, value] of Object.entries(provider.headers ?? {})) {
+      if (isMasked(value)) unresolved.push(`providers[${index}].headers.${key}`);
+    }
+    for (const [key, value] of Object.entries(provider.query ?? {})) {
+      if (isMasked(value)) unresolved.push(`providers[${index}].query.${key}`);
+    }
+  }
+  if (unresolved.length > 0) {
+    throw new HttpError(400, `配置仍包含脱敏占位符：${unresolved.join(', ')}`);
   }
   return next;
 }
@@ -123,16 +203,23 @@ function defaultPort(url) {
 function sameOrigin(req) {
   const site = req.headers['sec-fetch-site'];
   if (site && site !== 'same-origin' && site !== 'none') return false;
-  const origin = req.headers.origin;
-  if (!origin) return true;
   const host = req.headers.host;
   if (!host) return false;
+  const hostname = hostnameOf(host);
+  // DNS rebinding can make Origin and Host agree on an attacker-controlled
+  // name. Only the loopback names this reference server is meant to serve
+  // are accepted, regardless of what Origin says.
+  if (!hostname || !LOOPBACK_HOSTS.has(hostname)) return false;
+  const origin = req.headers.origin;
+  if (!origin) return true;
   try {
     const originUrl = new URL(origin);
     if (originUrl.protocol !== 'http:' && originUrl.protocol !== 'https:') return false;
+    if (originUrl.username || originUrl.password) return false;
+    const originHost = hostnameOf(originUrl.host);
+    if (!originHost || !LOOPBACK_HOSTS.has(originHost) || originHost !== hostname) return false;
     const hostUrl = new URL(`${originUrl.protocol}//${host}`);
-    return originUrl.hostname.toLowerCase() === hostUrl.hostname.toLowerCase() &&
-      (originUrl.port || defaultPort(originUrl)) === (hostUrl.port || defaultPort(hostUrl));
+    return (originUrl.port || defaultPort(originUrl)) === (hostUrl.port || defaultPort(hostUrl));
   } catch {
     return false;
   }
