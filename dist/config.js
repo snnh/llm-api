@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { chmodSync, existsSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { z } from 'zod';
@@ -5,6 +6,8 @@ import { LLMError } from "./errors.js";
 import { PROTECTED_BODY_KEYS } from "./params.js";
 import { DEFAULT_MAX_EVENT_BYTES, DEFAULT_MAX_RESPONSE_BYTES } from "./transport.js";
 const require = createRequire(import.meta.url);
+/** Upper bound for events buffered by a slow stream consumer. */
+export const DEFAULT_MAX_BUFFERED_BYTES = 64 * 1024 * 1024;
 /* ------------------------------------------------------------------ schema */
 const interfaceType = z.enum([
     'openai-chat-completions',
@@ -49,7 +52,11 @@ const compat = z
 })
     .loose();
 const retry = z
-    .object({ maxAttempts: z.number().int().min(1).optional(), statuses: z.array(z.number().int()).optional() })
+    .object({
+    maxAttempts: z.number().int().min(1).optional(),
+    statuses: z.array(z.number().int()).optional(),
+    networkErrors: z.boolean().optional(),
+})
     .loose();
 const auth = z
     .object({ header: z.string().optional(), scheme: z.string().optional(), env: z.string().optional() })
@@ -79,6 +86,7 @@ const provider = z
     family: z.string().optional(),
     maxConcurrent: z.number().int().positive().optional(),
     maxBufferedEvents: z.number().int().nonnegative().optional(),
+    maxBufferedBytes: z.number().int().nonnegative().optional(),
     streamIdleTimeoutMs: z.number().int().nonnegative().optional(),
     bodyIdleTimeoutMs: z.number().int().nonnegative().optional(),
     maxEventBytes: z.number().int().positive().optional(),
@@ -146,6 +154,7 @@ export const llmConfigSchema = z
         connectTimeoutMs: z.number().int().positive().optional(),
         maxConcurrent: z.number().int().positive().optional(),
         maxBufferedEvents: z.number().int().nonnegative().optional(),
+        maxBufferedBytes: z.number().int().nonnegative().optional(),
         streamIdleTimeoutMs: z.number().int().nonnegative().optional(),
         bodyIdleTimeoutMs: z.number().int().nonnegative().optional(),
         maxEventBytes: z.number().int().positive().optional(),
@@ -167,11 +176,11 @@ export function configJsonSchema() {
 /* -------------------------------------------------------------- diagnostics */
 const KNOWN = {
     root: new Set(['version', 'force', 'defaults', 'providers', 'families', 'models']),
-    globalDefaults: new Set(['caching', 'connectTimeoutMs', 'maxConcurrent', 'maxBufferedEvents', 'streamIdleTimeoutMs', 'bodyIdleTimeoutMs', 'maxEventBytes', 'maxResponseBytes', 'contextWindow', 'maxOutput', 'retry']),
+    globalDefaults: new Set(['caching', 'connectTimeoutMs', 'maxConcurrent', 'maxBufferedEvents', 'maxBufferedBytes', 'streamIdleTimeoutMs', 'bodyIdleTimeoutMs', 'maxEventBytes', 'maxResponseBytes', 'contextWindow', 'maxOutput', 'retry']),
     provider: new Set([
         'id', 'enabled', 'force', 'interfaceType', 'displayName', 'baseUrl', 'path', 'query', 'headers', 'auth',
         'apiKey', 'apiKeyEnv', 'caching', 'includeUsage', 'extraBody', 'toolFields', 'messageFields',
-        'fieldMap', 'family', 'maxConcurrent', 'maxBufferedEvents', 'streamIdleTimeoutMs', 'bodyIdleTimeoutMs', 'connectTimeoutMs', 'maxEventBytes', 'maxResponseBytes', 'retry',
+        'fieldMap', 'family', 'maxConcurrent', 'maxBufferedEvents', 'maxBufferedBytes', 'streamIdleTimeoutMs', 'bodyIdleTimeoutMs', 'connectTimeoutMs', 'maxEventBytes', 'maxResponseBytes', 'retry',
         'discover', 'embed', 'rerank', 'image', 'errors', 'compat',
     ]),
     family: new Set([
@@ -189,7 +198,7 @@ const KNOWN = {
     ]),
     defaults: new Set(['temperature', 'topP', 'topK', 'maxTokens']),
     compat: new Set(['systemPrompt', 'maxTokensField', 'omitMaxTokens', 'toolPairing']),
-    retry: new Set(['maxAttempts', 'statuses']),
+    retry: new Set(['maxAttempts', 'statuses', 'networkErrors']),
     auth: new Set(['header', 'scheme', 'env']),
     discover: new Set(['path', 'readPath']),
     endpointMapping: new Set(['path', 'readPath']),
@@ -297,7 +306,7 @@ export function loadConfig(path, opts = {}) {
             throw new LLMError('INVALID_CONFIG', `JSON 解析失败：${path}`, { cause });
         }
     }
-    const parsed = parseConfig(raw, { ...opts, source: opts.source ?? path });
+    const parsed = parseConfig(raw, opts);
     if (!parsed.config) {
         const message = parsed.diagnostics.filter((d) => d.severity === 'error').map((d) => `${d.path}: ${d.message}`).join('; ');
         throw new LLMError('INVALID_CONFIG', message || '配置不合法');
@@ -309,7 +318,7 @@ export function saveConfigFile(path, raw) {
     const yaml = ext.endsWith('.yaml') || ext.endsWith('.yml');
     const text = yaml ? yamlPatch(path, raw) ?? yamlStringify(raw) : `${JSON.stringify(raw, null, 2)}\n`;
     const mode = existsSync(path) ? statSync(path).mode & 0o777 : 0o600;
-    const tmp = `${path}.${process.pid}.tmp`;
+    const tmp = `${path}.${process.pid}.${randomUUID()}.tmp`;
     writeFileSync(tmp, text, { encoding: 'utf8', mode });
     chmodSync(tmp, mode);
     renameSync(tmp, path);
@@ -429,12 +438,6 @@ const DEFAULT_AUTH = {
     'openai-responses': { header: 'authorization', scheme: 'Bearer' },
     'gemini-generate-content': { header: 'x-goog-api-key', scheme: '' },
 };
-const SUPPORTED = [
-    'openai-chat-completions',
-    'anthropic-messages',
-    'openai-responses',
-    'gemini-generate-content',
-];
 function mergeMaps(...sources) {
     const out = {};
     for (const source of sources) {
@@ -453,6 +456,7 @@ function mergeDefaults(...sources) {
     return mergeMaps(...sources);
 }
 const regexCache = new Map();
+const REGEX_CACHE_LIMIT = 256;
 function regexFor(pattern) {
     if (regexCache.has(pattern))
         return regexCache.get(pattern);
@@ -462,6 +466,11 @@ function regexFor(pattern) {
     }
     catch {
         regex = null;
+    }
+    if (regexCache.size >= REGEX_CACHE_LIMIT) {
+        const oldest = regexCache.keys().next().value;
+        if (oldest !== undefined)
+            regexCache.delete(oldest);
     }
     regexCache.set(pattern, regex);
     return regex;
@@ -521,9 +530,6 @@ export class ConfigState {
             seen.add(p.id);
             if (p.baseUrl !== undefined && !/^https?:\/\//.test(p.baseUrl)) {
                 out.push({ path: `providers[${i}].baseUrl`, code: 'INVALID_URL', severity: 'error', message: 'baseUrl 必须是 http/https URL' });
-            }
-            if (!SUPPORTED.includes(p.interfaceType)) {
-                out.push({ path: `providers[${i}].interfaceType`, code: 'UNSUPPORTED_FEATURE', severity: 'error', message: `M1 尚未实现 ${p.interfaceType}` });
             }
             if (p.apiKey !== undefined && p.apiKeyEnv !== undefined) {
                 out.push({ path: `providers[${i}]`, code: 'INVALID_VALUE', severity: 'warning', message: 'apiKey 与 apiKeyEnv 同时存在，优先 apiKey' });
@@ -645,6 +651,60 @@ export class ConfigState {
             effective.state = 'error';
         return effective;
     }
+    /**
+     * Validate family-level settings without relying on a sample model id that
+     * matches `family.match`. Regex-only families previously escaped validation
+     * because no literal probe could be derived from their pattern.
+     */
+    familyDiagnostics() {
+        const out = [];
+        for (const family of this.raw.families ?? []) {
+            let provider = family.provider
+                ? this.raw.providers.find((item) => item.id === family.provider)
+                : undefined;
+            if (family.provider && !provider)
+                continue;
+            provider ??= this.singleProvider();
+            if (!provider)
+                continue;
+            const diagnostics = [];
+            this.buildEffective(family.id, undefined, family, provider, diagnostics);
+            const prefix = `families[${family.id}]`;
+            for (const diagnostic of diagnostics) {
+                if (diagnostic.path === prefix || diagnostic.path.startsWith(`${prefix}.`))
+                    out.push(diagnostic);
+            }
+        }
+        return out;
+    }
+    /**
+     * Resolve a discovered candidate as a provider-level draft when no declared
+     * family matches its id. Chat can then use the provider defaults instead of
+     * requiring a hand-written `families.match` entry for every discovered model.
+     */
+    resolveDiscovered(providerId, candidate) {
+        const provider = this.raw.providers.find((item) => item.id === providerId);
+        if (!provider)
+            throw new LLMError('INVALID_CONFIG', `provider 不存在：${providerId}`);
+        const effective = this.providerEffective(providerId);
+        effective.id = candidate.id;
+        effective.upstream = candidate.id;
+        if (candidate.contextWindow !== undefined)
+            effective.contextWindow = candidate.contextWindow;
+        if (candidate.maxOutput !== undefined)
+            effective.maxOutput = candidate.maxOutput;
+        effective.source = 'discovered';
+        if (provider.enabled === false) {
+            effective.diagnostics.push({
+                path: `providers[${this.raw.providers.indexOf(provider)}]`,
+                code: 'INVALID_CONFIG',
+                severity: 'error',
+                message: `provider ${provider.id} 已停用`,
+            });
+            effective.state = 'error';
+        }
+        return effective;
+    }
     resolve(idOrAddress, providerHint) {
         let name = idOrAddress;
         let hint = providerHint;
@@ -731,11 +791,12 @@ export class ConfigState {
         }
         if (!provider) {
             const candidates = this.raw.providers.filter((p) => p.enabled !== false).map((p) => p.id);
+            const multiple = enabledCount(this.raw.providers) > 1;
             diagnostics.push({
                 path: `models[${name}]`,
-                code: enabledCount(this.raw.providers) > 1 ? 'AMBIGUOUS_MATCH' : 'NO_MATCH',
+                code: multiple ? 'AMBIGUOUS_MATCH' : 'NO_MATCH',
                 severity: 'error',
-                message: enabledCount(this.raw.providers) > 1
+                message: multiple
                     ? `模型 ${name} 无法确定端点，请写成 provider/model 或在请求里指定 provider（候选：${candidates.join(', ')}）`
                     : `没有可用端点，或模型 ${name} 未命中任何 family.match`,
             });
@@ -803,6 +864,7 @@ export class ConfigState {
         const messageFields = mergeMaps(provider.messageFields, family?.messageFields, model?.messageFields);
         const maxConcurrent = provider.maxConcurrent ?? this.raw.defaults?.maxConcurrent;
         const maxBufferedEvents = provider.maxBufferedEvents ?? this.raw.defaults?.maxBufferedEvents ?? 100_000;
+        const maxBufferedBytes = provider.maxBufferedBytes ?? this.raw.defaults?.maxBufferedBytes ?? DEFAULT_MAX_BUFFERED_BYTES;
         const effective = {
             id: model?.id ?? name,
             upstream: model?.upstream ?? model?.id ?? name,
@@ -839,9 +901,11 @@ export class ConfigState {
             maxResponseBytes: provider.maxResponseBytes ?? this.raw.defaults?.maxResponseBytes ?? DEFAULT_MAX_RESPONSE_BYTES,
             ...(maxConcurrent !== undefined ? { maxConcurrent } : {}),
             maxBufferedEvents,
+            maxBufferedBytes,
             retry: {
                 maxAttempts: provider.retry?.maxAttempts ?? this.raw.defaults?.retry?.maxAttempts ?? 3,
                 statuses: provider.retry?.statuses ?? this.raw.defaults?.retry?.statuses ?? [429, 500, 502, 503, 504],
+                networkErrors: provider.retry?.networkErrors ?? this.raw.defaults?.retry?.networkErrors ?? false,
             },
             ...(provider.discover ? { discover: provider.discover } : {}),
             errors: { ...(provider.errors ?? {}) },
@@ -851,9 +915,6 @@ export class ConfigState {
             state: 'ok',
             diagnostics,
         };
-        if (!SUPPORTED.includes(interfaceType)) {
-            diagnostics.push({ path: this.entryPath(model, family, provider), code: 'UNSUPPORTED_FEATURE', severity: 'error', message: `M1 尚未实现 ${interfaceType}` });
-        }
         if (capabilities.deferLoading && (interfaceType === 'openai-responses' || interfaceType === 'gemini-generate-content')) {
             diagnostics.push({ path: `${this.entryPath(model, family, provider)}.capabilities.deferLoading`, code: 'UNSUPPORTED_FEATURE', severity: 'error', message: `deferLoading 不适用于 ${interfaceType}` });
         }
@@ -972,7 +1033,7 @@ export class ConfigState {
 function enabledCount(providers) {
     return providers.filter((p) => p.enabled !== false).length;
 }
-function toView(effective) {
+export function toView(effective) {
     return {
         id: effective.id,
         provider: effective.providerId,
@@ -1014,7 +1075,8 @@ function isSecretKey(key) {
         normalized.endsWith('password') ||
         normalized.endsWith('passwd') ||
         normalized.endsWith('privatekey') ||
-        normalized === 'key';
+        normalized.endsWith('credential') ||
+        normalized.endsWith('key');
 }
 function redactUrl(value) {
     try {

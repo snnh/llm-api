@@ -1,5 +1,7 @@
 import { z } from 'zod';
-import type { Capabilities, CreateOptions, Diagnostic, FamilyConfig, InterfaceType, LLMConfig, ModelConfig, ModelView, ProviderConfig, ProviderView } from './types.ts';
+import type { Capabilities, CreateOptions, Diagnostic, FamilyConfig, InterfaceType, LLMConfig, ModelCandidate, ModelConfig, ModelView, ProviderConfig, ProviderView } from './types.ts';
+/** Upper bound for events buffered by a slow stream consumer. */
+export declare const DEFAULT_MAX_BUFFERED_BYTES: number;
 export declare const llmConfigSchema: z.ZodObject<{
     version: z.ZodLiteral<1>;
     force: z.ZodOptional<z.ZodBoolean>;
@@ -12,6 +14,7 @@ export declare const llmConfigSchema: z.ZodObject<{
         connectTimeoutMs: z.ZodOptional<z.ZodNumber>;
         maxConcurrent: z.ZodOptional<z.ZodNumber>;
         maxBufferedEvents: z.ZodOptional<z.ZodNumber>;
+        maxBufferedBytes: z.ZodOptional<z.ZodNumber>;
         streamIdleTimeoutMs: z.ZodOptional<z.ZodNumber>;
         bodyIdleTimeoutMs: z.ZodOptional<z.ZodNumber>;
         maxEventBytes: z.ZodOptional<z.ZodNumber>;
@@ -21,6 +24,7 @@ export declare const llmConfigSchema: z.ZodObject<{
         retry: z.ZodOptional<z.ZodObject<{
             maxAttempts: z.ZodOptional<z.ZodNumber>;
             statuses: z.ZodOptional<z.ZodArray<z.ZodNumber>>;
+            networkErrors: z.ZodOptional<z.ZodBoolean>;
         }, z.core.$loose>>;
     }, z.core.$loose>>;
     providers: z.ZodArray<z.ZodObject<{
@@ -58,6 +62,7 @@ export declare const llmConfigSchema: z.ZodObject<{
         family: z.ZodOptional<z.ZodString>;
         maxConcurrent: z.ZodOptional<z.ZodNumber>;
         maxBufferedEvents: z.ZodOptional<z.ZodNumber>;
+        maxBufferedBytes: z.ZodOptional<z.ZodNumber>;
         streamIdleTimeoutMs: z.ZodOptional<z.ZodNumber>;
         bodyIdleTimeoutMs: z.ZodOptional<z.ZodNumber>;
         maxEventBytes: z.ZodOptional<z.ZodNumber>;
@@ -66,6 +71,7 @@ export declare const llmConfigSchema: z.ZodObject<{
         retry: z.ZodOptional<z.ZodObject<{
             maxAttempts: z.ZodOptional<z.ZodNumber>;
             statuses: z.ZodOptional<z.ZodArray<z.ZodNumber>>;
+            networkErrors: z.ZodOptional<z.ZodBoolean>;
         }, z.core.$loose>>;
         discover: z.ZodOptional<z.ZodObject<{
             path: z.ZodOptional<z.ZodString>;
@@ -292,9 +298,11 @@ export interface EffectiveModel {
     maxResponseBytes: number;
     maxConcurrent?: number;
     maxBufferedEvents: number;
+    maxBufferedBytes: number;
     retry: {
         maxAttempts: number;
         statuses: number[];
+        networkErrors: boolean;
     };
     discover?: {
         path?: string;
@@ -303,7 +311,7 @@ export interface EffectiveModel {
     errors: Record<string, string>;
     family?: FamilyConfig;
     model?: ModelConfig;
-    source: 'model' | 'family' | 'provider';
+    source: 'model' | 'family' | 'provider' | 'discovered';
     state: 'ok' | 'error';
     diagnostics: Diagnostic[];
 }
@@ -320,6 +328,18 @@ export declare class ConfigState {
     private singleProvider;
     /** Provider-level effective config for endpoint discovery, independent of any model entry. */
     providerEffective(providerId: string): EffectiveModel;
+    /**
+     * Validate family-level settings without relying on a sample model id that
+     * matches `family.match`. Regex-only families previously escaped validation
+     * because no literal probe could be derived from their pattern.
+     */
+    familyDiagnostics(): Diagnostic[];
+    /**
+     * Resolve a discovered candidate as a provider-level draft when no declared
+     * family matches its id. Chat can then use the provider defaults instead of
+     * requiring a hand-written `families.match` entry for every discovered model.
+     */
+    resolveDiscovered(providerId: string, candidate: ModelCandidate): EffectiveModel;
     resolve(idOrAddress: string, providerHint?: string): EffectiveModel;
     private buildEffective;
     private entryPath;
@@ -327,5 +347,6 @@ export declare class ConfigState {
     modelView(id: string, provider?: string): ModelView | undefined;
     describe(): unknown;
 }
+export declare function toView(effective: EffectiveModel): ModelView;
 export declare function redact(value: unknown): unknown;
 //# sourceMappingURL=config.d.ts.map

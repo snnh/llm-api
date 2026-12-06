@@ -8,13 +8,14 @@ import {
   obj,
   parseBase64DataUrl,
   resolveVideoQuality,
+  readNonSseJson,
   str,
   type Adapter,
   type AdapterContext,
   type Emit,
 } from './adapter.ts';
 import { buildHeaders, isPresent, maxTokensValue, mergeBody, mergeMessageFields, resolveApiKey } from './params.ts';
-import { classifyStatus, openStream, readResponseText, readSse, requestJson, type RawEvent } from './transport.ts';
+import { openStream, readSse, requestJson, type RawEvent } from './transport.ts';
 import type { ChatRequest, ContentPart, NormalizedChatRequest, Usage } from './types.ts';
 
 /**
@@ -532,19 +533,8 @@ export const geminiAdapter: Adapter = {
     const handle = await openStream(spec);
     const contentType = handle.response.headers.get('content-type') ?? '';
     if (!contentType.includes('text/event-stream')) {
-      let text = '';
-      try {
-        text = await readResponseText(handle.response, spec);
-      } finally {
-        handle.close();
-      }
+      const { json, text } = await readNonSseJson(handle, spec);
       ctx.onRawEvent?.(text);
-      let json: unknown;
-      try {
-        json = JSON.parse(text) as unknown;
-      } catch {
-        throw classifyStatus(handle.response.status, text, { ...spec });
-      }
       emitJson(ctx, emit, json);
       return;
     }

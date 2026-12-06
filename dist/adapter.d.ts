@@ -1,5 +1,6 @@
 import type { EffectiveModel } from './config.ts';
-import type { LLMEvent, NormalizedChatRequest, StopReason, Usage, VideoPart } from './types.ts';
+import type { ChatRequest, LLMEvent, NormalizedChatRequest, StopReason, Usage, VideoPart } from './types.ts';
+import { type RequestSpec, type StreamHandle } from './transport.ts';
 export interface AdapterContext {
     effective: EffectiveModel;
     request: NormalizedChatRequest;
@@ -29,12 +30,23 @@ export declare function transportSpec(effective: EffectiveModel, ctx: Pick<Adapt
     retry: {
         maxAttempts: number;
         statuses: number[];
+        networkErrors: boolean;
     };
     provider: string;
     model: string;
     errors: Record<string, string>;
 };
 export declare const EMPTY_USAGE: Usage;
+/** Collapse the stable `system` prefix and dynamic `systemSuffix` into one string. */
+export declare function systemText(request: ChatRequest): string | undefined;
+/**
+ * A streaming request can be answered with a non-SSE JSON body (for example a
+ * gateway that ignores `stream: true`). Read and parse that fallback once.
+ */
+export declare function readNonSseJson(handle: StreamHandle, spec: RequestSpec): Promise<{
+    json: unknown;
+    text: string;
+}>;
 export declare function joinUrl(baseUrl: string, path: string | undefined, fallback: string, query?: Record<string, string>): string;
 export declare function mapStopReason(reason: string | null | undefined): StopReason;
 export declare function str(value: unknown): string | undefined;

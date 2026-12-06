@@ -10,12 +10,14 @@ import {
   errorEnvelope,
   videoDetailOptions,
   videoUrl,
+  readNonSseJson,
+  systemText,
   type Adapter,
   type AdapterContext,
   type Emit,
 } from './adapter.ts';
 import { applyThinking, buildHeaders, maxTokensField, maxTokensValue, mergeBody, mergeMessageFields, resolveApiKey, samplingBody } from './params.ts';
-import { classifyStatus, openStream, readResponseText, readSse, requestJson, type RawEvent } from './transport.ts';
+import { openStream, readSse, requestJson, type RawEvent } from './transport.ts';
 import type { ChatRequest, ContentPart, NormalizedChatRequest, Usage } from './types.ts';
 
 interface PendingTool {
@@ -33,13 +35,6 @@ function convertContent(effective: AdapterContext['effective'], content: string 
     }
     return { type: 'video_url', video_url: { url: videoUrl(part), ...videoDetailOptions(effective, part) } };
   });
-}
-
-function systemText(request: ChatRequest): string | undefined {
-  const base = request.system ?? '';
-  const suffix = request.systemSuffix?.trim() ?? '';
-  const text = [base, suffix].filter(Boolean).join('\n\n');
-  return text || undefined;
 }
 
 function convertMessages(effective: AdapterContext['effective'], request: NormalizedChatRequest): Record<string, unknown>[] {
@@ -335,25 +330,10 @@ export const openaiChatAdapter: Adapter = {
     const handle = await openStream(spec);
     const contentType = handle.response.headers.get('content-type') ?? '';
     if (!contentType.includes('text/event-stream')) {
-      let text = '';
-      try {
-        text = await readResponseText(handle.response, spec);
-      } finally {
-        handle.close();
-      }
+      const { json, text } = await readNonSseJson(handle, spec);
       ctx.onRawEvent?.(text);
-      const json = (() => {
-        try {
-          return JSON.parse(text) as unknown;
-        } catch {
-          return undefined;
-        }
-      })();
-      if (json) {
-        await emitNonStream(ctx, emit, json);
-        return;
-      }
-      throw classifyStatus(handle.response.status, text, { ...spec });
+      await emitNonStream(ctx, emit, json);
+      return;
     }
 
     const pending = new Map<number, PendingTool>();

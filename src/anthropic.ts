@@ -9,13 +9,15 @@ import {
   obj,
   parseBase64DataUrl,
   str,
+  readNonSseJson,
+  systemText,
   videoDetailOptions,
   type Adapter,
   type AdapterContext,
   type Emit,
 } from './adapter.ts';
 import { applyThinking, buildHeaders, isPresent, maxTokensValue, mergeBody, mergeMessageFields, resolveApiKey } from './params.ts';
-import { classifyStatus, openStream, readResponseText, readSse, requestJson, type RawEvent } from './transport.ts';
+import { openStream, readSse, requestJson, type RawEvent } from './transport.ts';
 import type { ChatRequest, ContentPart, NormalizedChatRequest, ThinkingBlock, Usage } from './types.ts';
 
 const MAX_CACHE_BREAKPOINTS = 4;
@@ -29,7 +31,7 @@ function videoBlock(effective: AdapterContext['effective'], part: Extract<Conten
   if (parsed) {
     return { type: 'video', source: { type: 'base64', media_type: parsed.mediaType, data: parsed.data, ...options } };
   }
-  return { type: 'video', source: { type: 'url', url: part.url, ...options } };
+  return { type: 'video', source: { type: 'url', url: part.url, ...(part.mediaType ? { media_type: part.mediaType } : {}), ...options } };
 }
 
 function contentBlocks(effective: AdapterContext['effective'], content: string | ContentPart[] | undefined): Record<string, unknown>[] | undefined {
@@ -50,13 +52,6 @@ function withCacheControl(blocks: Record<string, unknown>[] | undefined): Record
   const last = copy[copy.length - 1]!;
   last.cache_control = { type: 'ephemeral' };
   return copy;
-}
-
-function systemText(request: ChatRequest): string | undefined {
-  const base = request.system ?? '';
-  const suffix = request.systemSuffix?.trim() ?? '';
-  const text = [base, suffix].filter(Boolean).join('\n\n');
-  return text || undefined;
 }
 
 function convertMessages(
@@ -212,6 +207,13 @@ function convertMessages(
   }
   if (explicitCaching && maxMessageBreakpoints > 0) {
     const breakpoints = new Set(request.cacheBreakpoints ?? []);
+    const missingBreakpoints = [...breakpoints].filter((id) => !ids.includes(id));
+    if (missingBreakpoints.length > 0) {
+      throw new LLMError('INVALID_REQUEST', `缓存断点引用了不存在的消息 id：${missingBreakpoints.join(', ')}`, {
+        provider: effective.providerId,
+        model: effective.id,
+      });
+    }
     const marked = ids
       .map((id, index) => ({ id, index }))
       .filter(({ id }) => id !== undefined && breakpoints.has(id))
@@ -474,11 +476,12 @@ async function emitNonStream(ctx: AdapterContext, emit: Emit, json: unknown) {
   emit({ type: 'done', stopReason: mapStopReason(str(root.stop_reason)) });
 }
 
-function textOf(root: Record<string, unknown>): string {
+function hasNonEmptyText(root: Record<string, unknown>): boolean {
   const content = Array.isArray(root.content) ? root.content : [];
-  return content
-    .map((raw) => (str(obj(raw)?.type) === 'text' ? str(obj(raw)?.text) ?? '' : ''))
-    .join('');
+  return content.some((raw) => {
+    const block = obj(raw);
+    return str(block?.type) === 'text' && (str(block?.text) ?? '').length > 0;
+  });
 }
 
 function midConversationBetas(request: ChatRequest): string[] {
@@ -488,6 +491,19 @@ function midConversationBetas(request: ChatRequest): string[] {
     if (message.role !== 'system') continue;
     if ((message.toolChanges?.add?.length ?? 0) > 0 || (message.toolChanges?.remove?.length ?? 0) > 0) tools = true;
     if (message.outputConfig?.effort) effort = true;
+  }
+  // rawBody bypasses the adapter's message mapping, but the beta headers are
+  // still required. Inspect the native Messages payload as well.
+  const rawMessages = Array.isArray(request.rawBody?.messages) ? request.rawBody.messages : [];
+  for (const raw of rawMessages) {
+    const message = obj(raw);
+    if (!message || message.role !== 'system') continue;
+    const content = Array.isArray(message.content) ? message.content : [];
+    for (const rawBlock of content) {
+      const type = str(obj(rawBlock)?.type);
+      if (type === 'tool_addition' || type === 'tool_removal') tools = true;
+    }
+    if (obj(message.output_config)?.effort) effort = true;
   }
   return [
     ...(tools ? ['mid-conversation-tool-changes-2026-07-01'] : []),
@@ -527,7 +543,7 @@ export const anthropicAdapter: Adapter = {
       }
       if (
         root &&
-        !textOf(root) &&
+        !hasNonEmptyText(root) &&
         !(Array.isArray(root.content) && root.content.length > 0) &&
         str(root.stop_reason) !== 'refusal'
       ) {
@@ -540,19 +556,8 @@ export const anthropicAdapter: Adapter = {
     const handle = await openStream(spec);
     const contentType = handle.response.headers.get('content-type') ?? '';
     if (!contentType.includes('text/event-stream')) {
-      let text = '';
-      try {
-        text = await readResponseText(handle.response, spec);
-      } finally {
-        handle.close();
-      }
+      const { json, text } = await readNonSseJson(handle, spec);
       ctx.onRawEvent?.(text);
-      let json: unknown;
-      try {
-        json = JSON.parse(text) as unknown;
-      } catch {
-        throw classifyStatus(handle.response.status, text, { ...spec });
-      }
       await emitNonStream(ctx, emit, json);
       return;
     }

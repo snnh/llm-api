@@ -1,7 +1,7 @@
 import { LLMError } from "./errors.js";
-import { EMPTY_USAGE, transportSpec, errorEnvelope, joinUrl, mapStopReason, num, obj, parseBase64DataUrl, str, videoDetailOptions, } from "./adapter.js";
+import { EMPTY_USAGE, transportSpec, errorEnvelope, joinUrl, mapStopReason, num, obj, parseBase64DataUrl, str, readNonSseJson, systemText, videoDetailOptions, } from "./adapter.js";
 import { applyThinking, buildHeaders, isPresent, maxTokensValue, mergeBody, mergeMessageFields, resolveApiKey } from "./params.js";
-import { classifyStatus, openStream, readResponseText, readSse, requestJson } from "./transport.js";
+import { openStream, readSse, requestJson } from "./transport.js";
 const MAX_CACHE_BREAKPOINTS = 4;
 function videoBlock(effective, part) {
     const options = videoDetailOptions(effective, part);
@@ -12,7 +12,7 @@ function videoBlock(effective, part) {
     if (parsed) {
         return { type: 'video', source: { type: 'base64', media_type: parsed.mediaType, data: parsed.data, ...options } };
     }
-    return { type: 'video', source: { type: 'url', url: part.url, ...options } };
+    return { type: 'video', source: { type: 'url', url: part.url, ...(part.mediaType ? { media_type: part.mediaType } : {}), ...options } };
 }
 function contentBlocks(effective, content) {
     if (content === undefined)
@@ -35,12 +35,6 @@ function withCacheControl(blocks) {
     const last = copy[copy.length - 1];
     last.cache_control = { type: 'ephemeral' };
     return copy;
-}
-function systemText(request) {
-    const base = request.system ?? '';
-    const suffix = request.systemSuffix?.trim() ?? '';
-    const text = [base, suffix].filter(Boolean).join('\n\n');
-    return text || undefined;
 }
 function convertMessages(effective, request, explicitCaching, maxMessageBreakpoints) {
     const out = [];
@@ -196,6 +190,13 @@ function convertMessages(effective, request, explicitCaching, maxMessageBreakpoi
     }
     if (explicitCaching && maxMessageBreakpoints > 0) {
         const breakpoints = new Set(request.cacheBreakpoints ?? []);
+        const missingBreakpoints = [...breakpoints].filter((id) => !ids.includes(id));
+        if (missingBreakpoints.length > 0) {
+            throw new LLMError('INVALID_REQUEST', `缓存断点引用了不存在的消息 id：${missingBreakpoints.join(', ')}`, {
+                provider: effective.providerId,
+                model: effective.id,
+            });
+        }
         const marked = ids
             .map((id, index) => ({ id, index }))
             .filter(({ id }) => id !== undefined && breakpoints.has(id))
@@ -460,11 +461,12 @@ async function emitNonStream(ctx, emit, json) {
     emit({ type: 'usage', ...usageFrom(root.usage, EMPTY_USAGE) });
     emit({ type: 'done', stopReason: mapStopReason(str(root.stop_reason)) });
 }
-function textOf(root) {
+function hasNonEmptyText(root) {
     const content = Array.isArray(root.content) ? root.content : [];
-    return content
-        .map((raw) => (str(obj(raw)?.type) === 'text' ? str(obj(raw)?.text) ?? '' : ''))
-        .join('');
+    return content.some((raw) => {
+        const block = obj(raw);
+        return str(block?.type) === 'text' && (str(block?.text) ?? '').length > 0;
+    });
 }
 function midConversationBetas(request) {
     let tools = false;
@@ -475,6 +477,22 @@ function midConversationBetas(request) {
         if ((message.toolChanges?.add?.length ?? 0) > 0 || (message.toolChanges?.remove?.length ?? 0) > 0)
             tools = true;
         if (message.outputConfig?.effort)
+            effort = true;
+    }
+    // rawBody bypasses the adapter's message mapping, but the beta headers are
+    // still required. Inspect the native Messages payload as well.
+    const rawMessages = Array.isArray(request.rawBody?.messages) ? request.rawBody.messages : [];
+    for (const raw of rawMessages) {
+        const message = obj(raw);
+        if (!message || message.role !== 'system')
+            continue;
+        const content = Array.isArray(message.content) ? message.content : [];
+        for (const rawBlock of content) {
+            const type = str(obj(rawBlock)?.type);
+            if (type === 'tool_addition' || type === 'tool_removal')
+                tools = true;
+        }
+        if (obj(message.output_config)?.effort)
             effort = true;
     }
     return [
@@ -512,7 +530,7 @@ export const anthropicAdapter = {
                 });
             }
             if (root &&
-                !textOf(root) &&
+                !hasNonEmptyText(root) &&
                 !(Array.isArray(root.content) && root.content.length > 0) &&
                 str(root.stop_reason) !== 'refusal') {
                 throw new LLMError('EMPTY_RESPONSE', '响应没有任何内容', { provider: effective.providerId, model: effective.id });
@@ -523,21 +541,8 @@ export const anthropicAdapter = {
         const handle = await openStream(spec);
         const contentType = handle.response.headers.get('content-type') ?? '';
         if (!contentType.includes('text/event-stream')) {
-            let text = '';
-            try {
-                text = await readResponseText(handle.response, spec);
-            }
-            finally {
-                handle.close();
-            }
+            const { json, text } = await readNonSseJson(handle, spec);
             ctx.onRawEvent?.(text);
-            let json;
-            try {
-                json = JSON.parse(text);
-            }
-            catch {
-                throw classifyStatus(handle.response.status, text, { ...spec });
-            }
             await emitNonStream(ctx, emit, json);
             return;
         }

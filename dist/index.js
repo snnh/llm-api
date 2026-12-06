@@ -1,5 +1,5 @@
 import { LLMError } from "./errors.js";
-import { ConfigState, configJsonSchema, loadConfig, parseConfig, saveConfigFile, } from "./config.js";
+import { ConfigState, configJsonSchema, loadConfig, parseConfig, saveConfigFile, toView, } from "./config.js";
 import { anthropicAdapter } from "./anthropic.js";
 import { geminiAdapter } from "./gemini.js";
 import { openaiChatAdapter } from "./openai-chat.js";
@@ -102,16 +102,46 @@ function discoveryPath(provider) {
     }
     return endpoint ? `${endpoint}/models` : '/models';
 }
+function estimateBytes(value, depth = 0) {
+    if (value === null || value === undefined)
+        return 4;
+    if (typeof value === 'string')
+        return Buffer.byteLength(value, 'utf8');
+    if (typeof value === 'number' || typeof value === 'boolean')
+        return 8;
+    if (value instanceof Error)
+        return 64 + Buffer.byteLength(value.message, 'utf8');
+    if (depth >= 6)
+        return 0;
+    if (Array.isArray(value)) {
+        let size = 2;
+        for (const item of value)
+            size += estimateBytes(item, depth + 1) + 1;
+        return size;
+    }
+    if (typeof value === 'object') {
+        let size = 2;
+        for (const [key, child] of Object.entries(value)) {
+            size += Buffer.byteLength(key, 'utf8') + estimateBytes(child, depth + 1) + 4;
+        }
+        return size;
+    }
+    return 8;
+}
 class Queue {
     onCancel;
     items = [];
     head = 0;
+    bufferedBytes = 0;
     waiters = [];
     ended = false;
     cancelled = false;
     maxItems = 0;
+    maxBytes = 0;
     overflowItem;
     onOverflow;
+    byteOverflowItem;
+    onByteOverflow;
     constructor(onCancel) {
         this.onCancel = onCancel;
     }
@@ -120,12 +150,17 @@ class Queue {
         this.overflowItem = overflowItem;
         this.onOverflow = onOverflow;
     }
+    setByteOverflow(maxBytes, overflowItem, onOverflow) {
+        this.maxBytes = maxBytes;
+        this.byteOverflowItem = overflowItem;
+        this.onByteOverflow = onOverflow;
+    }
     push(item) {
         if (this.ended)
             return;
         if (this.maxItems > 0 && this.items.length - this.head >= this.maxItems && this.overflowItem) {
             this.ended = true;
-            this.items.push(this.overflowItem());
+            this.items.push({ value: this.overflowItem(), bytes: 0 });
             try {
                 this.onOverflow?.();
             }
@@ -133,7 +168,19 @@ class Queue {
             this.wake();
             return;
         }
-        this.items.push(item);
+        const bytes = estimateBytes(item);
+        if (this.maxBytes > 0 && this.bufferedBytes + bytes > this.maxBytes && this.byteOverflowItem) {
+            this.ended = true;
+            this.items.push({ value: this.byteOverflowItem(), bytes: 0 });
+            try {
+                this.onByteOverflow?.();
+            }
+            catch { /* aborting is best-effort */ }
+            this.wake();
+            return;
+        }
+        this.items.push({ value: item, bytes });
+        this.bufferedBytes += bytes;
         this.wake();
     }
     end() {
@@ -149,6 +196,7 @@ class Queue {
         this.ended = true;
         this.items = [];
         this.head = 0;
+        this.bufferedBytes = 0;
         try {
             this.onCancel?.();
         }
@@ -165,15 +213,17 @@ class Queue {
         if (this.head >= this.items.length) {
             this.items = [];
             this.head = 0;
+            this.bufferedBytes = 0;
             return undefined;
         }
-        const item = this.items[this.head];
+        const buffered = this.items[this.head];
         this.head += 1;
+        this.bufferedBytes = Math.max(0, this.bufferedBytes - buffered.bytes);
         if (this.head > 1024 && this.head * 2 >= this.items.length) {
             this.items = this.items.slice(this.head);
             this.head = 0;
         }
-        return item;
+        return buffered.value;
     }
     async *[Symbol.asyncIterator]() {
         try {
@@ -196,9 +246,9 @@ class Queue {
         }
     }
 }
-function validateRequestShape(request) {
+function validateRequestShape(request, context) {
     const fail = (message) => {
-        throw new LLMError('INVALID_REQUEST', message);
+        throw new LLMError('INVALID_REQUEST', message, context);
     };
     const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
     const requireRecord = (value, message) => {
@@ -314,16 +364,31 @@ function validateRequestShape(request) {
         const messages = request.messages;
         if (!Array.isArray(messages))
             return fail('messages 必须是数组');
+        if (messages.length === 0)
+            return fail('messages 至少需要一条消息');
         for (const [index, message] of messages.entries()) {
             requireRecord(message, `messages[${index}] 必须是对象`);
             const role = message.role;
             if (role !== 'user' && role !== 'assistant' && role !== 'tool' && role !== 'system') {
                 fail(`messages[${index}].role 不支持 ${String(role)}`);
             }
+            optionalString(message.id, `messages[${index}].id`);
             const content = message.content;
             if (content !== undefined)
                 validateContent(content, `messages[${index}].content`);
+            const emptyContent = content === '' || (Array.isArray(content) && content.length === 0);
             if ((role === 'user' || role === 'tool') && content === undefined) {
+                fail(`messages[${index}].content 不能为空`);
+            }
+            if (role === 'user' && emptyContent) {
+                fail(`messages[${index}].content 不能为空`);
+            }
+            if (role === 'tool' && Array.isArray(content) && content.length === 0) {
+                fail(`messages[${index}].content 不能为空`);
+            }
+            if (role === 'assistant' && emptyContent &&
+                !(Array.isArray(message.toolCalls) && message.toolCalls.length > 0) &&
+                message.reasoning === undefined) {
                 fail(`messages[${index}].content 不能为空`);
             }
             if (role === 'tool') {
@@ -462,6 +527,8 @@ function diagnosticsOf(state) {
         for (const diagnostic of view.diagnostics)
             add(diagnostic);
     }
+    for (const diagnostic of state.familyDiagnostics())
+        add(diagnostic);
     for (const family of state.raw.families ?? []) {
         // Regex/anchored patterns cannot be represented by a literal probe; trying
         // to strip regex syntax produces false NO_MATCH diagnostics.
@@ -478,6 +545,16 @@ function diagnosticsOf(state) {
         }
     }
     return out;
+}
+function appendDiagnostics(out, extra) {
+    const seen = new Set(out.map((diagnostic) => `${diagnostic.path}\u0000${diagnostic.message}`));
+    for (const diagnostic of extra) {
+        const key = `${diagnostic.path}\u0000${diagnostic.message}`;
+        if (seen.has(key))
+            continue;
+        seen.add(key);
+        out.push(diagnostic);
+    }
 }
 function aggregate(events, opts = {}) {
     return (async () => {
@@ -700,31 +777,31 @@ export function createLLM(input, opts = {}) {
         active.set(provider, next);
         const counters = statsFor(provider);
         counters.active = next;
-        const queue = waiting.get(provider);
-        const wake = queue?.shift();
-        if (queue && queue.length === 0 && waiting.get(provider) === queue)
-            waiting.delete(provider);
-        wake?.();
-    }
-    function entryIdOf(path, candidate) {
-        const match = /^(providers|families|models)\[([^\]]+)\]/.exec(path);
-        if (!match)
-            return undefined;
-        const section = match[1];
-        const key = match[2] ?? '';
-        const list = (candidate[section] ?? []);
-        const id = /^\d+$/.test(key) ? list[Number(key)]?.id : key;
-        return id ? `${section}:${id}` : undefined;
+        // Wake every waiter so an abort that wins the race after being woken
+        // cannot strand the remaining queue until the next unrelated release.
+        wakeWaiters(provider);
     }
     function validateRequest(effective, request) {
         for (const message of request.messages) {
-            if (message.role === 'user' || !Array.isArray(message.content))
+            if (!Array.isArray(message.content))
                 continue;
-            if (message.content.some((part) => part.type === 'video')) {
+            const hasVideo = message.content.some((part) => part.type === 'video');
+            const hasImage = message.content.some((part) => part.type === 'image');
+            if (message.role !== 'user' && hasVideo) {
                 throw new LLMError('UNSUPPORTED_FEATURE', '视频输入只支持 user 消息', {
                     provider: effective.providerId,
                     model: effective.id,
                 });
+            }
+            if (message.role !== 'user' && hasImage) {
+                const allowed = (message.role === 'assistant' && effective.interfaceType === 'gemini-generate-content') ||
+                    (message.role === 'tool' && effective.interfaceType !== 'openai-chat-completions');
+                if (!allowed) {
+                    throw new LLMError('UNSUPPORTED_FEATURE', `图片输入不支持 ${message.role} 消息（${effective.interfaceType}）`, {
+                        provider: effective.providerId,
+                        model: effective.id,
+                    });
+                }
             }
         }
         const hasVideo = request.messages.some((message) => message.role === 'user' && Array.isArray(message.content) && message.content.some((part) => part.type === 'video'));
@@ -977,37 +1054,77 @@ export function createLLM(input, opts = {}) {
             }
         }
     }
+    function onlyNoMatchDiagnostics(diagnostics) {
+        const errors = diagnostics.filter((diagnostic) => diagnostic.severity === 'error');
+        return errors.length > 0 && errors.every((diagnostic) => diagnostic.code === 'NO_MATCH');
+    }
+    function findDiscoveredCandidate(model, provider) {
+        let found;
+        let count = 0;
+        for (const [providerId, candidates] of discovered) {
+            if (provider && providerId !== provider)
+                continue;
+            const candidate = candidates.find((item) => item.id === model);
+            if (!candidate)
+                continue;
+            found = { providerId, candidate };
+            count += 1;
+        }
+        return count === 1 ? found : undefined;
+    }
+    /**
+     * Prefer declared/family resolution. If a discovered model only fails because
+     * no family matches, fall back to its provider-level draft so refresh() is
+     * immediately usable without hand-writing a catch-all family.
+     */
+    function resolveRequested(snapshot, model, provider) {
+        const declared = (snapshot.raw.models ?? []).some((item) => item.id === model || (item.aliases ?? []).includes(model));
+        const found = declared ? undefined : findDiscoveredCandidate(model, provider);
+        const effective = snapshot.resolve(model, provider ?? found?.providerId);
+        if (!found || effective.state !== 'error' || !onlyNoMatchDiagnostics(effective.diagnostics)) {
+            return effective;
+        }
+        const draft = snapshot.resolveDiscovered(found.providerId, found.candidate);
+        return draft.state === 'ok' ? draft : effective;
+    }
     function discoveredViews() {
         const out = [];
-        const providerViews = new Map(state.providerViews().map((view) => [view.id, view]));
+        const declared = new Set();
+        for (const model of state.raw.models ?? []) {
+            declared.add(model.id);
+            for (const alias of model.aliases ?? [])
+                declared.add(alias);
+        }
         for (const [providerId, candidates] of discovered) {
-            const provider = state.providers().find((item) => item.id === providerId);
-            if (!provider)
+            if (!state.providers().some((item) => item.id === providerId))
                 continue;
-            const providerView = providerViews.get(providerId);
             for (const candidate of candidates) {
+                // A declared model already appears through state.views(); avoid showing
+                // the same id twice with conflicting source/state metadata.
+                if (declared.has(candidate.id))
+                    continue;
+                let view = state.modelView(candidate.id, providerId);
+                if (!view) {
+                    view = toView(state.resolveDiscovered(providerId, candidate));
+                }
+                else if (view.state === 'error' && onlyNoMatchDiagnostics(view.diagnostics)) {
+                    const draft = state.resolveDiscovered(providerId, candidate);
+                    if (draft.state === 'ok')
+                        view = toView(draft);
+                }
                 out.push({
-                    id: candidate.id,
-                    provider: providerId,
-                    force: provider.force ?? state.raw.force ?? false,
-                    upstream: candidate.id,
-                    interfaceType: provider.interfaceType,
-                    contextWindow: candidate.contextWindow ?? state.raw.defaults?.contextWindow ?? 256_000,
-                    maxOutput: candidate.maxOutput ?? state.raw.defaults?.maxOutput ?? 65_536,
-                    capabilities: {},
-                    defaults: {},
-                    caching: provider.caching ?? state.raw.defaults?.caching ?? 'auto',
-                    enabled: provider.enabled !== false,
+                    ...view,
                     source: 'discovered',
-                    state: providerView?.state ?? 'error',
-                    diagnostics: providerView?.diagnostics ?? [],
+                    upstream: candidate.id,
+                    contextWindow: candidate.contextWindow ?? view.contextWindow,
+                    maxOutput: candidate.maxOutput ?? view.maxOutput,
                 });
             }
         }
         return out;
     }
     function effectiveFor(model, provider) {
-        const effective = state.resolve(model, provider);
+        const effective = resolveRequested(state, model, provider);
         if (effective.state === 'error') {
             throw new LLMError('INVALID_CONFIG', effective.diagnostics.map((d) => `${d.path}: ${d.message}`).join('; '), {
                 provider: effective.providerId,
@@ -1084,6 +1201,19 @@ export function createLLM(input, opts = {}) {
             JSON.stringify({ version: next.version, force: next.force, defaults: next.defaults })) {
             out.push('config:global:update');
         }
+        const rootRest = (config) => {
+            const rest = { ...config };
+            delete rest.providers;
+            delete rest.families;
+            delete rest.models;
+            delete rest.version;
+            delete rest.force;
+            delete rest.defaults;
+            return rest;
+        };
+        if (JSON.stringify(rootRest(previous)) !== JSON.stringify(rootRest(next))) {
+            out.push('config:root:update');
+        }
         return out;
     }
     function eventsFor(request, streamOpts, stream) {
@@ -1097,9 +1227,23 @@ export function createLLM(input, opts = {}) {
             started = true;
             void (async () => {
                 try {
-                    validateRequestShape(request);
+                    const candidate = request;
+                    if (candidate === null || typeof candidate !== 'object' || Array.isArray(candidate)) {
+                        throw new LLMError('INVALID_REQUEST', '请求必须是对象');
+                    }
+                    const requestedModel = candidate.model;
+                    if (typeof requestedModel !== 'string' || requestedModel.trim().length === 0) {
+                        throw new LLMError('INVALID_REQUEST', 'model 必须是非空字符串');
+                    }
+                    const requestedProvider = candidate.provider;
+                    if (requestedProvider !== undefined && typeof requestedProvider !== 'string') {
+                        throw new LLMError('INVALID_REQUEST', 'provider 必须是字符串');
+                    }
+                    const effective = resolveRequested(snapshot, requestedModel, requestedProvider);
+                    const context = { provider: effective.providerId, model: effective.id };
+                    validateRequestShape(request, context);
                     if (streamOpts.signal !== undefined && !(streamOpts.signal instanceof AbortSignal)) {
-                        throw new LLMError('INVALID_REQUEST', 'stream signal 必须是 AbortSignal');
+                        throw new LLMError('INVALID_REQUEST', 'stream signal 必须是 AbortSignal', context);
                     }
                     const signals = [
                         controller.signal,
@@ -1108,7 +1252,6 @@ export function createLLM(input, opts = {}) {
                     ];
                     const signal = signals.length === 1 ? signals[0] : AbortSignal.any(signals);
                     const normalized = { ...request, messages: request.messages ?? [] };
-                    const effective = snapshot.resolve(normalized.model, normalized.provider);
                     if (effective.state === 'error') {
                         throw new LLMError('INVALID_CONFIG', effective.diagnostics.map((d) => `${d.path}: ${d.message}`).join('; '), {
                             provider: effective.providerId,
@@ -1121,6 +1264,15 @@ export function createLLM(input, opts = {}) {
                         queue.setOverflow(effective.maxBufferedEvents, () => ({
                             type: 'error',
                             error: new LLMError('TRANSPORT', `事件缓冲区超过 ${effective.maxBufferedEvents} 条上限`, {
+                                provider: effective.providerId,
+                                model: effective.id,
+                            }),
+                        }), () => controller.abort(new Error('event buffer overflow')));
+                    }
+                    if (effective.maxBufferedBytes > 0) {
+                        queue.setByteOverflow(effective.maxBufferedBytes, () => ({
+                            type: 'error',
+                            error: new LLMError('TRANSPORT', `事件缓冲区超过 ${effective.maxBufferedBytes} 字节上限`, {
                                 provider: effective.providerId,
                                 model: effective.id,
                             }),
@@ -1193,10 +1345,7 @@ export function createLLM(input, opts = {}) {
             if (!parsedConfig.config)
                 return diagnostics;
             const candidateState = new ConfigState(parsedConfig.config, opts);
-            for (const diagnostic of diagnosticsOf(candidateState)) {
-                if (!diagnostics.some((d) => d.path === diagnostic.path && d.message === diagnostic.message))
-                    diagnostics.push(diagnostic);
-            }
+            appendDiagnostics(diagnostics, diagnosticsOf(candidateState));
             return diagnostics;
         },
         apply(next) {
@@ -1206,17 +1355,15 @@ export function createLLM(input, opts = {}) {
                 return { ok: false, changed: [], diagnostics };
             const candidate = parsedConfig.config;
             const candidateState = new ConfigState(candidate, opts);
-            for (const diagnostic of diagnosticsOf(candidateState)) {
-                if (!diagnostics.some((d) => d.path === diagnostic.path && d.message === diagnostic.message))
-                    diagnostics.push(diagnostic);
-            }
+            appendDiagnostics(diagnostics, diagnosticsOf(candidateState));
             const delta = changed(config, candidate);
-            const changedEntries = new Set(delta.filter((item) => !item.endsWith(':remove')).map((item) => item.slice(0, item.lastIndexOf(':'))));
+            const previousErrors = new Set(diagnosticsOf(state)
+                .filter((diagnostic) => diagnostic.severity === 'error')
+                .map((diagnostic) => `${diagnostic.path}\u0000${diagnostic.message}`));
             const blocking = diagnostics.filter((diagnostic) => {
                 if (diagnostic.severity !== 'error')
                     return false;
-                const key = entryIdOf(diagnostic.path, candidate);
-                return key === undefined || changedEntries.has(key);
+                return !previousErrors.has(`${diagnostic.path}\u0000${diagnostic.message}`);
             });
             if (blocking.length > 0)
                 return { ok: false, changed: [], diagnostics };
@@ -1408,13 +1555,7 @@ function readCandidates(json, readPath, options = {}) {
         return [];
     let items = [];
     if (readPath) {
-        const path = readPath.replace(/^\$\.?/, '');
-        const [arrayPath] = path.split('[*]');
-        let cursor = root;
-        for (const segment of (arrayPath ?? '').split('.').filter(Boolean)) {
-            cursor = obj(cursor)?.[segment];
-        }
-        items = Array.isArray(cursor) ? cursor : [];
+        items = selectArray(root, readPath);
     }
     else if (Array.isArray(root.data)) {
         items = root.data;
@@ -1438,9 +1579,13 @@ function readCandidates(json, readPath, options = {}) {
         if (!rawId)
             continue;
         const id = options.stripModelsPrefix ? rawId.replace(/^models\//, '') : rawId;
-        const contextWindow = num(entry.context_window) ?? num(entry.contextWindow) ?? num(entry.max_input_tokens) ?? num(entry.maxInputTokens) ??
-            num(entry.inputTokenLimit);
-        const maxOutput = num(entry.max_tokens) ?? num(entry.maxOutput) ?? num(entry.output_token_limit) ?? num(entry.outputTokenLimit);
+        const topProvider = obj(entry.top_provider);
+        const contextWindow = num(entry.context_length) ?? num(entry.context_window) ?? num(entry.contextWindow) ??
+            num(entry.max_context_length) ?? num(entry.max_input_tokens) ?? num(entry.maxInputTokens) ??
+            num(entry.inputTokenLimit) ?? num(topProvider?.context_length);
+        const maxOutput = num(entry.max_output_tokens) ?? num(entry.max_completion_tokens) ?? num(entry.max_tokens) ??
+            num(entry.maxOutput) ?? num(entry.output_token_limit) ?? num(entry.outputTokenLimit) ??
+            num(topProvider?.max_completion_tokens);
         const displayName = str(entry.display_name) ?? str(entry.displayName) ?? str(entry.name);
         out.push({
             id,

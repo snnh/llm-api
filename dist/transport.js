@@ -19,20 +19,22 @@ function abortedError(signal) {
     const reason = signal?.reason;
     return new LLMError('ABORTED', reason instanceof Error ? reason.message : '请求已取消');
 }
+const MAX_RETRY_AFTER_MS = 60_000;
 function retryAfterMs(res) {
     const header = res.headers.get('retry-after');
     if (!header)
         return undefined;
     const seconds = Number(header);
     if (Number.isFinite(seconds))
-        return Math.max(0, seconds * 1000);
+        return Math.min(MAX_RETRY_AFTER_MS, Math.max(0, seconds * 1000));
     const date = Date.parse(header);
     if (Number.isFinite(date))
-        return Math.max(0, date - Date.now());
+        return Math.min(MAX_RETRY_AFTER_MS, Math.max(0, date - Date.now()));
     return undefined;
 }
 function backoffMs(attempt) {
-    return Math.min(8_000, 250 * 2 ** attempt);
+    const base = Math.min(8_000, 250 * 2 ** attempt);
+    return base + Math.floor(base * 0.25 * Math.random());
 }
 function errorMessageFromBody(text) {
     try {
@@ -138,13 +140,29 @@ async function fetchOnce(spec, extraSignals = []) {
 }
 async function open(spec, extraSignals = []) {
     let attempt = 0;
+    const maxAttempts = Math.max(1, spec.retry.maxAttempts);
     for (;;) {
-        const res = await fetchOnce(spec, extraSignals);
+        let res;
+        try {
+            res = await fetchOnce(spec, extraSignals);
+        }
+        catch (cause) {
+            const retryable = spec.retry.networkErrors === true &&
+                cause instanceof LLMError &&
+                cause.code === 'TRANSPORT' &&
+                attempt + 1 < maxAttempts;
+            if (retryable) {
+                await sleep(backoffMs(attempt), spec.signal);
+                attempt += 1;
+                continue;
+            }
+            throw cause;
+        }
         if (res.ok)
             return res;
         // maxAttempts counts the initial request: 1 means no retries.
         const retryable = spec.retry.statuses.includes(res.status) &&
-            attempt + 1 < Math.max(1, spec.retry.maxAttempts);
+            attempt + 1 < maxAttempts;
         if (retryable) {
             const wait = retryAfterMs(res) ?? backoffMs(attempt);
             await res.body?.cancel().catch(() => { });
@@ -165,40 +183,33 @@ async function readResponseTextWithTimeout(res, spec) {
     const maxBytes = spec.maxResponseBytes ?? DEFAULT_MAX_RESPONSE_BYTES;
     let text = '';
     let received = 0;
+    let timer;
+    let timedOut = false;
+    const timeoutError = () => new LLMError('TRANSPORT', `响应体读取超时（${timeoutMs}ms）`, {
+        ...(spec.provider ? { provider: spec.provider } : {}),
+        ...(spec.model ? { model: spec.model } : {}),
+    });
+    // Reset a single watchdog instead of allocating a timer + Promise per chunk.
+    const arm = () => {
+        if (timeoutMs <= 0)
+            return;
+        if (timer)
+            clearTimeout(timer);
+        timer = setTimeout(() => {
+            timedOut = true;
+            void reader.cancel().catch(() => { });
+        }, timeoutMs);
+        timer.unref?.();
+    };
     try {
         for (;;) {
-            let timer;
-            let timedOut = false;
-            const read = reader.read();
-            let result;
-            if (timeoutMs > 0) {
-                const timeout = new Promise((_, reject) => {
-                    timer = setTimeout(() => {
-                        timedOut = true;
-                        void reader.cancel().catch(() => { });
-                        reject(new LLMError('TRANSPORT', `响应体读取超时（${timeoutMs}ms）`, {
-                            ...(spec.provider ? { provider: spec.provider } : {}),
-                            ...(spec.model ? { model: spec.model } : {}),
-                        }));
-                    }, timeoutMs);
-                    timer.unref?.();
-                });
-                try {
-                    result = await Promise.race([read, timeout]);
-                }
-                finally {
-                    if (timer)
-                        clearTimeout(timer);
-                }
-            }
-            else {
-                result = await read;
-            }
-            if (timedOut) {
-                throw new LLMError('TRANSPORT', `响应体读取超时（${timeoutMs}ms）`, {
-                    ...(spec.provider ? { provider: spec.provider } : {}),
-                    ...(spec.model ? { model: spec.model } : {}),
-                });
+            arm();
+            const result = await reader.read();
+            if (timedOut)
+                throw timeoutError();
+            if (timer) {
+                clearTimeout(timer);
+                timer = undefined;
             }
             if (result.done)
                 break;
@@ -216,6 +227,8 @@ async function readResponseTextWithTimeout(res, spec) {
     }
     catch (cause) {
         void reader.cancel().catch(() => { });
+        if (timedOut)
+            throw timeoutError();
         if (spec.signal?.aborted)
             throw abortedError(spec.signal);
         if (cause instanceof LLMError)
@@ -227,6 +240,8 @@ async function readResponseTextWithTimeout(res, spec) {
         });
     }
     finally {
+        if (timer)
+            clearTimeout(timer);
         try {
             reader.releaseLock();
         }

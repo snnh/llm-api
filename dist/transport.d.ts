@@ -7,6 +7,7 @@ export interface TransportConfig {
     retry: {
         maxAttempts: number;
         statuses: number[];
+        networkErrors?: boolean;
     };
     provider?: string;
     model?: string;

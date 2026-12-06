@@ -1,7 +1,7 @@
 import { LLMError } from "./errors.js";
-import { EMPTY_USAGE, transportSpec, errorEnvelope, joinUrl, num, obj, parseBase64DataUrl, resolveVideoQuality, str, } from "./adapter.js";
+import { EMPTY_USAGE, transportSpec, errorEnvelope, joinUrl, num, obj, parseBase64DataUrl, resolveVideoQuality, readNonSseJson, str, } from "./adapter.js";
 import { buildHeaders, isPresent, maxTokensValue, mergeBody, mergeMessageFields, resolveApiKey } from "./params.js";
-import { classifyStatus, openStream, readResponseText, readSse, requestJson } from "./transport.js";
+import { openStream, readSse, requestJson } from "./transport.js";
 /**
  * Native Gemini `generateContent` / `streamGenerateContent` wire.
  *
@@ -527,21 +527,8 @@ export const geminiAdapter = {
         const handle = await openStream(spec);
         const contentType = handle.response.headers.get('content-type') ?? '';
         if (!contentType.includes('text/event-stream')) {
-            let text = '';
-            try {
-                text = await readResponseText(handle.response, spec);
-            }
-            finally {
-                handle.close();
-            }
+            const { json, text } = await readNonSseJson(handle, spec);
             ctx.onRawEvent?.(text);
-            let json;
-            try {
-                json = JSON.parse(text);
-            }
-            catch {
-                throw classifyStatus(handle.response.status, text, { ...spec });
-            }
             emitJson(ctx, emit, json);
             return;
         }

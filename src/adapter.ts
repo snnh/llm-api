@@ -1,5 +1,6 @@
 import type { EffectiveModel } from './config.ts';
-import type { LLMEvent, NormalizedChatRequest, StopReason, Usage, VideoPart } from './types.ts';
+import type { ChatRequest, LLMEvent, NormalizedChatRequest, StopReason, Usage, VideoPart } from './types.ts';
+import { classifyStatus, readResponseText, type RequestSpec, type StreamHandle } from './transport.ts';
 
 export interface AdapterContext {
   effective: EffectiveModel;
@@ -45,6 +46,35 @@ export function transportSpec(
 }
 
 export const EMPTY_USAGE: Usage = { inputTokens: 0, outputTokens: 0, cacheRead: 0, cacheWrite: 0 };
+
+/** Collapse the stable `system` prefix and dynamic `systemSuffix` into one string. */
+export function systemText(request: ChatRequest): string | undefined {
+  const base = request.system ?? '';
+  const suffix = request.systemSuffix?.trim() ?? '';
+  const text = [base, suffix].filter(Boolean).join('\n\n');
+  return text || undefined;
+}
+
+/**
+ * A streaming request can be answered with a non-SSE JSON body (for example a
+ * gateway that ignores `stream: true`). Read and parse that fallback once.
+ */
+export async function readNonSseJson(
+  handle: StreamHandle,
+  spec: RequestSpec,
+): Promise<{ json: unknown; text: string }> {
+  let text = '';
+  try {
+    text = await readResponseText(handle.response, spec);
+  } finally {
+    handle.close();
+  }
+  try {
+    return { json: JSON.parse(text) as unknown, text };
+  } catch {
+    throw classifyStatus(handle.response.status, text, { ...spec });
+  }
+}
 
 export function joinUrl(baseUrl: string, path: string | undefined, fallback: string, query?: Record<string, string>): string {
   let url = baseUrl.replace(/\/+$/, '');

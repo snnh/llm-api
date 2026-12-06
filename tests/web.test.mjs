@@ -313,6 +313,8 @@ test('web save restores masked API, query, URL and nested secrets', async (t) =>
   // Renaming a provider must not persist the masked placeholder as a real key.
   const renamedState = await (await fetch(`${base}/api/state`)).json();
   renamedState.config.providers[0].id = 'renamed';
+  renamedState.config.families[0].provider = 'renamed';
+  renamedState.config.models[0].provider = 'renamed';
   const renameSave = await fetch(`${base}/api/save`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', origin: base },

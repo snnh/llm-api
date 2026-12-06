@@ -1,7 +1,7 @@
 import { LLMError } from "./errors.js";
-import { EMPTY_USAGE, transportSpec, joinUrl, num, obj, str, videoDetailOptions, videoUrl, } from "./adapter.js";
+import { EMPTY_USAGE, errorEnvelope, transportSpec, joinUrl, num, obj, str, videoDetailOptions, videoUrl, readNonSseJson, systemText, } from "./adapter.js";
 import { buildHeaders, isPresent, maxTokensValue, mergeBody, mergeMessageFields, resolveApiKey } from "./params.js";
-import { classifyStatus, openStream, readResponseText, readSse, requestJson } from "./transport.js";
+import { openStream, readSse, requestJson } from "./transport.js";
 /** OpenAI Responses rejects max_output_tokens values below 16. */
 export const MIN_OUTPUT_TOKENS = 16;
 function inputContent(effective, content, role) {
@@ -40,12 +40,6 @@ function reasoningTextOf(item) {
         return summaryText;
     const content = Array.isArray(item.content) ? item.content : [];
     return content.map((part) => str(obj(part)?.text) ?? '').join('\n\n');
-}
-function systemText(request) {
-    const base = request.system ?? '';
-    const suffix = request.systemSuffix?.trim() ?? '';
-    const text = [base, suffix].filter(Boolean).join('\n\n');
-    return text || undefined;
 }
 function convertInput(effective, request) {
     const items = [];
@@ -250,16 +244,18 @@ function usageFrom(value, context) {
         seen: true,
     };
 }
-function rememberCall(calls, itemId, item, outputIndex) {
+function rememberCall(calls, callIds, itemId, item, outputIndex) {
     let key = itemId ?? item?.id ?? item?.call_id ?? (outputIndex !== undefined ? `idx-${outputIndex}` : `unknown-${calls.size}`);
     let call = calls.get(key);
     // output_item.added 用 fc_ id，参数 delta 常只带 call_id；两者必须收敛到同一个槽位，
     // 否则同一次工具调用会在收尾时被发成两条。
     if (!call && item?.call_id) {
-        const linked = [...calls.entries()].find(([, existing]) => existing.callId === item.call_id);
+        const indexed = callIds.get(item.call_id);
+        const linkedKey = indexed !== undefined ? indexed : undefined;
+        const linked = linkedKey !== undefined ? calls.get(linkedKey) : undefined;
         if (linked) {
-            key = linked[0];
-            call = linked[1];
+            key = linkedKey;
+            call = linked;
         }
     }
     if (!call) {
@@ -274,6 +270,8 @@ function rememberCall(calls, itemId, item, outputIndex) {
         call.name = item.name;
     if (item?.async === true)
         call.async = true;
+    if (call.callId)
+        callIds.set(call.callId, key);
     return call;
 }
 function emitCall(emit, call, context) {
@@ -353,7 +351,7 @@ function handleOutputItem(emit, state, item, done, outputIndex) {
         return;
     }
     if (type === 'function_call') {
-        const call = rememberCall(state.calls, str(item.id), item, outputIndex);
+        const call = rememberCall(state.calls, state.callIds, str(item.id), item, outputIndex);
         if (str(item.arguments))
             call.args = str(item.arguments);
         if (!done) {
@@ -407,7 +405,7 @@ function handleCompleted(emit, state, response, context) {
             continue;
         const type = str(item.type);
         if (type === 'function_call') {
-            const call = rememberCall(state.calls, str(item.id), item);
+            const call = rememberCall(state.calls, state.callIds, str(item.id), item);
             if (str(item.arguments))
                 call.args = str(item.arguments);
         }
@@ -468,15 +466,23 @@ function emitNonStream(ctx, emit, json) {
     const root = obj(json);
     if (!root)
         throw new LLMError('TRANSPORT', '响应不是对象', { provider: ctx.effective.providerId, model: ctx.effective.id });
-    const rootError = obj(root.error);
-    if (rootError || typeof root.error === 'string') {
-        throw new LLMError('TRANSPORT', str(rootError?.message) ?? str(root.error) ?? '上游返回错误', {
+    const envelope = errorEnvelope(root);
+    if (envelope) {
+        throw new LLMError('TRANSPORT', envelope, {
+            provider: ctx.effective.providerId,
+            model: ctx.effective.id,
+        });
+    }
+    if (str(root.status) === 'failed') {
+        const reason = str(obj(root.incomplete_details)?.reason);
+        throw new LLMError('TRANSPORT', reason ? `上游响应失败：${reason}` : '上游响应失败（status=failed）', {
             provider: ctx.effective.providerId,
             model: ctx.effective.id,
         });
     }
     const state = {
         calls: new Map(),
+        callIds: new Map(),
         texts: new Map(),
         reasoningAccums: new Map(),
         reasoningFinished: new Map(),
@@ -518,26 +524,14 @@ export const responsesAdapter = {
         const handle = await openStream(spec);
         const contentType = handle.response.headers.get('content-type') ?? '';
         if (!contentType.includes('text/event-stream')) {
-            let text = '';
-            try {
-                text = await readResponseText(handle.response, spec);
-            }
-            finally {
-                handle.close();
-            }
+            const { json, text } = await readNonSseJson(handle, spec);
             ctx.onRawEvent?.(text);
-            let json;
-            try {
-                json = JSON.parse(text);
-            }
-            catch {
-                throw classifyStatus(handle.response.status, text, { ...spec });
-            }
             emitNonStream(ctx, emit, json);
             return;
         }
         const state = {
             calls: new Map(),
+            callIds: new Map(),
             texts: new Map(),
             reasoningAccums: new Map(),
             reasoningFinished: new Map(),
@@ -657,7 +651,7 @@ export const responsesAdapter = {
             if (type === 'response.function_call_arguments.delta') {
                 const itemId = str(json?.item_id);
                 const callId = str(json?.call_id);
-                const call = rememberCall(state.calls, itemId, { ...(callId ? { call_id: callId } : {}), ...(str(json?.name) ? { name: str(json?.name) } : {}) }, outputIndex);
+                const call = rememberCall(state.calls, state.callIds, itemId, { ...(callId ? { call_id: callId } : {}), ...(str(json?.name) ? { name: str(json?.name) } : {}) }, outputIndex);
                 const delta = str(json?.delta) ?? '';
                 call.args += delta;
                 emit({
@@ -671,7 +665,7 @@ export const responsesAdapter = {
             if (type === 'response.function_call_arguments.done') {
                 const itemId = str(json?.item_id);
                 const callId = str(json?.call_id);
-                const call = rememberCall(state.calls, itemId, { ...(callId ? { call_id: callId } : {}), ...(str(json?.name) ? { name: str(json?.name) } : {}) }, outputIndex);
+                const call = rememberCall(state.calls, state.callIds, itemId, { ...(callId ? { call_id: callId } : {}), ...(str(json?.name) ? { name: str(json?.name) } : {}) }, outputIndex);
                 if (str(json?.arguments))
                     call.args = str(json?.arguments);
                 return true;

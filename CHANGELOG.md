@@ -24,7 +24,15 @@
 ### 修复与生产可用性
 
 - 传输层补齐响应体上限（`maxResponseBytes`，默认 64 MiB）、SSE 事件上限（`maxEventBytes`）与非流式响应体空闲超时（`bodyIdleTimeoutMs`，默认跟随 `streamIdleTimeoutMs`）；`openStream()` 不再让 SSE watchdog 误伤非 SSE fallback。
-- SSE 流取消、`[DONE]` 收尾、空闲超时、消费者异常和缓冲区溢出统一收尾；事件队列支持 `maxBufferedEvents` 上限并中止慢消费者。
+- SSE 流取消、`[DONE]` 收尾、空闲超时、消费者异常和缓冲区溢出统一收尾；事件队列支持 `maxBufferedEvents` 与 `maxBufferedBytes`（默认 64 MiB）上限并中止慢消费者。
+- 发现结果按真实配置解析：命中 family/default 的候选复用 capabilities/defaults，未命中的候选使用 provider 级 draft 直接可调用（`source: "discovered"`，未声明 capabilities 为空）；`readCandidates()` 支持 OpenRouter 等常见 `context_length` / `max_context_length` / `max_completion_tokens` 字段。
+- `validate()` / `apply()` 会独立校验 regex-only 家族的 wire 约束；`apply()` 按“新增错误集合”阻断，并比较根级未知字段（`config:root:update`），避免继承出新错误或空事件替换配置。
+- 请求形状校验补齐空 `messages`、空 user/assistant content 与图片所在角色（Chat 的 assistant/tool、Anthropic/Responses 的 assistant/system 等结构性拒绝），并给 `INVALID_REQUEST` 带上 provider/model。
+- Responses 非流式响应统一解码 200 错误 envelope（含 `base_resp`），`status: "failed"` 抛 `TRANSPORT`；Anthropic 对 `rawBody` 中的会话中 system 更新同样自动附加 beta header。
+- 脱敏覆盖 `subscription-key`、`client_secret` 等更宽的 key 后缀；`describe()` 继续保留 `apiKeyEnv` 等引用名。
+- `retry.networkErrors` 可选重试 fetch/DNS/连接错误；`Retry-After` 上限 60 秒，退避加入随机抖动。并发队列释放时唤醒全部等待者，避免 abort 竞态导致其余请求滞留。
+- 非流式响应体读取改为复用单个 idle watchdog；Responses 工具增量用 `call_id` 索引；SSE 事件队列继续使用 head 指针，避免大流量下的 `shift()` 开销。
+- 配置临时文件加入随机后缀；移除不可达的 `SUPPORTED` 检查与重复 `systemText`/非 SSE fallback 代码，四个适配器共用 `readNonSseJson()`。
 - `rawBody` 可省略 `messages`，TypeScript 的 `ChatRequest.messages` 也改为可选；跳过对应的映射/能力校验，Anthropic 的 raw-body beta 判定不再依赖 `messages`。
 - Anthropic 工具配对默认严格：未回答的 `tool_use` 抛 `INVALID_REQUEST`；`compat.toolPairing: drop` 保留宽松丢弃模式。
 - 配置上限、全局 defaults、`enabled:false`、错误 envelope、refusal、Responses reasoning item、Anthropic 采样参数与缓存断点等行为补齐；`messageFields` 不再覆盖 `role`/`content`/`parts`/`type`/`call_id` 等 wire 核心字段。
@@ -44,7 +52,7 @@
 - 连接超时不再依赖 fetch 的 `AbortError` 名称；`retry.maxAttempts` 明确为包含首次请求的总尝试次数（`1` 不重试）。
 - 并发队列改为动态读取 `limits`，`apply()` 提高 `maxConcurrent` 时立即唤醒等待者；Web `/api/chat` 先校验 body 再发 SSE，并对慢客户端施加背压。
 - 构建改为 clean build，CI 校验 `dist` 同步；presets 增加 `./presets/*` 子路径导出；移除 transport 死分支、未使用的 `requestJson.status`、重复的 `EMPTY_USAGE`，复用 `KNOWN.endpointMapping`。
-- `dist` 生成 source map / declaration map 并随包发布（保留 `src/` 供映射），增加基础 CI workflow；测试扩展至 147 个本地 mock 契约测试。
+- `dist` 生成 source map / declaration map 并随包发布（保留 `src/` 供映射），增加基础 CI workflow；测试扩展至 158 个本地 mock 契约测试。
 
 ## 0.1.0 — 2026-11-21
 

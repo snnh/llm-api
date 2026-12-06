@@ -1,3 +1,4 @@
+import { classifyStatus, readResponseText } from "./transport.js";
 /** Shared POST spec construction for the four wire adapters. */
 export function transportSpec(effective, ctx, url, headers, body) {
     return {
@@ -19,6 +20,32 @@ export function transportSpec(effective, ctx, url, headers, body) {
     };
 }
 export const EMPTY_USAGE = { inputTokens: 0, outputTokens: 0, cacheRead: 0, cacheWrite: 0 };
+/** Collapse the stable `system` prefix and dynamic `systemSuffix` into one string. */
+export function systemText(request) {
+    const base = request.system ?? '';
+    const suffix = request.systemSuffix?.trim() ?? '';
+    const text = [base, suffix].filter(Boolean).join('\n\n');
+    return text || undefined;
+}
+/**
+ * A streaming request can be answered with a non-SSE JSON body (for example a
+ * gateway that ignores `stream: true`). Read and parse that fallback once.
+ */
+export async function readNonSseJson(handle, spec) {
+    let text = '';
+    try {
+        text = await readResponseText(handle.response, spec);
+    }
+    finally {
+        handle.close();
+    }
+    try {
+        return { json: JSON.parse(text), text };
+    }
+    catch {
+        throw classifyStatus(handle.response.status, text, { ...spec });
+    }
+}
 export function joinUrl(baseUrl, path, fallback, query) {
     let url = baseUrl.replace(/\/+$/, '');
     const suffix = path ?? fallback;

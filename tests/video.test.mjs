@@ -126,7 +126,7 @@ test('anthropic maps video url, raw base64, data URL, fps and quality to source 
       role: 'user',
       content: [
         { type: 'text', text: 'watch' },
-        { type: 'video', url: 'https://cdn.example/clip.mp4', fps: 4, quality: 'medium' },
+        { type: 'video', url: 'https://cdn.example/clip.mp4', mediaType: 'video/mp4', fps: 4, quality: 'medium' },
         { type: 'video', data: 'CCCC', mediaType: 'video/mp4' },
         { type: 'video', url: 'data:video/webm;base64,DDDD', quality: 'high' },
       ],
@@ -136,7 +136,7 @@ test('anthropic maps video url, raw base64, data URL, fps and quality to source 
   const content = mock.captured[0].body.messages[0].content;
   assert.deepEqual(content[1], {
     type: 'video',
-    source: { type: 'url', url: 'https://cdn.example/clip.mp4', fps: 4, detail: 'default' },
+    source: { type: 'url', url: 'https://cdn.example/clip.mp4', media_type: 'video/mp4', fps: 4, detail: 'default' },
   });
   assert.deepEqual(content[2], { type: 'video', source: { type: 'base64', media_type: 'video/mp4', data: 'CCCC' } });
   assert.deepEqual(content[3], {

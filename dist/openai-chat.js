@@ -1,7 +1,7 @@
 import { LLMError } from "./errors.js";
-import { EMPTY_USAGE, transportSpec, joinUrl, mapStopReason, num, obj, str, errorEnvelope, videoDetailOptions, videoUrl, } from "./adapter.js";
+import { EMPTY_USAGE, transportSpec, joinUrl, mapStopReason, num, obj, str, errorEnvelope, videoDetailOptions, videoUrl, readNonSseJson, systemText, } from "./adapter.js";
 import { applyThinking, buildHeaders, maxTokensField, maxTokensValue, mergeBody, mergeMessageFields, resolveApiKey, samplingBody } from "./params.js";
-import { classifyStatus, openStream, readResponseText, readSse, requestJson } from "./transport.js";
+import { openStream, readSse, requestJson } from "./transport.js";
 function convertContent(effective, content) {
     if (typeof content === 'string')
         return content;
@@ -13,12 +13,6 @@ function convertContent(effective, content) {
         }
         return { type: 'video_url', video_url: { url: videoUrl(part), ...videoDetailOptions(effective, part) } };
     });
-}
-function systemText(request) {
-    const base = request.system ?? '';
-    const suffix = request.systemSuffix?.trim() ?? '';
-    const text = [base, suffix].filter(Boolean).join('\n\n');
-    return text || undefined;
 }
 function convertMessages(effective, request) {
     const out = [];
@@ -316,27 +310,10 @@ export const openaiChatAdapter = {
         const handle = await openStream(spec);
         const contentType = handle.response.headers.get('content-type') ?? '';
         if (!contentType.includes('text/event-stream')) {
-            let text = '';
-            try {
-                text = await readResponseText(handle.response, spec);
-            }
-            finally {
-                handle.close();
-            }
+            const { json, text } = await readNonSseJson(handle, spec);
             ctx.onRawEvent?.(text);
-            const json = (() => {
-                try {
-                    return JSON.parse(text);
-                }
-                catch {
-                    return undefined;
-                }
-            })();
-            if (json) {
-                await emitNonStream(ctx, emit, json);
-                return;
-            }
-            throw classifyStatus(handle.response.status, text, { ...spec });
+            await emitNonStream(ctx, emit, json);
+            return;
         }
         const pending = new Map();
         const state = {

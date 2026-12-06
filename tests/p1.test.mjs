@@ -377,7 +377,7 @@ test('discover uses provider-level config and the chat path directory', async (t
       apiKey: 'k',
       discover: { path: '/bad/models' },
     }],
-    families: [{ id: 'f', match: ['x-'], provider: 'p' }],
+    families: [{ id: 'f', match: ['x-', 'live-'], provider: 'p' }],
     // A model-level baseUrl must not hijack provider discovery.
     models: [{ id: 'first', provider: 'p', family: 'f', baseUrl: 'http://127.0.0.1:1' }],
   };

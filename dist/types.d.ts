@@ -38,6 +38,8 @@ export interface RetryPolicy {
     /** Total attempts including the initial request; 1 disables retries. */
     maxAttempts?: number;
     statuses?: number[];
+    /** Retry fetch/DNS/connect failures before a response is received. Defaults to false. */
+    networkErrors?: boolean;
 }
 export interface DiscoverConfig {
     path?: string;
@@ -77,6 +79,8 @@ export interface ProviderConfig {
     family?: string;
     maxConcurrent?: number;
     maxBufferedEvents?: number;
+    /** Upper bound for buffered stream events in bytes; 0 disables the cap. */
+    maxBufferedBytes?: number;
     streamIdleTimeoutMs?: number;
     /** Idle watchdog for non-SSE response bodies. Defaults to streamIdleTimeoutMs. */
     bodyIdleTimeoutMs?: number;
@@ -137,6 +141,8 @@ export interface GlobalDefaults {
     connectTimeoutMs?: number;
     maxConcurrent?: number;
     maxBufferedEvents?: number;
+    /** Upper bound for buffered stream events in bytes; 0 disables the cap. */
+    maxBufferedBytes?: number;
     streamIdleTimeoutMs?: number;
     /** Idle watchdog for non-SSE response bodies. Defaults to streamIdleTimeoutMs. */
     bodyIdleTimeoutMs?: number;
@@ -540,7 +546,7 @@ export interface ConcurrencyStats {
 }
 export interface ChatStreamOptions {
     signal?: AbortSignal;
-    /** Debug hook: raw SSE frames (or raw JSON body for non-stream calls). */
+    /** Debug hook: SSE `data` payloads (or raw JSON body for non-stream calls). */
     onRawEvent?: (raw: string) => void;
 }
 //# sourceMappingURL=types.d.ts.map

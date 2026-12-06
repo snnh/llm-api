@@ -1,6 +1,7 @@
 import { LLMError } from './errors.ts';
 import {
   EMPTY_USAGE,
+  errorEnvelope,
   transportSpec,
   joinUrl,
   num,
@@ -8,12 +9,14 @@ import {
   str,
   videoDetailOptions,
   videoUrl,
+  readNonSseJson,
+  systemText,
   type Adapter,
   type AdapterContext,
   type Emit,
 } from './adapter.ts';
 import { buildHeaders, isPresent, maxTokensValue, mergeBody, mergeMessageFields, resolveApiKey } from './params.ts';
-import { classifyStatus, openStream, readResponseText, readSse, requestJson, type RawEvent } from './transport.ts';
+import { openStream, readSse, requestJson, type RawEvent } from './transport.ts';
 import type { ChatRequest, ContentPart, NormalizedChatRequest } from './types.ts';
 
 /** OpenAI Responses rejects max_output_tokens values below 16. */
@@ -55,13 +58,6 @@ function reasoningTextOf(item: Record<string, unknown>): string {
   if (summaryText) return summaryText;
   const content = Array.isArray(item.content) ? item.content : [];
   return content.map((part) => str(obj(part)?.text) ?? '').join('\n\n');
-}
-
-function systemText(request: ChatRequest): string | undefined {
-  const base = request.system ?? '';
-  const suffix = request.systemSuffix?.trim() ?? '';
-  const text = [base, suffix].filter(Boolean).join('\n\n');
-  return text || undefined;
 }
 
 function convertInput(effective: AdapterContext['effective'], request: NormalizedChatRequest): Record<string, unknown>[] {
@@ -286,6 +282,7 @@ interface ReasoningFinished {
 
 interface StreamState {
   calls: Map<string, PendingCall>;
+  callIds: Map<string, string>;
   texts: Map<number, TextAccumulator>;
   reasoningAccums: Map<number, ReasoningAccumulator>;
   reasoningFinished: Map<string, ReasoningFinished>;
@@ -302,6 +299,7 @@ interface StreamState {
 
 function rememberCall(
   calls: Map<string, PendingCall>,
+  callIds: Map<string, string>,
   itemId: string | undefined,
   item?: { id?: string; call_id?: string; name?: string; arguments?: string },
   outputIndex?: number,
@@ -311,10 +309,12 @@ function rememberCall(
   // output_item.added 用 fc_ id，参数 delta 常只带 call_id；两者必须收敛到同一个槽位，
   // 否则同一次工具调用会在收尾时被发成两条。
   if (!call && item?.call_id) {
-    const linked = [...calls.entries()].find(([, existing]) => existing.callId === item.call_id);
+    const indexed = callIds.get(item.call_id);
+    const linkedKey = indexed !== undefined ? indexed : undefined;
+    const linked = linkedKey !== undefined ? calls.get(linkedKey) : undefined;
     if (linked) {
-      key = linked[0];
-      call = linked[1];
+      key = linkedKey!;
+      call = linked;
     }
   }
   if (!call) {
@@ -325,6 +325,7 @@ function rememberCall(
   if (item?.id) call.itemId = item.id;
   if (item?.name) call.name = item.name;
   if ((item as { async?: boolean } | undefined)?.async === true) call.async = true;
+  if (call.callId) callIds.set(call.callId, key);
   return call;
 }
 
@@ -408,7 +409,7 @@ function handleOutputItem(
     return;
   }
   if (type === 'function_call') {
-    const call = rememberCall(state.calls, str(item.id), item as { id?: string; call_id?: string; name?: string; arguments?: string }, outputIndex);
+    const call = rememberCall(state.calls, state.callIds, str(item.id), item as { id?: string; call_id?: string; name?: string; arguments?: string }, outputIndex);
     if (str(item.arguments)) call.args = str(item.arguments)!;
     if (!done) {
       emit({
@@ -456,7 +457,7 @@ function handleCompleted(emit: Emit, state: StreamState, response: Record<string
     if (!item) continue;
     const type = str(item.type);
     if (type === 'function_call') {
-      const call = rememberCall(state.calls, str(item.id), item as { id?: string; call_id?: string; name?: string; arguments?: string });
+      const call = rememberCall(state.calls, state.callIds, str(item.id), item as { id?: string; call_id?: string; name?: string; arguments?: string });
       if (str(item.arguments)) call.args = str(item.arguments)!;
     } else if (type === 'web_search_call') {
       emitWebSearch(emit, state, item);
@@ -504,15 +505,23 @@ function doneReason(state: StreamState): 'end_turn' | 'tool_use' | 'max_tokens' 
 function emitNonStream(ctx: AdapterContext, emit: Emit, json: unknown): void {
   const root = obj(json);
   if (!root) throw new LLMError('TRANSPORT', '响应不是对象', { provider: ctx.effective.providerId, model: ctx.effective.id });
-  const rootError = obj(root.error);
-  if (rootError || typeof root.error === 'string') {
-    throw new LLMError('TRANSPORT', str(rootError?.message) ?? str(root.error) ?? '上游返回错误', {
+  const envelope = errorEnvelope(root);
+  if (envelope) {
+    throw new LLMError('TRANSPORT', envelope, {
+      provider: ctx.effective.providerId,
+      model: ctx.effective.id,
+    });
+  }
+  if (str(root.status) === 'failed') {
+    const reason = str(obj(root.incomplete_details)?.reason);
+    throw new LLMError('TRANSPORT', reason ? `上游响应失败：${reason}` : '上游响应失败（status=failed）', {
       provider: ctx.effective.providerId,
       model: ctx.effective.id,
     });
   }
   const state: StreamState = {
     calls: new Map(),
+    callIds: new Map(),
     texts: new Map(),
     reasoningAccums: new Map(),
     reasoningFinished: new Map(),
@@ -554,25 +563,15 @@ export const responsesAdapter: Adapter = {
     const handle = await openStream(spec);
     const contentType = handle.response.headers.get('content-type') ?? '';
     if (!contentType.includes('text/event-stream')) {
-      let text = '';
-      try {
-        text = await readResponseText(handle.response, spec);
-      } finally {
-        handle.close();
-      }
+      const { json, text } = await readNonSseJson(handle, spec);
       ctx.onRawEvent?.(text);
-      let json: unknown;
-      try {
-        json = JSON.parse(text) as unknown;
-      } catch {
-        throw classifyStatus(handle.response.status, text, { ...spec });
-      }
       emitNonStream(ctx, emit, json);
       return;
     }
 
     const state: StreamState = {
       calls: new Map(),
+      callIds: new Map(),
       texts: new Map(),
       reasoningAccums: new Map(),
       reasoningFinished: new Map(),
@@ -682,6 +681,7 @@ export const responsesAdapter: Adapter = {
         const callId = str(json?.call_id);
         const call = rememberCall(
           state.calls,
+          state.callIds,
           itemId,
           { ...(callId ? { call_id: callId } : {}), ...(str(json?.name) ? { name: str(json?.name) } : {}) },
           outputIndex,
@@ -701,6 +701,7 @@ export const responsesAdapter: Adapter = {
         const callId = str(json?.call_id);
         const call = rememberCall(
           state.calls,
+          state.callIds,
           itemId,
           { ...(callId ? { call_id: callId } : {}), ...(str(json?.name) ? { name: str(json?.name) } : {}) },
           outputIndex,
