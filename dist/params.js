@@ -23,6 +23,71 @@ export function mergeMessageFields(fields, core = {}) {
     }
     return Object.assign(out, core);
 }
+/** Tool fields that must be owned by the adapter, not by provider.toolFields. */
+const TOOL_CORE_KEYS = new Set([
+    'type', 'name', 'description', 'parameters', 'input_schema', 'function', 'async',
+    'defer_loading', 'cache_control',
+]);
+export function isToolCoreKey(key) {
+    return TOOL_CORE_KEYS.has(key);
+}
+export function mergeToolFields(fields, core = {}) {
+    const out = {};
+    for (const [key, value] of Object.entries(fields)) {
+        if (!TOOL_CORE_KEYS.has(key))
+            out[key] = value;
+    }
+    return Object.assign(out, core);
+}
+const MAPPING_CORE_KEYS = new Set([
+    ...CORE_BODY_KEYS,
+    'role', 'content', 'parts', 'text', 'image_url', 'video_url', 'inlineData', 'fileData',
+    'functionCall', 'functionResponse', 'tool_calls', 'tool_call_id', 'call_id', 'name',
+    'arguments', 'input', 'output', 'id', 'type',
+]);
+const SAMPLING_TARGETS = new Set([
+    'temperature', 'top_p', 'top_k', 'topP', 'topK', 'stop', 'stop_sequences', 'stopSequences',
+    'seed', 'response_format', 'responseMimeType', 'reasoning', 'reasoning_effort', 'thinking',
+    'thinkingConfig', 'output_config', 'tool_choice', 'parallel_tool_calls', 'stream_options',
+    'include', 'prompt_cache_options', 'prompt_cache_key',
+]);
+const TOKEN_TARGETS = new Set([
+    'max_tokens', 'max_completion_tokens', 'max_output_tokens', 'maxOutputTokens',
+]);
+/**
+ * Field mappings are an escape hatch for vendor renames, not a way to replace
+ * wire-owned fields. Returning a reason lets ConfigState surface a config-time
+ * error instead of corrupting the request body at runtime.
+ */
+export function fieldMappingError(field, target, interfaceType) {
+    if (!target)
+        return '目标字段不能为空';
+    if (MAPPING_CORE_KEYS.has(target))
+        return `不能覆盖核心字段 ${target}`;
+    if (field === 'maxTokens') {
+        if (SAMPLING_TARGETS.has(target))
+            return `maxTokens 不能写入 ${target}`;
+        return undefined;
+    }
+    if (field === 'topP' || field === 'topK') {
+        const gemini = interfaceType === 'gemini-generate-content';
+        const own = field === 'topP'
+            ? (gemini ? 'topP' : 'top_p')
+            : (gemini ? 'topK' : 'top_k');
+        if (SAMPLING_TARGETS.has(target) && target !== own)
+            return `${field} 不能写入 ${target}`;
+        if (TOKEN_TARGETS.has(target))
+            return `${field} 不能写入 ${target}`;
+        return undefined;
+    }
+    if (field === 'reasoningContent' && target !== 'reasoning_content' && MESSAGE_CORE_KEYS.has(target)) {
+        return `reasoningContent 不能覆盖消息字段 ${target}`;
+    }
+    if (SAMPLING_TARGETS.has(target) || TOKEN_TARGETS.has(target)) {
+        return `不能覆盖核心字段 ${target}`;
+    }
+    return undefined;
+}
 const NORMALIZED_KEYS = new Set([
     'model', 'provider', 'system', 'systemSuffix', 'messages', 'tools', 'deferredTools', 'thinking', 'effort',
     'thinkingBudgetTokens', 'configurationUpdates', 'maxTokens', 'temperature', 'topP', 'topK', 'stop', 'seed', 'jsonMode',

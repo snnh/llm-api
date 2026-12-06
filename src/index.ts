@@ -674,6 +674,12 @@ export function createLLM(input: LLMConfig | unknown, opts: CreateOptions = {}):
   if (duplicates.length > 0) {
     throw new LLMError('INVALID_CONFIG', duplicates.map((d) => `${d.path}: ${d.message}`).join('; '));
   }
+  if (opts.validateOnCreate) {
+    const errors = diagnosticsOf(state).filter((diagnostic) => diagnostic.severity === 'error');
+    if (errors.length > 0) {
+      throw new LLMError('INVALID_CONFIG', errors.map((d) => `${d.path}: ${d.message}`).join('; '));
+    }
+  }
   const listeners = new Set<(change: ChangeEvent) => void>();
   const discovered = new Map<string, ModelCandidate[]>();
   const active = new Map<string, number>();
@@ -1035,6 +1041,27 @@ export function createLLM(input: LLMConfig | unknown, opts: CreateOptions = {}):
     return errors.length > 0 && errors.every((diagnostic) => diagnostic.code === 'NO_MATCH');
   }
 
+  function splitAddress(
+    snapshot: ConfigState,
+    model: string,
+    provider?: string,
+  ): { name: string; provider?: string } {
+    if (provider) {
+      return model.startsWith(`${provider}/`)
+        ? { name: model.slice(provider.length + 1), provider }
+        : { name: model, provider };
+    }
+    const slash = model.indexOf('/');
+    if (slash > 0) {
+      const maybeProvider = model.slice(0, slash);
+      const name = model.slice(slash + 1);
+      if (name && snapshot.providers().some((item) => item.id === maybeProvider)) {
+        return { name, provider: maybeProvider };
+      }
+    }
+    return { name: model };
+  }
+
   function findDiscoveredCandidate(
     model: string,
     provider?: string,
@@ -1057,11 +1084,12 @@ export function createLLM(input: LLMConfig | unknown, opts: CreateOptions = {}):
    * immediately usable without hand-writing a catch-all family.
    */
   function resolveRequested(snapshot: ConfigState, model: string, provider?: string): EffectiveModel {
+    const address = splitAddress(snapshot, model, provider);
     const declared = (snapshot.raw.models ?? []).some(
-      (item) => item.id === model || (item.aliases ?? []).includes(model),
+      (item) => item.id === address.name || (item.aliases ?? []).includes(address.name),
     );
-    const found = declared ? undefined : findDiscoveredCandidate(model, provider);
-    const effective = snapshot.resolve(model, provider ?? found?.providerId);
+    const found = declared ? undefined : findDiscoveredCandidate(address.name, address.provider);
+    const effective = snapshot.resolve(address.name, address.provider ?? found?.providerId);
     if (!found || effective.state !== 'error' || !onlyNoMatchDiagnostics(effective.diagnostics)) {
       return effective;
     }
@@ -1315,11 +1343,16 @@ export function createLLM(input: LLMConfig | unknown, opts: CreateOptions = {}):
     },
 
     model(id: string, provider?: string): ModelView | undefined {
-      const declared = (state.raw.models ?? []).some((item) => item.id === id || (item.aliases ?? []).includes(id));
-      const found = discoveredViews().find((view) => view.id === id && (!provider || view.provider === provider));
+      const address = splitAddress(state, id, provider);
+      const declared = (state.raw.models ?? []).some(
+        (item) => item.id === address.name || (item.aliases ?? []).includes(address.name),
+      );
+      const found = discoveredViews().find((view) =>
+        view.id === address.name && (!address.provider || view.provider === address.provider),
+      );
       if (found && !declared) return found;
-      const view = state.modelView(id, provider) ?? found;
-      if (view && provider && view.provider !== provider) return undefined;
+      const view = state.modelView(address.name, address.provider) ?? found;
+      if (view && address.provider && view.provider !== address.provider) return undefined;
       return view;
     },
 
@@ -1454,15 +1487,64 @@ export function createLLM(input: LLMConfig | unknown, opts: CreateOptions = {}):
       mergeEndpointExtra(body, request.extra, 'embed');
       const mapping = effective.provider.embed;
       const { json } = await endpointCall(effective, mapping, '/embeddings', body, request.signal);
-      const raw = selectPath(json, mapping?.readPath ?? '$.data[*].embedding');
-      const vectors = raw.map((value) => {
-        if (!Array.isArray(value) || value.some((item) => typeof item !== 'number' || !Number.isFinite(item))) {
+      const defaultRead = mapping?.readPath === undefined;
+      const raw = defaultRead
+        ? selectArray(json, '$.data')
+        : selectPath(json, mapping.readPath!);
+      if (raw.length === 0) {
+        throw new LLMError('EMPTY_RESPONSE', 'embedding 响应没有数据', {
+          provider: effective.providerId,
+          model: effective.id,
+        });
+      }
+      const entries = raw.map((value, position) => {
+        const entry = defaultRead ? obj(value) : undefined;
+        const vector = entry && Array.isArray(entry.embedding) ? entry.embedding : value;
+        const index = entry ? (num(entry.index) ?? position) : position;
+        if (!Number.isSafeInteger(index) || index < 0) {
+          throw new LLMError('TRANSPORT', 'embedding 响应的 index 不是非负安全整数', {
+            provider: effective.providerId,
+            model: effective.id,
+          });
+        }
+        return { vector, index };
+      });
+      const seen = new Set<number>();
+      for (const entry of entries) {
+        if (seen.has(entry.index)) {
+          throw new LLMError('TRANSPORT', `embedding 响应重复的 index：${entry.index}`, {
+            provider: effective.providerId,
+            model: effective.id,
+          });
+        }
+        seen.add(entry.index);
+      }
+      const expected = Array.isArray(request.input) ? request.input.length : undefined;
+      if (expected !== undefined) {
+        if (entries.length !== expected) {
+          throw new LLMError('TRANSPORT', `embedding 响应数量 ${entries.length} 与输入数量 ${expected} 不一致`, {
+            provider: effective.providerId,
+            model: effective.id,
+          });
+        }
+        for (let index = 0; index < expected; index += 1) {
+          if (!seen.has(index)) {
+            throw new LLMError('TRANSPORT', `embedding 响应缺少 index ${index}`, {
+              provider: effective.providerId,
+              model: effective.id,
+            });
+          }
+        }
+      }
+      entries.sort((a, b) => a.index - b.index);
+      const vectors = entries.map(({ vector }) => {
+        if (!Array.isArray(vector) || vector.some((item) => typeof item !== 'number' || !Number.isFinite(item))) {
           throw new LLMError('TRANSPORT', 'embedding 响应不是数字向量', {
             provider: effective.providerId,
             model: effective.id,
           });
         }
-        return value as number[];
+        return vector as number[];
       });
       return { vectors, usage: usageOf(json) };
     },
@@ -1543,6 +1625,10 @@ export function createLLM(input: LLMConfig | unknown, opts: CreateOptions = {}):
   return llm;
 }
 
+function positiveSafeInteger(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : undefined;
+}
+
 function readCandidates(
   json: unknown,
   readPath?: string,
@@ -1573,13 +1659,15 @@ function readCandidates(
     const id = options.stripModelsPrefix ? rawId.replace(/^models\//, '') : rawId;
     const topProvider = obj(entry.top_provider);
     const contextWindow =
-      num(entry.context_length) ?? num(entry.context_window) ?? num(entry.contextWindow) ??
-      num(entry.max_context_length) ?? num(entry.max_input_tokens) ?? num(entry.maxInputTokens) ??
-      num(entry.inputTokenLimit) ?? num(topProvider?.context_length);
+      positiveSafeInteger(entry.context_length) ?? positiveSafeInteger(entry.context_window) ??
+      positiveSafeInteger(entry.contextWindow) ?? positiveSafeInteger(entry.max_context_length) ??
+      positiveSafeInteger(entry.max_input_tokens) ?? positiveSafeInteger(entry.maxInputTokens) ??
+      positiveSafeInteger(entry.inputTokenLimit) ?? positiveSafeInteger(topProvider?.context_length);
     const maxOutput =
-      num(entry.max_output_tokens) ?? num(entry.max_completion_tokens) ?? num(entry.max_tokens) ??
-      num(entry.maxOutput) ?? num(entry.output_token_limit) ?? num(entry.outputTokenLimit) ??
-      num(topProvider?.max_completion_tokens);
+      positiveSafeInteger(entry.max_output_tokens) ?? positiveSafeInteger(entry.max_completion_tokens) ??
+      positiveSafeInteger(entry.max_tokens) ?? positiveSafeInteger(entry.maxOutput) ??
+      positiveSafeInteger(entry.output_token_limit) ?? positiveSafeInteger(entry.outputTokenLimit) ??
+      positiveSafeInteger(topProvider?.max_completion_tokens);
     const displayName = str(entry.display_name) ?? str(entry.displayName) ?? str(entry.name);
     out.push({
       id,

@@ -58,6 +58,7 @@ providers:
     displayName: 智谱 GLM（Anthropic 协议）
     interfaceType: anthropic-messages
     baseUrl: https://open.bigmodel.cn/api/anthropic
+    path: /v1/messages
     apiKeyEnv: ZHIPU_API_KEY
     caching: auto            # GLM 服务端自动缓存，不打 cache_control 断点
 

@@ -1,6 +1,6 @@
 import { LLMError } from "./errors.js";
-import { EMPTY_USAGE, transportSpec, errorEnvelope, joinUrl, num, obj, parseBase64DataUrl, resolveVideoQuality, readNonSseJson, str, } from "./adapter.js";
-import { buildHeaders, isPresent, maxTokensValue, mergeBody, mergeMessageFields, resolveApiKey } from "./params.js";
+import { EMPTY_USAGE, transportSpec, errorEnvelope, imageData, joinUrl, num, obj, parseBase64DataUrl, resolveVideoQuality, readNonSseJson, str, } from "./adapter.js";
+import { buildHeaders, isPresent, maxTokensValue, mergeBody, mergeMessageFields, mergeToolFields, resolveApiKey } from "./params.js";
 import { openStream, readSse, requestJson } from "./transport.js";
 /**
  * Native Gemini `generateContent` / `streamGenerateContent` wire.
@@ -51,7 +51,8 @@ function contentParts(effective, content) {
             return { text: part.text, ...(part.signature ? { thoughtSignature: part.signature } : {}) };
         }
         if (part.type === 'image') {
-            return { inlineData: { mimeType: part.mediaType, data: part.data } };
+            const image = imageData(part);
+            return { inlineData: { mimeType: image.mediaType, data: image.data } };
         }
         return videoPart(effective, part);
     });
@@ -212,11 +213,10 @@ function declarations(effective, request) {
             model: effective.id,
         });
     }
-    return request.tools.map((tool) => ({
+    return request.tools.map((tool) => mergeToolFields(effective.toolFields, {
         name: tool.name,
         description: tool.description ?? '',
         parameters: tool.parameters,
-        ...effective.toolFields,
     }));
 }
 function thinkingConfig(effective, request) {

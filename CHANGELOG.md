@@ -23,6 +23,18 @@
 
 ### 修复与生产可用性
 
+- 智谱 GLM 的 Anthropic 兼容端点补上 `/v1/messages` 路径，preset 与国内示例不再请求 `/api/anthropic/messages`。
+- `describe()` 脱敏支持复数密钥名、`signature`/`sig`、数组和对象内的嵌套 secret；`ProviderView.baseUrl` 也经过 URL 脱敏，Web `/api/state` 不再把 userinfo/敏感 query 带给浏览器。
+- `fieldMap` / `maxTokensField` / `toolFields` 增加 wire 核心字段保护：危险映射在配置期报 `validate()` 错误，`force` 不绕过；`toolFields` 不能再覆盖工具名、schema、描述或 `defer_loading`；Anthropic `maxTokensField: max_tokens` 保留必填字段。
+- `saveConfigFile()` 现在跟随符号链接写入目标文件，写/改权限/rename 失败会清理临时文件，不再替换用户的 symlink。
+- Responses 接受 function_call 的对象 arguments；`content_filter` 映射为 `refusal`，无终态事件的工具流不再误判为 `tool_use`；delta-only 收尾保留 `text_end.itemId/phase` 与 reasoning item/id/signature。
+- 逐工具 `deferLoading` 现在和 `deferredTools` 一样要求模型声明 `capabilities.deferLoading`，不能绕过能力校验。
+- 重复 alias 在显式 provider 提示下按模型绑定端点消歧；无提示保持首个声明并保留兼容 warning。发现模型支持 `provider/model` 地址，非法 contextWindow/maxOutput 会被忽略。
+- `embed()` 默认按响应 index 排序，并校验数组输入数量与索引完整性；图片 `data` 支持 raw base64 或 data URL，统一归一化，避免双重前缀。
+- 错误响应体读取期间发生 abort 时保留 `ABORTED`，不再伪装成 HTTP 状态错误；`LLMError.toJSON()` 输出可序列化的 message/context。
+- `createLLM(config, { validateOnCreate: true })` 可在启动时把初始 error 诊断直接抛出，默认仍保持按需修复的宽松行为。
+- Anthropic 顶层的 system 前缀折叠到第一条 user（即使前面有 assistant），普通会话中 system 文本按官方 stable 能力发送且不额外加 beta。
+- Web 配置错误、网络错误和 SSE error 都有明确提示；保存失败会回滚内存配置；“加入 models”会生成安全 id、写入 upstream、按最长 provider 兼容 family 匹配并带上元数据。
 - 传输层补齐响应体上限（`maxResponseBytes`，默认 64 MiB）、SSE 事件上限（`maxEventBytes`）与非流式响应体空闲超时（`bodyIdleTimeoutMs`，默认跟随 `streamIdleTimeoutMs`）；`openStream()` 不再让 SSE watchdog 误伤非 SSE fallback。
 - SSE 流取消、`[DONE]` 收尾、空闲超时、消费者异常和缓冲区溢出统一收尾；事件队列支持 `maxBufferedEvents` 与 `maxBufferedBytes`（默认 64 MiB）上限并中止慢消费者。
 - 发现结果按真实配置解析：命中 family/default 的候选复用 capabilities/defaults，未命中的候选使用 provider 级 draft 直接可调用（`source: "discovered"`，未声明 capabilities 为空）；`readCandidates()` 支持 OpenRouter 等常见 `context_length` / `max_context_length` / `max_completion_tokens` 字段。
@@ -52,7 +64,7 @@
 - 连接超时不再依赖 fetch 的 `AbortError` 名称；`retry.maxAttempts` 明确为包含首次请求的总尝试次数（`1` 不重试）。
 - 并发队列改为动态读取 `limits`，`apply()` 提高 `maxConcurrent` 时立即唤醒等待者；Web `/api/chat` 先校验 body 再发 SSE，并对慢客户端施加背压。
 - 构建改为 clean build，CI 校验 `dist` 同步；presets 增加 `./presets/*` 子路径导出；移除 transport 死分支、未使用的 `requestJson.status`、重复的 `EMPTY_USAGE`，复用 `KNOWN.endpointMapping`。
-- `dist` 生成 source map / declaration map 并随包发布（保留 `src/` 供映射），增加基础 CI workflow；测试扩展至 158 个本地 mock 契约测试。
+- `dist` 生成 source map / declaration map 并随包发布（保留 `src/` 供映射），增加基础 CI workflow；测试扩展至 179 个本地 mock 契约测试。
 
 ## 0.1.0 — 2026-11-21
 

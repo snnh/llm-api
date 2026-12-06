@@ -45,6 +45,7 @@ import { createLLM, loadConfig } from '@snnh/llm-api';
 
 const config = loadConfig('llm-api.config.yaml');
 const llm = createLLM(config, { source: 'llm-api.config.yaml' });
+// 生产启动可用 { validateOnCreate: true }：初始配置有 error 诊断时直接失败
 
 const result = await llm.chat({
   model: 'deepseek-reasoner',            // 或 'deepseek/deepseek-chat'
@@ -69,6 +70,7 @@ for await (const event of llm.chatStream({
 | `models[]` | 单个模型的差异 | `upstream`、`aliases`、`interfaceType`、`capabilities`、`defaults` 等 |
 
 解析顺序：`model > family > provider`。`models` 是可选的补丁：标量替换、映射字段按 key 合并、`null` 删除。
+`fieldMap` / `compat.maxTokensField` / `toolFields` 只能重命名厂商字段，不能覆盖适配器拥有的 `model` / `messages` / `tools` / `role` / `content` 等 wire 核心字段；危险映射会在 `validate()` 中报错，`force` 不会绕过。`compat.maxTokensField` 仍可正常命名为 `max_tokens` / `max_output_tokens` / `maxOutputTokens`。
 顶层 `defaults` 提供生产环境可调的兜底项：`caching`、`connectTimeoutMs`、`streamIdleTimeoutMs`、`bodyIdleTimeoutMs`（非流式响应体空闲，默认跟随 `streamIdleTimeoutMs`）、`maxEventBytes`（单个 SSE 事件，默认 8 MiB）、`maxResponseBytes`（非流式响应体，默认 64 MiB）、`maxConcurrent`（默认不限制）、`maxBufferedEvents`（流式事件缓冲条数，默认 100000，0 表示不限制）、`maxBufferedBytes`（流式事件缓冲字节数，默认 64 MiB，0 表示不限制）、`contextWindow`（默认 256000）、`maxOutput`（默认 65536）和 `retry`。provider 上的 `connectTimeoutMs` / `streamIdleTimeoutMs` / `bodyIdleTimeoutMs` / `maxEventBytes` / `maxResponseBytes` / `maxConcurrent` / `maxBufferedEvents` / `maxBufferedBytes` / `retry` 可逐端点覆盖全局值；模型和家族仍可覆盖 `contextWindow` / `maxOutput`。`retry.maxAttempts` 是**包含首次请求的总尝试次数**（`1` 表示不重试，默认 `3`）；`retry.networkErrors: true` 才会重试连接/DNS 等 fetch 阶段错误；`Retry-After` 最长等待 60 秒，退避带随机抖动。
 
 
@@ -270,15 +272,15 @@ capabilities:
 | `promptCacheKey` | `openai-responses` | 独立缓存记账 → `prompt_cache_key` |
 | `promptCacheBreakpoint` | `openai-responses` | 文本内容块上的显式断点 → `prompt_cache_breakpoint` |
 | `cacheBreakpoints` | `anthropic-messages` + `caching: explicit` | 按消息 id 选择 `cache_control` 断点；超过 4 个直接报错，不会静默截断 |
-| `role: 'system'` 的 `toolChanges` / `outputConfig` | `anthropic-messages` | 末尾更新工具可用性与逐消息 effort |
-| `deferredTools` | chat-completions / anthropic-messages | 配合 `capabilities.deferLoading` 发 `defer_loading` |
+| `role: 'system'` 消息 | `anthropic-messages` | 普通文本走官方稳定的会话中 system 能力，不额外加 beta；`toolChanges` / `outputConfig` 仍按对应 beta 发送 |
+| `deferredTools` / 工具级 `deferLoading` | chat-completions / anthropic-messages | 两者都要求 `capabilities.deferLoading`，否则报错；不会静默去掉标志 |
 | `async: true` 工具 | `openai-responses` | 异步工具声明与回放 |
 | `serverWebSearch` | `openai-responses` | 在 `tools` 末尾附加内置 `{"type":"web_search"}`；Chat/Anthropic/Gemini 结构性拒绝 |
 | `system` / `systemSuffix` | 全部 | `system` 是稳定前缀，`systemSuffix` 是追加在末尾的动态尾部 |
 | `headers` | 全部 | 请求级额外 header（如动态 User-Agent） |
 | `rawBody` | 全部 | 调用方预构造的协议 body；可省略 `messages`，认证/重试/超时/事件解析仍由库处理 |
 | 视频内容块 | chat-completions / anthropic-messages / openai-responses / gemini-generate-content | `url` 或 `data` + `mediaType`；可选 `fps` / `quality`；仅 user 消息；声明 `modalities` 时需包含 `video` |
-| 图片内容块 | chat-completions / anthropic-messages / openai-responses / gemini-generate-content | user 消息通用；tool 结果仅 Anthropic / Responses / Gemini；assistant 仅 Gemini；system 不支持 |
+| 图片内容块 | chat-completions / anthropic-messages / openai-responses / gemini-generate-content | user 消息通用；tool 结果仅 Anthropic / Responses / Gemini；assistant 仅 Gemini；system 不支持；`data` 可为 raw base64 或 `data:` URL，库会归一化 |
 | text / tool `signature` | `gemini-generate-content` | 回放 `thoughtSignature`（Gemini 3+ 多轮工具调用需要） |
 
 wire 不支持的结构会抛 `UNSUPPORTED_FEATURE`，`force: true` 不绕过这些结构性校验。
@@ -307,15 +309,18 @@ wire 不支持的结构会抛 `UNSUPPORTED_FEATURE`，`force: true` 不绕过这
 
 ```ts
 llm.schema        // JSON Schema，可直接喂表单生成器
-llm.describe()    // 当前配置，密钥脱敏
+llm.describe()    // 当前配置，密钥/URL 凭据脱敏；ProviderView.baseUrl 同样脱敏
 llm.validate(next) // 带 JSON 路径的诊断，不动线上配置；不传参数时检查当前配置（含未知字段警告）
 llm.apply(next)   // 事务式热替换：失败则旧配置不变；在途请求保持旧快照
-await llm.save()  // 原子写回 source，保留不认识的字段、原始密钥与未变字段的 YAML 注释
+await llm.save()  // 原子写回 source；source 是符号链接时写目标文件而非替换链接，并保留不认识的字段、原始密钥与未变字段的 YAML 注释
 llm.onConfigChange(fn)
+// createLLM(config, { validateOnCreate: true }) 可在启动时把初始 error 诊断直接抛出
 await llm.discover('deepseek') // 候选元数据，不落盘
 await llm.refresh('deepseek')  // 候选进内存缓存，models() 能看到
 // 未配置 discover.path 时，从 provider.path 推导同目录的 /models
 // （例如 /v1/chat/completions -> /v1/models）；不依赖第一个模型条目。
+// 发现模型支持 provider/model 地址（如 p/live-1）；非法 contextWindow/maxOutput 会被忽略。
+// 重复 alias 可由显式 provider 提示消歧；没有提示时沿用首个声明（保留兼容 warning）。
 // 发现结果优先命中 family（或 provider/default family）；未命中时使用
 // provider 级 draft 直接 chat，capabilities 等未声明项保持为空。
 llm.concurrency()              // { active, queued, peak }，按 provider
@@ -329,15 +334,15 @@ pnpm web        # http://127.0.0.1:8788
 # 或指定配置：node examples/web/server.mjs --config path/to/config.yaml --port 8788
 ```
 
-三块页面：配置（JSON 编辑 + 校验路径 + 应用 + 写回 + 脱敏）、模型（声明列表 + 家族回退 + 端点发现/加入草稿）、对话（流式 text/thinking/tool/usage）。网页由 `describe()` 拿脱敏配置，保存时服务端把掩码密钥还原（含 `baseUrl` 的 userinfo/敏感 query、provider/family/model 的 `extraBody` 等嵌套值），不会写坏文件；provider id 重命名时密钥按 id → 端点 → 原位置恢复，无法恢复的占位符直接拒绝写盘，删除 `apiKey` 视为显式清除。`/api/*` 只接受 Host 为 `127.0.0.1` / `localhost` / `[::1]` 的同源请求。
-写配置的接口要求 `application/json` 和 `{ config }`，非 JSON / 非法 JSON / 缺少 config / 超大 body 分别返回 `415` / `400` / `400` / `413`；`/api/save` 先应用再写回，失败时不落盘。`/api/chat` 在写 200/SSE 响应头前校验请求体，并对 SSE 写入施加背压，避免浏览器慢读时无限堆积。
+三块页面：配置（JSON 编辑 + 校验路径 + 应用 + 写回 + 脱敏）、模型（声明列表 + 家族回退 + 端点发现/加入草稿）、对话（流式 text/thinking/tool/usage）。Web 对 HTTP 错误、前端网络错误和 SSE error 都会给出明确提示；“加入 models”会生成符合 `idSchema` 的安全 id，把候选原始 id 写入 `upstream`，按最长 provider 兼容 family 匹配并保留上下文/输出元数据。网页由 `describe()` 拿脱敏配置，保存时服务端把掩码密钥还原（含 `baseUrl` 的 userinfo/敏感 query、provider/family/model 的 `extraBody` 等嵌套值），不会写坏文件；provider id 重命名时密钥按 id → 端点 → 原位置恢复，无法恢复的占位符直接拒绝写盘，删除 `apiKey` 视为显式清除。`/api/*` 只接受 Host 为 `127.0.0.1` / `localhost` / `[::1]` 的同源请求。
+写配置的接口要求 `application/json` 和 `{ config }`，非 JSON / 非法 JSON / 缺少 config / 超大 body 分别返回 `415` / `400` / `400` / `413`；`/api/save` 先应用再写回；写盘失败会回滚内存配置，避免“页面显示已应用但文件没变”。`/api/chat` 在写 200/SSE 响应头前校验请求体，并对 SSE 写入施加背压，避免浏览器慢读时无限堆积。
 
 ## 示例与测试
 
 ```sh
 export DEEPSEEK_API_KEY=...
 pnpm example    # 流式打印，展示生效模型视图
-pnpm test       # 158 个契约测试（node:test + 本地 mock 上游）
+pnpm test       # 179 个契约测试（node:test + 本地 mock 上游）
 # CI 会同时执行 typecheck、test 和 npm pack --dry-run
 # 发布包包含 source map / declaration map，并保留 src/ 供映射回源码
 node --test tests/dialects.test.mjs   # 国内模型方言矩阵：只改配置
@@ -405,7 +410,7 @@ await llm.chat({ model: 'claude-opus-5-5', messages: [...] });
 | `openai-responses` | ✅ 非流式 + SSE、function_call、异步工具（`async: true`）、`configurationUpdates`、`promptCacheOptions` / `promptCacheKey` / 显式断点、加密/纯文本推理回放 |
 | `gemini-generate-content` | ✅ 原生流式/非流式、`contents/parts`、`systemInstruction`、function calling、thinkingConfig、usage、thought signature 回放、`discover()` |
 | 视频输入 | ✅ Chat `video_url`、Responses `input_video`、Anthropic `video`（MiniMax）、Gemini `inlineData` / `fileData`；仅 user 消息 |
-| embeddings / rerank / images | ✅ 端点映射可配（`embed` / `rerank` / `image`） |
+| embeddings / rerank / images | ✅ 端点映射可配（`embed` / `rerank` / `image`）；embedding 默认按响应 `index` 排序，数组输入会校验数量与索引完整性 |
 | 模型发现 / 刷新 / 并发 | ✅ `discover()`、`refresh()`、`maxConcurrent` |
 
 不做：HTTP 网关、内置 UI、fallback/负载均衡、预算与虚拟密钥（这些属于 LiteLLM Router/Proxy 层）；**不做价格统计**（不建 pricing 字段、无成本估算 API）。

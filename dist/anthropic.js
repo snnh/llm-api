@@ -1,6 +1,6 @@
 import { LLMError } from "./errors.js";
-import { EMPTY_USAGE, transportSpec, errorEnvelope, joinUrl, mapStopReason, num, obj, parseBase64DataUrl, str, readNonSseJson, systemText, videoDetailOptions, } from "./adapter.js";
-import { applyThinking, buildHeaders, isPresent, maxTokensValue, mergeBody, mergeMessageFields, resolveApiKey } from "./params.js";
+import { EMPTY_USAGE, transportSpec, errorEnvelope, imageData, joinUrl, mapStopReason, num, obj, parseBase64DataUrl, str, readNonSseJson, systemText, videoDetailOptions, } from "./adapter.js";
+import { applyThinking, buildHeaders, isPresent, maxTokensValue, mergeBody, mergeMessageFields, mergeToolFields, resolveApiKey } from "./params.js";
 import { openStream, readSse, requestJson } from "./transport.js";
 const MAX_CACHE_BREAKPOINTS = 4;
 function videoBlock(effective, part) {
@@ -23,7 +23,8 @@ function contentBlocks(effective, content) {
         if (part.type === 'text')
             return { type: 'text', text: part.text };
         if (part.type === 'image') {
-            return { type: 'image', source: { type: 'base64', media_type: part.mediaType, data: part.data } };
+            const image = imageData(part);
+            return { type: 'image', source: { type: 'base64', media_type: image.mediaType, data: image.data } };
         }
         return videoBlock(effective, part);
     });
@@ -39,7 +40,7 @@ function withCacheControl(blocks) {
 function convertMessages(effective, request, explicitCaching, maxMessageBreakpoints) {
     const out = [];
     const ids = [];
-    let system = systemText(request);
+    let pendingSystem = systemText(request);
     let pendingToolIndex;
     const validCallIds = new Set();
     const unanswered = [];
@@ -70,9 +71,9 @@ function convertMessages(effective, request, explicitCaching, maxMessageBreakpoi
         if (message.role === 'user') {
             pendingToolIndex = undefined;
             let blocks = contentBlocks(effective, message.content);
-            if (system && out.length === 0 && effective.compat.systemPrompt === 'message') {
-                blocks = [{ type: 'text', text: system }, ...(blocks ?? [])];
-                system = undefined;
+            if (pendingSystem && effective.compat.systemPrompt === 'message') {
+                blocks = [{ type: 'text', text: pendingSystem }, ...(blocks ?? [])];
+                pendingSystem = undefined;
             }
             out.push(mergeMessageFields(effective.messageFields, { role: 'user', content: blocks }));
             ids.push(message.id);
@@ -220,17 +221,17 @@ function buildTools(effective, request, explicitCaching) {
         });
     }
     const deferred = new Set(request.deferredTools ?? []);
-    if (!effective.force && deferred.size > 0 && !effective.capabilities.deferLoading) {
+    const wantsDeferred = deferred.size > 0 || request.tools.some((tool) => tool.deferLoading === true);
+    if (!effective.force && wantsDeferred && !effective.capabilities.deferLoading) {
         throw new LLMError('INVALID_REQUEST', `模型 ${effective.id} 未声明 deferLoading，不能推迟加载工具`, {
             provider: effective.providerId,
             model: effective.id,
         });
     }
-    const tools = request.tools.map((tool) => ({
+    const tools = request.tools.map((tool) => mergeToolFields(effective.toolFields, {
         name: tool.name,
         ...(tool.description ? { description: tool.description } : {}),
         input_schema: tool.parameters,
-        ...effective.toolFields,
         ...(deferred.has(tool.name) || tool.deferLoading ? { defer_loading: true } : {}),
     }));
     if (explicitCaching) {
@@ -262,12 +263,11 @@ function buildBody(ctx) {
     const core = {
         model: effective.upstream,
         messages: convertMessages(effective, request, explicitCaching, maxMessageBreakpoints),
-        max_tokens: effective.compat.maxTokensField
-            ? (request.maxTokens ?? effective.defaults.maxTokens ?? effective.maxOutput)
-            : maxTokens,
+        max_tokens: maxTokens,
     };
-    if (effective.compat.maxTokensField) {
-        core[effective.compat.maxTokensField] = core.max_tokens;
+    const outputField = effective.compat.maxTokensField;
+    if (outputField && outputField !== 'max_tokens') {
+        core[outputField] = core.max_tokens;
         delete core.max_tokens;
     }
     if (system !== undefined)

@@ -59,6 +59,14 @@ export declare function parseBase64DataUrl(value: string): {
     mediaType: string;
     data: string;
 } | undefined;
+/** Accept either raw base64 or an already-prefixed image data URL. */
+export declare function imageData(part: {
+    data: string;
+    mediaType: string;
+}): {
+    mediaType: string;
+    data: string;
+};
 /** OpenAI-style `video_url` value: URLs pass through, raw bytes become a data URL. */
 export declare function videoUrl(part: VideoPart): string;
 /** Resolve a user-facing quality key through the model's configured mapping. */

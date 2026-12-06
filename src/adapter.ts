@@ -147,6 +147,11 @@ export function parseBase64DataUrl(value: string): { mediaType: string; data: st
   return { mediaType: match[1], data: match[2] };
 }
 
+/** Accept either raw base64 or an already-prefixed image data URL. */
+export function imageData(part: { data: string; mediaType: string }): { mediaType: string; data: string } {
+  return parseBase64DataUrl(part.data) ?? { mediaType: part.mediaType, data: part.data };
+}
+
 /** OpenAI-style `video_url` value: URLs pass through, raw bytes become a data URL. */
 export function videoUrl(part: VideoPart): string {
   return 'url' in part ? part.url : `data:${part.mediaType};base64,${part.data}`;

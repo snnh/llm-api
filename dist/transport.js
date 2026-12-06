@@ -170,7 +170,24 @@ async function open(spec, extraSignals = []) {
             attempt += 1;
             continue;
         }
-        const text = await readResponseTextWithTimeout(res, spec).catch(() => '');
+        let text = '';
+        try {
+            text = await readResponseTextWithTimeout(res, spec);
+        }
+        catch (cause) {
+            // The HTTP status is still useful for ordinary body failures, but an
+            // abort must not be disguised as a generic status error.
+            if (cause instanceof LLMError && cause.code === 'ABORTED')
+                throw cause;
+            const local = extraSignals.find((signal) => signal.aborted);
+            if (local) {
+                throw new LLMError('ABORTED', local.reason instanceof Error ? local.reason.message : '请求已取消', {
+                    ...(spec.provider ? { provider: spec.provider } : {}),
+                    ...(spec.model ? { model: spec.model } : {}),
+                    cause,
+                });
+            }
+        }
         throw classifyStatus(res.status, text, { ...spec, retryAfterMs: retryAfterMs(res) });
     }
 }

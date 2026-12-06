@@ -271,8 +271,8 @@ function validateChatBody(body) {
   if (typeof body.model !== 'string' || body.model.trim().length === 0) {
     throw new HttpError(400, 'model 必须是非空字符串');
   }
-  if (body.prompt !== undefined && typeof body.prompt !== 'string') {
-    throw new HttpError(400, 'prompt 必须是字符串');
+  if (typeof body.prompt !== 'string' || body.prompt.trim().length === 0) {
+    throw new HttpError(400, 'prompt 必须是非空字符串');
   }
   if (body.system !== undefined && typeof body.system !== 'string') {
     throw new HttpError(400, 'system 必须是字符串');
@@ -347,6 +347,7 @@ function candidateFrom(body) {
 const staticFiles = {
   '/': ['index.html', 'text/html; charset=utf-8'],
   '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
+  '/model-utils.js': ['model-utils.js', 'text/javascript; charset=utf-8'],
   '/style.css': ['style.css', 'text/css; charset=utf-8'],
 };
 
@@ -419,13 +420,23 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === 'POST' && url.pathname === '/api/save') {
       const merged = candidateFrom(await readBody(req));
+      const previous = raw;
       const result = llm.apply(merged);
       if (!result.ok) {
         json(res, { ...result, configPath });
         return;
       }
       raw = merged;
-      await llm.save();
+      try {
+        await llm.save();
+      } catch (error) {
+        const rollback = llm.apply(previous);
+        raw = previous;
+        if (!rollback.ok) {
+          throw new Error(`写盘失败，且旧配置回滚失败：${error.message}; ${rollback.diagnostics.map((item) => item.message).join('; ')}`);
+        }
+        throw error;
+      }
       json(res, { ok: true, configPath });
       return;
     }
@@ -438,7 +449,12 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && url.pathname === '/api/chat') {
       const body = await readBody(req);
       validateChatBody(body);
-      if (!llm.model(body.model)) throw new HttpError(400, `模型不存在或无法解析：${body.model}`);
+      const model = llm.model(body.model);
+      if (!model) throw new HttpError(400, `模型不存在或无法解析：${body.model}`);
+      if (model.state !== 'ok') {
+        const detail = model.diagnostics.map((item) => item.message).join('; ');
+        throw new HttpError(400, `模型配置不可用：${body.model}${detail ? `（${detail}）` : ''}`);
+      }
       const controller = new AbortController();
       res.on('close', () => controller.abort());
       const request = {

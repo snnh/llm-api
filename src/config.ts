@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
-import { chmodSync, existsSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, readFileSync, readlinkSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { dirname, isAbsolute, resolve } from 'node:path';
 import { z } from 'zod';
 import { LLMError } from './errors.ts';
-import { PROTECTED_BODY_KEYS } from './params.ts';
+import { PROTECTED_BODY_KEYS, fieldMappingError, isToolCoreKey } from './params.ts';
 import { DEFAULT_MAX_EVENT_BYTES, DEFAULT_MAX_RESPONSE_BYTES } from './transport.ts';
 import type {
   Capabilities,
@@ -346,15 +347,37 @@ export function loadConfig(path: string, opts: CreateOptions = {}): LLMConfig {
   return parsed.config;
 }
 
+function resolveSaveTarget(path: string): string {
+  let target = path;
+  // `rename(tmp, symlink)` replaces the link, not the file it points at. Walk
+  // a short link chain so dotfile/shared-config setups keep their target.
+  for (let depth = 0; depth < 8; depth += 1) {
+    try {
+      if (!lstatSync(target).isSymbolicLink()) break;
+      const link = readlinkSync(target);
+      target = isAbsolute(link) ? link : resolve(dirname(target), link);
+    } catch {
+      break;
+    }
+  }
+  return target;
+}
+
 export function saveConfigFile(path: string, raw: LLMConfig): void {
-  const ext = path.toLowerCase();
+  const target = resolveSaveTarget(path);
+  const ext = target.toLowerCase();
   const yaml = ext.endsWith('.yaml') || ext.endsWith('.yml');
-  const text = yaml ? yamlPatch(path, raw) ?? yamlStringify(raw) : `${JSON.stringify(raw, null, 2)}\n`;
-  const mode = existsSync(path) ? statSync(path).mode & 0o777 : 0o600;
-  const tmp = `${path}.${process.pid}.${randomUUID()}.tmp`;
-  writeFileSync(tmp, text, { encoding: 'utf8', mode });
-  chmodSync(tmp, mode);
-  renameSync(tmp, path);
+  const text = yaml ? yamlPatch(target, raw) ?? yamlStringify(raw) : `${JSON.stringify(raw, null, 2)}\n`;
+  const mode = existsSync(target) ? statSync(target).mode & 0o777 : 0o600;
+  const tmp = `${target}.${process.pid}.${randomUUID()}.tmp`;
+  try {
+    writeFileSync(tmp, text, { encoding: 'utf8', mode });
+    chmodSync(tmp, mode);
+    renameSync(tmp, target);
+  } catch (cause) {
+    try { unlinkSync(tmp); } catch { /* best-effort cleanup */ }
+    throw cause;
+  }
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -707,7 +730,7 @@ export class ConfigState {
         id: p.id,
         ...(p.displayName ? { displayName: p.displayName } : {}),
         interfaceType: p.interfaceType,
-        ...(p.baseUrl ? { baseUrl: p.baseUrl } : {}),
+        ...(p.baseUrl ? { baseUrl: redactUrl(p.baseUrl) } : {}),
         enabled: p.enabled !== false,
         ...(p.family ? { family: p.family } : {}),
         state: diagnostics.some((d) => d.severity === 'error') ? 'error' : 'ok',
@@ -718,6 +741,29 @@ export class ConfigState {
 
   private familyIndex(): FamilyConfig[] {
     return this.raw.families ?? [];
+  }
+
+  private modelProviderId(model: ModelConfig): string | undefined {
+    if (model.provider) return model.provider;
+    const family = model.family ? this.familyIndex().find((item) => item.id === model.family) : undefined;
+    return family?.provider;
+  }
+
+  private declaredFor(name: string, hint?: string): {
+    model?: ModelConfig;
+    mismatch?: boolean;
+  } {
+    const matches = (this.raw.models ?? []).filter(
+      (model) => model.id === name || (model.aliases ?? []).includes(name),
+    );
+    if (!hint) return { model: matches[0] };
+    const exact = matches.find((model) => this.modelProviderId(model) === hint);
+    if (exact) return { model: exact };
+    // A model with no explicit provider can still be resolved through the
+    // requested provider hint; models bound to another provider must not be.
+    const unbound = matches.find((model) => this.modelProviderId(model) === undefined);
+    if (unbound) return { model: unbound };
+    return { mismatch: matches.length > 0 };
   }
 
   private singleProvider(): ProviderConfig | undefined {
@@ -781,8 +827,14 @@ export class ConfigState {
     const effective = this.providerEffective(providerId);
     effective.id = candidate.id;
     effective.upstream = candidate.id;
-    if (candidate.contextWindow !== undefined) effective.contextWindow = candidate.contextWindow;
-    if (candidate.maxOutput !== undefined) effective.maxOutput = candidate.maxOutput;
+    if (candidate.contextWindow !== undefined &&
+        Number.isSafeInteger(candidate.contextWindow) && candidate.contextWindow > 0) {
+      effective.contextWindow = candidate.contextWindow;
+    }
+    if (candidate.maxOutput !== undefined &&
+        Number.isSafeInteger(candidate.maxOutput) && candidate.maxOutput > 0) {
+      effective.maxOutput = candidate.maxOutput;
+    }
     effective.source = 'discovered';
     if (provider.enabled === false) {
       effective.diagnostics.push({
@@ -805,10 +857,21 @@ export class ConfigState {
         hint = maybeProvider;
         name = rest.join('/');
       }
+    } else if (hint && idOrAddress.startsWith(`${hint}/`)) {
+      name = idOrAddress.slice(hint.length + 1);
     }
 
-    const declared = (this.raw.models ?? []).find((m) => m.id === name || (m.aliases ?? []).includes(name));
+    const declaredLookup = this.declaredFor(name, hint);
+    const declared = declaredLookup.model;
     const diagnostics: Diagnostic[] = [];
+    if (declaredLookup.mismatch) {
+      diagnostics.push({
+        path: `models[${name}]`,
+        code: 'NO_MATCH',
+        severity: 'error',
+        message: `模型 ${name} 不属于 provider ${hint}`,
+      });
+    }
     if (declared?.enabled === false) {
       diagnostics.push({
         path: `models[${declared.id}]`,
@@ -957,6 +1020,40 @@ export class ConfigState {
     const extraBody = mergeMaps(provider.extraBody, family?.extraBody, model?.extraBody);
     const toolFields = mergeMaps(provider.toolFields, family?.toolFields, model?.toolFields);
     const messageFields = mergeMaps(provider.messageFields, family?.messageFields, model?.messageFields);
+    const mappingPath = this.entryPath(model, family, provider);
+    for (const [field, target] of Object.entries(fieldMap)) {
+      const reason = fieldMappingError(field, target, interfaceType);
+      if (reason) {
+        diagnostics.push({
+          path: `${mappingPath}.fieldMap.${field}`,
+          code: 'INVALID_VALUE',
+          severity: 'error',
+          message: `fieldMap.${field} ${reason}`,
+        });
+      }
+    }
+    const maxTokensTarget = compat.maxTokensField;
+    if (maxTokensTarget !== undefined) {
+      const reason = fieldMappingError('maxTokens', maxTokensTarget, interfaceType);
+      if (reason) {
+        diagnostics.push({
+          path: `${mappingPath}.compat.maxTokensField`,
+          code: 'INVALID_VALUE',
+          severity: 'error',
+          message: `maxTokensField ${reason}`,
+        });
+      }
+    }
+    for (const key of Object.keys(toolFields)) {
+      if (isToolCoreKey(key)) {
+        diagnostics.push({
+          path: `${mappingPath}.toolFields.${key}`,
+          code: 'INVALID_VALUE',
+          severity: 'error',
+          message: `toolFields 不能覆盖工具核心字段 ${key}`,
+        });
+      }
+    }
     const maxConcurrent = provider.maxConcurrent ?? this.raw.defaults?.maxConcurrent;
     const maxBufferedEvents = provider.maxBufferedEvents ?? this.raw.defaults?.maxBufferedEvents ?? 100_000;
     const maxBufferedBytes = provider.maxBufferedBytes ?? this.raw.defaults?.maxBufferedBytes ?? DEFAULT_MAX_BUFFERED_BYTES;
@@ -1093,10 +1190,12 @@ export class ConfigState {
   }
 
   modelView(id: string, provider?: string): ModelView | undefined {
-    const declared = (this.raw.models ?? []).find((m) => m.id === id || (m.aliases ?? []).includes(id));
-    if (provider && declared?.provider && declared.provider !== provider) return undefined;
+    const name = provider && id.startsWith(`${provider}/`) ? id.slice(provider.length + 1) : id;
+    const declaredLookup = this.declaredFor(name, provider);
+    if (provider && declaredLookup.mismatch) return undefined;
+    const declared = declaredLookup.model;
     try {
-      const effective = this.resolve(id, provider);
+      const effective = this.resolve(name, provider);
       return toView(effective);
     } catch (cause) {
       if (!declared) return undefined;
@@ -1154,27 +1253,37 @@ function maskSecret(value: string): string {
 }
 
 function isSecretKey(key: string): boolean {
-  const normalized = key.replace(/[-_]/g, '').toLowerCase();
-  return normalized === 'authorization' ||
-    normalized.endsWith('authorization') ||
-    normalized === 'cookie' ||
-    normalized.endsWith('cookie') ||
-    normalized === 'apikey' ||
-    normalized.endsWith('apikey') ||
-    normalized === 'accesstoken' ||
-    normalized.endsWith('accesstoken') ||
-    normalized === 'refreshtoken' ||
-    normalized.endsWith('refreshtoken') ||
-    normalized === 'token' ||
-    normalized.endsWith('token') ||
-    normalized === 'secret' ||
-    normalized.endsWith('secret') ||
-    normalized === 'password' ||
-    normalized.endsWith('password') ||
-    normalized.endsWith('passwd') ||
-    normalized.endsWith('privatekey') ||
-    normalized.endsWith('credential') ||
-    normalized.endsWith('key');
+  const normalized = key.replace(/[-_\s]/g, '').toLowerCase();
+  // Config authors commonly use plural keys (`apiKeys`, `tokens`,
+  // `credentials`). Normalize those before suffix matching so nested secrets
+  // are masked by key context rather than by value shape.
+  const singular = normalized.endsWith('s') && !normalized.endsWith('ss')
+    ? normalized.slice(0, -1)
+    : normalized;
+  // Configuration fields such as `fieldMap.maxTokens` are not credentials.
+  if (normalized.startsWith('max') && singular.endsWith('token')) return false;
+  return singular === 'authorization' ||
+    singular.endsWith('authorization') ||
+    singular === 'cookie' ||
+    singular.endsWith('cookie') ||
+    singular === 'apikey' ||
+    singular.endsWith('apikey') ||
+    singular === 'accesstoken' ||
+    singular.endsWith('accesstoken') ||
+    singular === 'refreshtoken' ||
+    singular.endsWith('refreshtoken') ||
+    singular === 'token' ||
+    singular.endsWith('token') ||
+    singular === 'secret' ||
+    singular.endsWith('secret') ||
+    singular === 'password' ||
+    singular.endsWith('password') ||
+    singular.endsWith('passwd') ||
+    singular.endsWith('privatekey') ||
+    singular.endsWith('credential') ||
+    singular === 'sig' ||
+    singular.endsWith('signature') ||
+    singular.endsWith('key');
 }
 
 function redactUrl(value: string): string {
@@ -1202,36 +1311,37 @@ function redactUrl(value: string): string {
   }
 }
 
-function redactValue(value: unknown): void {
+function redactValue(value: unknown, secretContext = false): void {
   if (Array.isArray(value)) {
-    for (const item of value) redactValue(item);
+    for (let index = 0; index < value.length; index += 1) {
+      const item = value[index];
+      if (typeof item === 'string' && secretContext && item.length > 0) {
+        value[index] = maskSecret(item);
+      } else {
+        redactValue(item, secretContext);
+      }
+    }
     return;
   }
   if (value === null || typeof value !== 'object') return;
   const record = value as Record<string, unknown>;
   for (const [key, child] of Object.entries(record)) {
+    const secret = secretContext || isSecretKey(key);
     if (typeof child === 'string') {
-      if (isSecretKey(key)) record[key] = maskSecret(child);
+      if (secret && child.length > 0) record[key] = maskSecret(child);
       else if (key.toLowerCase() === 'baseurl') record[key] = redactUrl(child);
     } else {
-      redactValue(child);
+      redactValue(child, secret);
     }
   }
 }
 
 function redactProvider(provider: Record<string, unknown>): void {
-  if (typeof provider.apiKey === 'string' && provider.apiKey.length > 0) {
-    provider.apiKey = maskSecret(provider.apiKey);
-  }
-  redactValue(provider.headers);
-  redactValue(provider.query);
-  for (const key of ['extraBody', 'toolFields', 'messageFields']) redactValue(provider[key]);
-  if (typeof provider.baseUrl === 'string') provider.baseUrl = redactUrl(provider.baseUrl);
+  redactValue(provider);
 }
 
 function redactEntry(entry: Record<string, unknown>): void {
-  for (const key of ['extraBody', 'toolFields', 'messageFields']) redactValue(entry[key]);
-  if (typeof entry.baseUrl === 'string') entry.baseUrl = redactUrl(entry.baseUrl);
+  redactValue(entry);
 }
 
 export function redact(value: unknown): unknown {

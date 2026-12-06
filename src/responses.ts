@@ -2,6 +2,7 @@ import { LLMError } from './errors.ts';
 import {
   EMPTY_USAGE,
   errorEnvelope,
+  imageData,
   transportSpec,
   joinUrl,
   num,
@@ -15,7 +16,7 @@ import {
   type AdapterContext,
   type Emit,
 } from './adapter.ts';
-import { buildHeaders, isPresent, maxTokensValue, mergeBody, mergeMessageFields, resolveApiKey } from './params.ts';
+import { buildHeaders, isPresent, maxTokensValue, mergeBody, mergeMessageFields, mergeToolFields, resolveApiKey } from './params.ts';
 import { openStream, readSse, requestJson, type RawEvent } from './transport.ts';
 import type { ChatRequest, ContentPart, NormalizedChatRequest } from './types.ts';
 
@@ -42,7 +43,8 @@ function inputContent(effective: AdapterContext['effective'], content: string | 
       };
     }
     if (part.type === 'image') {
-      return { type: 'input_image', image_url: `data:${part.mediaType};base64,${part.data}` };
+      const image = imageData(part);
+      return { type: 'input_image', image_url: `data:${image.mediaType};base64,${image.data}` };
     }
     const options = videoDetailOptions(effective, part);
     return {
@@ -114,7 +116,8 @@ function convertInput(effective: AdapterContext['effective'], request: Normalize
         : message.content.map((part) => {
             if (part.type === 'text') return { type: 'input_text', text: part.text };
             if (part.type === 'image') {
-              return { type: 'input_image', image_url: `data:${part.mediaType};base64,${part.data}` };
+              const image = imageData(part);
+              return { type: 'input_image', image_url: `data:${image.mediaType};base64,${image.data}` };
             }
             throw new LLMError('UNSUPPORTED_FEATURE', 'Responses 的 function_call_output 暂不支持视频结果', {
               provider: effective.providerId,
@@ -155,13 +158,12 @@ function convertTools(effective: AdapterContext['effective'], request: ChatReque
       model: effective.id,
     });
   }
-  const tools: Record<string, unknown>[] = (request.tools ?? []).map((tool) => ({
+  const tools: Record<string, unknown>[] = (request.tools ?? []).map((tool) => mergeToolFields(effective.toolFields, {
     type: 'function',
     name: tool.name,
     ...(tool.description ? { description: tool.description } : {}),
     parameters: tool.parameters,
     ...(tool.async === true ? { async: true } : {}),
-    ...effective.toolFields,
   }));
   if (request.serverWebSearch === true) tools.push({ type: 'web_search' });
   return tools.length > 0 ? tools : undefined;
@@ -262,6 +264,12 @@ interface PendingCall {
   async?: boolean;
 }
 
+function argumentsText(value: unknown): string | undefined {
+  if (typeof value === 'string') return value;
+  if (value !== null && typeof value === 'object') return JSON.stringify(value);
+  return undefined;
+}
+
 interface TextAccumulator {
   text: string;
   itemId?: string;
@@ -293,7 +301,6 @@ interface StreamState {
   sawStreamEnd: boolean;
   finalStatus?: string;
   incompleteReason?: string;
-  textEndEmitted: boolean;
   endedTextIds: Set<string>;
 }
 
@@ -301,7 +308,7 @@ function rememberCall(
   calls: Map<string, PendingCall>,
   callIds: Map<string, string>,
   itemId: string | undefined,
-  item?: { id?: string; call_id?: string; name?: string; arguments?: string },
+  item?: { id?: string; call_id?: string; name?: string; arguments?: unknown },
   outputIndex?: number,
 ): PendingCall {
   let key = itemId ?? item?.id ?? item?.call_id ?? (outputIndex !== undefined ? `idx-${outputIndex}` : `unknown-${calls.size}`);
@@ -374,7 +381,6 @@ function finishText(emit: Emit, state: StreamState, acc: TextAccumulator, author
   if (acc.ended) return;
   acc.ended = true;
   if (acc.itemId) state.endedTextIds.add(acc.itemId);
-  state.textEndEmitted = true;
   emit({
     type: 'text_end',
     text,
@@ -400,7 +406,12 @@ function handleOutputItem(
       return;
     }
     if (outputIndex !== undefined) {
-      state.reasoningAccums.set(outputIndex, { ...(str(item.id) ? { id: str(item.id) } : {}), text: '' });
+      const previous = state.reasoningAccums.get(outputIndex);
+      state.reasoningAccums.set(outputIndex, {
+        ...(str(item.id) ? { id: str(item.id) } : previous?.id ? { id: previous.id } : {}),
+        text: previous?.text ?? '',
+        item,
+      });
     }
     return;
   }
@@ -409,8 +420,9 @@ function handleOutputItem(
     return;
   }
   if (type === 'function_call') {
-    const call = rememberCall(state.calls, state.callIds, str(item.id), item as { id?: string; call_id?: string; name?: string; arguments?: string }, outputIndex);
-    if (str(item.arguments)) call.args = str(item.arguments)!;
+    const call = rememberCall(state.calls, state.callIds, str(item.id), item as { id?: string; call_id?: string; name?: string; arguments?: unknown }, outputIndex);
+    const args = argumentsText(item.arguments);
+    if (args !== undefined) call.args = args;
     if (!done) {
       emit({
         type: 'tool_call_delta',
@@ -457,8 +469,9 @@ function handleCompleted(emit: Emit, state: StreamState, response: Record<string
     if (!item) continue;
     const type = str(item.type);
     if (type === 'function_call') {
-      const call = rememberCall(state.calls, state.callIds, str(item.id), item as { id?: string; call_id?: string; name?: string; arguments?: string });
-      if (str(item.arguments)) call.args = str(item.arguments)!;
+      const call = rememberCall(state.calls, state.callIds, str(item.id), item as { id?: string; call_id?: string; name?: string; arguments?: unknown });
+      const args = argumentsText(item.arguments);
+      if (args !== undefined) call.args = args;
     } else if (type === 'web_search_call') {
       emitWebSearch(emit, state, item);
     } else if (type === 'reasoning') {
@@ -493,12 +506,19 @@ function handleCompleted(emit: Emit, state: StreamState, response: Record<string
 }
 
 function doneReason(state: StreamState): 'end_turn' | 'tool_use' | 'max_tokens' | 'refusal' | 'error' {
-  if (state.finalStatus === 'incomplete' && state.incompleteReason === 'max_output_tokens') return 'max_tokens';
+  if (state.finalStatus === 'incomplete') {
+    if (state.incompleteReason === 'max_output_tokens') return 'max_tokens';
+    if (state.incompleteReason === 'content_filter') return 'refusal';
+    return 'error';
+  }
   if (state.finalStatus === 'failed') return 'error';
   if (state.sawRefusal) return 'refusal';
+  // No terminal event means the stream was truncated even if a tool call was
+  // already visible; do not turn a broken stream into a successful tool_use.
+  if (!state.sawStreamEnd) return 'error';
   if (state.calls.size > 0) return 'tool_use';
   if (state.finalStatus === 'completed') return 'end_turn';
-  if (state.sawStreamEnd && (state.sawText || state.texts.size > 0)) return 'end_turn';
+  if (state.sawText || state.texts.size > 0) return 'end_turn';
   return 'error';
 }
 
@@ -531,7 +551,6 @@ function emitNonStream(ctx: AdapterContext, emit: Emit, json: unknown): void {
     sawText: false,
     sawStreamEnd: true,
     finalStatus: str(root.status),
-    textEndEmitted: false,
     endedTextIds: new Set(),
   };
   const context = { provider: ctx.effective.providerId, model: ctx.effective.id };
@@ -580,7 +599,6 @@ export const responsesAdapter: Adapter = {
       sawRefusal: false,
       sawText: false,
       sawStreamEnd: false,
-      textEndEmitted: false,
       endedTextIds: new Set(),
     };
     const onEvent = (event: RawEvent): boolean => {
@@ -706,7 +724,8 @@ export const responsesAdapter: Adapter = {
           { ...(callId ? { call_id: callId } : {}), ...(str(json?.name) ? { name: str(json?.name) } : {}) },
           outputIndex,
         );
-        if (str(json?.arguments)) call.args = str(json?.arguments)!;
+        const args = argumentsText(json?.arguments);
+        if (args !== undefined) call.args = args;
         return true;
       }
       if (type === 'response.completed' || type === 'response.incomplete') {
@@ -734,14 +753,20 @@ export const responsesAdapter: Adapter = {
       emittedIds.add(call.callId);
       emitCall(emit, call, { provider: effective.providerId, model: effective.id });
     }
-    // 端点只给 delta、没有 message item 收尾时，仍给出一条权威 text_end（OWC 落盘 textSignature 用）。
-    if (!state.textEndEmitted && state.sawText) {
-      const aggregate = [...state.texts.values()].map((acc) => acc.text).join('');
-      if (aggregate) emit({ type: 'text_end', text: aggregate });
+    // 端点只给 delta、没有 message item 收尾时，仍按每个 accumulator 发出
+    // 权威 text_end，保留 itemId/phase 供 OWC 精确回放。
+    for (const acc of state.texts.values()) {
+      if (!acc.ended && acc.text) finishText(emit, state, acc, acc.text);
     }
-    // 端点只给 reasoning delta、缺 output_item.done 时，仍把已累积的思维链收尾。
+    // 端点只给 reasoning delta、缺 output_item.done 时，仍用累积的 item/id
+    // 收尾，避免丢失 signature/encrypted 等回放元数据。
     for (const acc of state.reasoningAccums.values()) {
-      if (acc.text) emit({ type: 'thinking_end', text: acc.text });
+      if (!acc.text && !acc.item) continue;
+      const item = acc.item ?? {
+        type: 'reasoning',
+        ...(acc.id ? { id: acc.id } : {}),
+      };
+      finishReasoning(emit, state, item, acc.text);
     }
     if (state.usage.seen) emit({ type: 'usage', ...state.usage });
     else emit({ type: 'usage', ...EMPTY_USAGE });

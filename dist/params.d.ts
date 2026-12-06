@@ -7,6 +7,14 @@ export declare const CORE_BODY_KEYS: string[];
  * such as role/content/parts/type/call_id. Unknown fields still pass through.
  */
 export declare function mergeMessageFields(fields: Record<string, unknown>, core?: Record<string, unknown>): Record<string, unknown>;
+export declare function isToolCoreKey(key: string): boolean;
+export declare function mergeToolFields(fields: Record<string, unknown>, core?: Record<string, unknown>): Record<string, unknown>;
+/**
+ * Field mappings are an escape hatch for vendor renames, not a way to replace
+ * wire-owned fields. Returning a reason lets ConfigState surface a config-time
+ * error instead of corrupting the request body at runtime.
+ */
+export declare function fieldMappingError(field: string, target: string | undefined, interfaceType?: string): string | undefined;
 export declare function isPresent(value: unknown): boolean;
 export declare function resolveApiKey(effective: EffectiveModel, env: Record<string, string | undefined> | undefined): string | undefined;
 export declare function buildHeaders(effective: EffectiveModel, apiKey: string | undefined, extraHeaders?: Record<string, string>): Record<string, string>;

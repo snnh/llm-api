@@ -13,6 +13,7 @@ export declare class LLMError extends Error {
     readonly model?: string;
     readonly retryAfterMs?: number;
     constructor(code: ErrorCode, message: string, options?: LLMErrorOptions);
+    toJSON(): Record<string, unknown>;
 }
 export declare function isLLMError(value: unknown): value is LLMError;
 //# sourceMappingURL=errors.d.ts.map

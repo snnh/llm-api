@@ -3,6 +3,7 @@ import {
   EMPTY_USAGE,
   transportSpec,
   errorEnvelope,
+  imageData,
   joinUrl,
   num,
   obj,
@@ -14,7 +15,7 @@ import {
   type AdapterContext,
   type Emit,
 } from './adapter.ts';
-import { buildHeaders, isPresent, maxTokensValue, mergeBody, mergeMessageFields, resolveApiKey } from './params.ts';
+import { buildHeaders, isPresent, maxTokensValue, mergeBody, mergeMessageFields, mergeToolFields, resolveApiKey } from './params.ts';
 import { openStream, readSse, requestJson, type RawEvent } from './transport.ts';
 import type { ChatRequest, ContentPart, NormalizedChatRequest, Usage } from './types.ts';
 
@@ -65,7 +66,8 @@ function contentParts(effective: AdapterContext['effective'], content: string | 
       return { text: part.text, ...(part.signature ? { thoughtSignature: part.signature } : {}) };
     }
     if (part.type === 'image') {
-      return { inlineData: { mimeType: part.mediaType, data: part.data } };
+      const image = imageData(part);
+      return { inlineData: { mimeType: image.mediaType, data: image.data } };
     }
     return videoPart(effective, part);
   });
@@ -218,11 +220,10 @@ function declarations(effective: AdapterContext['effective'], request: ChatReque
       model: effective.id,
     });
   }
-  return request.tools.map((tool) => ({
+  return request.tools.map((tool) => mergeToolFields(effective.toolFields, {
     name: tool.name,
     description: tool.description ?? '',
     parameters: tool.parameters,
-    ...effective.toolFields,
   }));
 }
 

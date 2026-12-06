@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import http from 'node:http';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { startMock } from './helpers/mock.mjs';
@@ -70,7 +70,7 @@ test('web API exposes state without schema and rejects cross-origin requests', a
   const configPath = path.join(dir, 'config.json');
   writeFileSync(configPath, JSON.stringify({
     version: 1,
-    providers: [{ id: 'mock', interfaceType: 'openai-chat-completions', baseUrl: 'http://127.0.0.1:1' }],
+    providers: [{ id: 'mock', interfaceType: 'openai-chat-completions', baseUrl: 'http://user:pass@127.0.0.1:1/v1?access_token=sk-web-secret' }],
     families: [{ id: 'default', match: ['m-'], provider: 'mock' }],
   }));
 
@@ -87,6 +87,12 @@ test('web API exposes state without schema and rejects cross-origin requests', a
   assert.equal('schema' in state, false);
   assert.ok(Array.isArray(state.models));
   assert.ok(Array.isArray(state.providers));
+  assert.equal(JSON.stringify(state).includes('sk-web-secret'), false);
+  assert.equal(JSON.stringify(state).includes('user:pass'), false);
+  assert.equal(state.providers[0].baseUrl.includes('sk-web-secret'), false);
+  const modelUtils = await fetch(`${base}/model-utils.js`);
+  assert.equal(modelUtils.status, 200);
+  assert.match(await modelUtils.text(), /modelIdFor/);
 
   const cross = await fetch(`${base}/api/validate`, {
     method: 'POST',
@@ -110,6 +116,13 @@ test('web API exposes state without schema and rejects cross-origin requests', a
   assert.equal(same.status, 200);
   const result = await same.json();
   assert.ok(Array.isArray(result.diagnostics));
+
+  const emptyPrompt = await fetch(`${base}/api/chat`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', origin: base },
+    body: JSON.stringify({ model: 'mock', prompt: '   ' }),
+  });
+  assert.equal(emptyPrompt.status, 400);
 
   const next = {
     version: 1,
@@ -411,4 +424,34 @@ test('web chat aborts the upstream stream when the browser disconnects', async (
   } finally {
     clearTimeout(timeout);
   }
+});
+
+test('web save rolls the in-memory config back when disk write fails', async (t) => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'llm-api-web-rollback-'));
+  const configPath = path.join(dir, 'config.json');
+  const previous = {
+    version: 1,
+    providers: [{ id: 'mock', interfaceType: 'openai-chat-completions', baseUrl: 'http://127.0.0.1:1' }],
+    families: [{ id: 'default', match: ['m-'], provider: 'mock' }],
+  };
+  writeFileSync(configPath, JSON.stringify(previous));
+  const { child, ready } = startServer(configPath);
+  t.after(() => child.kill());
+  const base = await ready;
+
+  unlinkSync(configPath);
+  mkdirSync(configPath);
+  const next = {
+    ...previous,
+    providers: [{ id: 'mock', interfaceType: 'openai-chat-completions', baseUrl: 'http://127.0.0.1:2' }],
+  };
+  const save = await fetch(`${base}/api/save`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', origin: base },
+    body: JSON.stringify({ config: next }),
+  });
+  assert.equal(save.status, 500);
+
+  const state = await (await fetch(`${base}/api/state`)).json();
+  assert.equal(state.config.providers[0].baseUrl, 'http://127.0.0.1:1');
 });

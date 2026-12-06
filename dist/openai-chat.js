@@ -1,6 +1,6 @@
 import { LLMError } from "./errors.js";
-import { EMPTY_USAGE, transportSpec, joinUrl, mapStopReason, num, obj, str, errorEnvelope, videoDetailOptions, videoUrl, readNonSseJson, systemText, } from "./adapter.js";
-import { applyThinking, buildHeaders, maxTokensField, maxTokensValue, mergeBody, mergeMessageFields, resolveApiKey, samplingBody } from "./params.js";
+import { EMPTY_USAGE, transportSpec, joinUrl, mapStopReason, num, obj, str, errorEnvelope, imageData, videoDetailOptions, videoUrl, readNonSseJson, systemText, } from "./adapter.js";
+import { applyThinking, buildHeaders, maxTokensField, maxTokensValue, mergeBody, mergeMessageFields, mergeToolFields, resolveApiKey, samplingBody } from "./params.js";
 import { openStream, readSse, requestJson } from "./transport.js";
 function convertContent(effective, content) {
     if (typeof content === 'string')
@@ -9,7 +9,8 @@ function convertContent(effective, content) {
         if (part.type === 'text')
             return { type: 'text', text: part.text };
         if (part.type === 'image') {
-            return { type: 'image_url', image_url: { url: `data:${part.mediaType};base64,${part.data}` } };
+            const image = imageData(part);
+            return { type: 'image_url', image_url: { url: `data:${image.mediaType};base64,${image.data}` } };
         }
         return { type: 'video_url', video_url: { url: videoUrl(part), ...videoDetailOptions(effective, part) } };
     });
@@ -70,20 +71,20 @@ function convertTools(effective, request) {
         });
     }
     const deferred = new Set(request.deferredTools ?? []);
-    if (!effective.force && deferred.size > 0 && !effective.capabilities.deferLoading) {
+    const wantsDeferred = deferred.size > 0 || request.tools.some((tool) => tool.deferLoading === true);
+    if (!effective.force && wantsDeferred && !effective.capabilities.deferLoading) {
         throw new LLMError('INVALID_REQUEST', `模型 ${effective.id} 未声明 deferLoading，不能推迟加载工具`, {
             provider: effective.providerId,
             model: effective.id,
         });
     }
-    return request.tools.map((tool) => ({
+    return request.tools.map((tool) => mergeToolFields(effective.toolFields, {
         type: 'function',
         function: {
             name: tool.name,
             ...(tool.description ? { description: tool.description } : {}),
             parameters: tool.parameters,
         },
-        ...effective.toolFields,
         ...(deferred.has(tool.name) || tool.deferLoading ? { defer_loading: true } : {}),
     }));
 }

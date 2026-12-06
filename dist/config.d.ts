@@ -92,8 +92,8 @@ export declare const llmConfigSchema: z.ZodObject<{
         errors: z.ZodOptional<z.ZodRecord<z.ZodString, z.ZodString>>;
         compat: z.ZodOptional<z.ZodObject<{
             systemPrompt: z.ZodOptional<z.ZodEnum<{
-                field: "field";
                 message: "message";
+                field: "field";
             }>>;
             maxTokensField: z.ZodOptional<z.ZodString>;
             omitMaxTokens: z.ZodOptional<z.ZodBoolean>;
@@ -163,8 +163,8 @@ export declare const llmConfigSchema: z.ZodObject<{
         fieldMap: z.ZodOptional<z.ZodRecord<z.ZodString, z.ZodNullable<z.ZodString>>>;
         compat: z.ZodOptional<z.ZodObject<{
             systemPrompt: z.ZodOptional<z.ZodEnum<{
-                field: "field";
                 message: "message";
+                field: "field";
             }>>;
             maxTokensField: z.ZodOptional<z.ZodString>;
             omitMaxTokens: z.ZodOptional<z.ZodBoolean>;
@@ -237,8 +237,8 @@ export declare const llmConfigSchema: z.ZodObject<{
         fieldMap: z.ZodOptional<z.ZodRecord<z.ZodString, z.ZodNullable<z.ZodString>>>;
         compat: z.ZodOptional<z.ZodObject<{
             systemPrompt: z.ZodOptional<z.ZodEnum<{
-                field: "field";
                 message: "message";
+                field: "field";
             }>>;
             maxTokensField: z.ZodOptional<z.ZodString>;
             omitMaxTokens: z.ZodOptional<z.ZodBoolean>;
@@ -325,6 +325,8 @@ export declare class ConfigState {
     providers(): ProviderConfig[];
     providerViews(): ProviderView[];
     private familyIndex;
+    private modelProviderId;
+    private declaredFor;
     private singleProvider;
     /** Provider-level effective config for endpoint discovery, independent of any model entry. */
     providerEffective(providerId: string): EffectiveModel;

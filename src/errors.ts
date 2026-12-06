@@ -34,6 +34,18 @@ export class LLMError extends Error {
     if (options.model !== undefined) this.model = options.model;
     if (options.retryAfterMs !== undefined) this.retryAfterMs = options.retryAfterMs;
   }
+
+  toJSON(): Record<string, unknown> {
+    return {
+      name: this.name,
+      code: this.code,
+      message: this.message,
+      ...(this.status !== undefined ? { status: this.status } : {}),
+      ...(this.provider !== undefined ? { provider: this.provider } : {}),
+      ...(this.model !== undefined ? { model: this.model } : {}),
+      ...(this.retryAfterMs !== undefined ? { retryAfterMs: this.retryAfterMs } : {}),
+    };
+  }
 }
 
 export function isLLMError(value: unknown): value is LLMError {

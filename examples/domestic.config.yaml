@@ -10,6 +10,7 @@ providers:
   - id: zhipu
     interfaceType: anthropic-messages
     baseUrl: https://open.bigmodel.cn/api/anthropic
+    path: /v1/messages
     apiKeyEnv: ZHIPU_API_KEY
     caching: auto
   - id: qwen

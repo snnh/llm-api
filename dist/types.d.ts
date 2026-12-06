@@ -437,6 +437,7 @@ export interface ProviderView {
     id: string;
     displayName?: string;
     interfaceType: InterfaceType;
+    /** Redacted URL: userinfo and secret query values are masked. */
     baseUrl?: string;
     /** Disabled entries stay visible so they can be repaired; this alone is not a config error. */
     enabled: boolean;
@@ -456,6 +457,8 @@ export interface CreateOptions {
     fetch?: typeof fetch;
     /** Unknown fields become errors instead of warnings. */
     strict?: boolean;
+    /** Throw INVALID_CONFIG when the initial configuration has any error diagnostic. */
+    validateOnCreate?: boolean;
     /** File the config was loaded from; `save()` writes back to it. */
     source?: string;
 }
