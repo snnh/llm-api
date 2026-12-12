@@ -1,5 +1,7 @@
 # 配置指南与能力校验
 
+[简体中文](./configuration.md) | [English](./en/configuration.md)
+
 `@snnh/llm-api` 采用**三层配置模型**，将厂商端点、模型家族规则和单模型差异完全留在 JSON/YAML 配置中，调用代码保持零厂商耦合。
 
 - 返回首页：[README.md](../README.md)

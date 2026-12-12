@@ -1,5 +1,7 @@
 # @snnh/llm-api
 
+[简体中文](./README.md) | [English](./README.en.md)
+
 [![npm version](https://img.shields.io/npm/v/@snnh/llm-api)](https://www.npmjs.com/package/@snnh/llm-api)
 [![node version](https://img.shields.io/node/v/@snnh/llm-api)](https://nodejs.org/)
 [![license](https://img.shields.io/npm/l/@snnh/llm-api)](./LICENSE)

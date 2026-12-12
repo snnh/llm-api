@@ -1,5 +1,7 @@
 # API 参考
 
+[简体中文](./api-reference.md) | [English](./en/api-reference.md)
+
 本页覆盖 `@snnh/llm-api` 的主要公开导出、调用接口、流式事件、错误码与动态配置管理 API。完整类型定义见 [`src/types.ts`](../src/types.ts) 与 [`src/errors.ts`](../src/errors.ts)。
 
 - 返回首页：[README.md](../README.md)

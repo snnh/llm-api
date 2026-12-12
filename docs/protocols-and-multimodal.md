@@ -1,5 +1,7 @@
 # 协议特性与多模态输入
 
+[简体中文](./protocols-and-multimodal.md) | [English](./en/protocols-and-multimodal.md)
+
 本库内置四类原生协议适配器，不引入任何厂商 SDK，所有协议细节封装在对应适配器中。
 
 - 返回首页：[README.md](../README.md)

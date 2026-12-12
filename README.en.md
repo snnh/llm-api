@@ -1,0 +1,198 @@
+# @snnh/llm-api
+
+[简体中文](./README.md) | [English](./README.en.md)
+
+[![npm version](https://img.shields.io/npm/v/@snnh/llm-api)](https://www.npmjs.com/package/@snnh/llm-api)
+[![node version](https://img.shields.io/node/v/@snnh/llm-api)](https://nodejs.org/)
+[![license](https://img.shields.io/npm/l/@snnh/llm-api)](./LICENSE)
+
+**A config-driven, lightweight LLM client: providers and models live in configuration, not code.**
+
+It is designed as a **calling layer** to replace LiteLLM / pi-ai, not a proxy gateway. Adding a model means changing configuration; adding another vendor on the same protocol means adding one `provider` entry. Application code stays untouched.
+
+- **Three configuration layers**: `providers` (endpoint/protocol/credentials) → `families` (model-family fallback) → `models` (per-model patches)
+- **Four native wires**: OpenAI Chat Completions, Anthropic Messages, OpenAI Responses, Google Gemini `generateContent`
+- **Unified interface and multimodality**: `chat()` / `chatStream()` (streaming tool calls, thinking replay, image/audio/video input, normalized usage), plus configurable `embed()` / `rerank()` / `image()`
+- **Hot reload and config governance**: built-in `schema` / `describe` / `validate` / `apply` / `save` / `onConfigChange` / `discover` / `refresh` / `concurrency`
+- **Parameter restraint**: fields that are not supplied, not declared, or not required are never sent; the library never invents upstream defaults
+
+> **Explicit non-goals**: no HTTP gateway, built-in production UI, fallback/load balancing, budget control, or virtual keys; **no pricing** (no pricing fields or cost-estimation API).
+> See [CHANGELOG.md](./CHANGELOG.md) for release history.
+
+---
+
+## Documentation
+
+| Guide | Contents |
+|---|---|
+| [Configuration & capability validation](./docs/en/configuration.md) | Three-layer merge and addressing, auth and `compat`, global `defaults`, parameter restraint, `capabilities` and `force` |
+| [Protocols & multimodality](./docs/en/protocols-and-multimodal.md) | Protocol-specific features (Responses `reasoningMode` / `serviceTier` / caching, Anthropic dynamic tools, Gemini signature replay), audio/video/image input, request-field ownership matrix |
+| [API reference](./docs/en/api-reference.md) | Instantiation options, chat and multi-turn tool calls, 11 unified stream events, structured error codes and truncation, dynamic config/discovery/concurrency, `embed`/`rerank`/`image`, Web console |
+| [Built-in presets & dialect matrix](./docs/en/presets.md) | How to load the mainstream preset (21 endpoints / 40 families / 30 models), Chinese-vendor dialect matrix, vendor notes |
+
+---
+
+## Installation
+
+Requires **Node.js >= 24** (pure ESM).
+
+```bash
+npm install @snnh/llm-api
+# Install the optional peer dependency if you use YAML config files:
+npm install yaml
+```
+
+> - `yaml` is unnecessary for JSON-only configuration; `loadConfig()` / `save()` load it on demand when reading or writing `.yaml` / `.yml`.
+> - Build output is shipped in `dist/`, so git dependencies and `npm ci --ignore-scripts` are also supported.
+
+---
+
+## Quick start
+
+### 1. Write a configuration file (`llm-api.config.yaml`)
+
+```yaml
+version: 1
+providers:
+  - id: deepseek
+    interfaceType: openai-chat-completions
+    baseUrl: https://api.deepseek.com/v1
+    apiKeyEnv: DEEPSEEK_API_KEY
+    includeUsage: true
+
+families:
+  - id: deepseek
+    match: ['deepseek-']
+    provider: deepseek
+    contextWindow: 1000000
+    capabilities:
+      tools: true
+      thinkingStyle: thinking
+```
+
+### 2. Chat and streaming
+
+```ts
+import { createLLM, loadConfig } from '@snnh/llm-api';
+
+const config = loadConfig('llm-api.config.yaml');
+const llm = createLLM(config, {
+  source: 'llm-api.config.yaml',
+  // validateOnCreate: true, // recommended in production: fail fast on initial error diagnostics
+});
+
+// Non-streaming chat
+const result = await llm.chat({
+  model: 'deepseek-reasoner', // or 'deepseek/deepseek-chat'
+  system: 'You are a concise assistant.',
+  messages: [{ role: 'user', content: 'Hello' }],
+});
+console.log(result.text);
+
+// Streaming chat (breaking/returning early aborts the upstream request)
+for await (const event of llm.chatStream({
+  model: 'deepseek-reasoner',
+  messages: [{ role: 'user', content: 'Tell me a joke' }],
+})) {
+  if (event.type === 'text_delta') process.stdout.write(event.text);
+}
+```
+
+### 3. Tool calls and error handling
+
+```ts
+import { isLLMError } from '@snnh/llm-api';
+
+try {
+  const first = await llm.chat({
+    model: 'deepseek-chat',
+    messages: [{ role: 'user', content: 'What is the weather in Shanghai?' }],
+    tools: [
+      {
+        name: 'get_weather',
+        description: 'Get the weather for a city',
+        parameters: { type: 'object', properties: { city: { type: 'string' } }, required: ['city'] },
+      },
+    ],
+  });
+
+  if (first.toolCalls.length > 0) {
+    const call = first.toolCalls[0]!;
+    const final = await llm.chat({
+      model: 'deepseek-chat',
+      messages: [
+        { role: 'user', content: 'What is the weather in Shanghai?' },
+        { role: 'assistant', content: first.text, toolCalls: first.toolCalls },
+        { role: 'tool', toolCallId: call.id, name: call.name, content: '{"tempC":21,"weather":"cloudy"}' },
+      ],
+    });
+    console.log(final.text);
+  }
+} catch (err) {
+  if (isLLMError(err)) {
+    // Branch on err.code / err.reason in production; never match on message text.
+    console.error(err.code, err.reason, err.retryAfterMs);
+  }
+}
+```
+
+### 4. Use the built-in mainstream preset
+
+The shipped [`presets/mainstream-2026-12.config.yaml`](./presets/mainstream-2026-12.config.yaml) works out of the box and contains **21 endpoints, 40 families, and 30 model entries** (verified on 2026-12-12):
+
+```ts
+import { fileURLToPath } from 'node:url';
+import { createLLM, loadConfig } from '@snnh/llm-api';
+
+// With an npm install, resolve the subpath export (independent of the current working directory):
+const presetPath = fileURLToPath(
+  import.meta.resolve('@snnh/llm-api/presets/mainstream-2026-12.config.yaml'),
+);
+// Inside the repository you can also use: 'presets/mainstream-2026-12.config.yaml'
+
+const llm = createLLM(loadConfig(presetPath));
+
+await llm.chat({
+  model: 'claude-opus-5-5',
+  messages: [{ role: 'user', content: 'Hello' }],
+});
+```
+
+---
+
+## Support matrix
+
+| Capability / interface | Status | Highlights |
+|---|---|---|
+| `openai-chat-completions` | ✅ | Streaming/non-streaming, tools, usage, thinking, `reasoning_content`, `includeUsage`, audio/video input, `service_tier`, `deferLoading` |
+| `anthropic-messages` | ✅ | Streaming/non-streaming, tools, thinking signatures and multi-block `redacted_thinking` replay, trailing system/tool/effort updates, explicit/auto caching, video input (MiniMax), `deferLoading` |
+| `openai-responses` | ✅ | Non-streaming + SSE, `function_call`, async tools, `configurationUpdates`, `promptCacheOptions` / `promptCacheKey` / explicit breakpoints, encrypted and plain-text reasoning replay, Pro mode, `service_tier`, audio/video input, `serverWebSearch` |
+| `gemini-generate-content` | ✅ | Native streaming/non-streaming, `contents/parts`, `systemInstruction`, function calling, `thinkingConfig`, usage, thought-signature replay, audio/video input, `discover()` |
+| Audio input | ✅ | Responses `input_audio` (fileId / audio_url / PCM), Chat `input_audio` (inline wav/mp3), Gemini `inlineData` / `fileData`; Anthropic rejects explicitly |
+| Video and image input | ✅ | Video: Chat `video_url`, Responses `input_video`, Anthropic `video`, Gemini `inlineData`/`fileData` (user messages only); images accept base64 / `data:` URLs |
+| `embed` / `rerank` / `image` | ✅ | Configurable endpoint `path` / `readPath`; embeddings sorted by `index` with completeness checks |
+| Config governance & discovery | ✅ | `schema` / `describe` / `validate` / `apply` / `save` / `onConfigChange`, `discover()` / `refresh()`, per-provider `maxConcurrent` queueing and stats |
+
+---
+
+## Web console & local development
+
+The repository includes a zero-build local Web console ([`examples/web/server.mjs`](./examples/web/server.mjs)) for config editing with redacted write-back, model discovery management, and streaming chat debugging (security and transactional guarantees are documented in the [API reference](./docs/en/api-reference.md#web-console)):
+
+```bash
+pnpm install
+pnpm build                              # tsc -> dist (with source and declaration maps)
+pnpm typecheck                          # type-check only
+pnpm test                               # run 228 local mock contract tests (node:test)
+node --test tests/dialects.test.mjs     # run only the Chinese-vendor dialect matrix tests
+
+# Start the local Web console (defaults to http://127.0.0.1:8788)
+pnpm web
+
+# Run the basic streaming example
+export DEEPSEEK_API_KEY=...
+pnpm example
+
+# Verify the published npm registry version and tags
+pnpm verify:registry
+```

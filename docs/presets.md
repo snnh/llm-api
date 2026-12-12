@@ -1,5 +1,7 @@
 # 内置主流 Preset 与方言矩阵
 
+[简体中文](./presets.md) | [English](./en/presets.md)
+
 本库提供开箱即用的主流厂商配置 [`presets/mainstream-2026-12.config.yaml`](../presets/mainstream-2026-12.config.yaml)（**21 个端点 / 40 个家族 / 30 个模型条目**，2026-12-12 核对），以及国内模型方言精简示例 [`examples/domestic.config.yaml`](../examples/domestic.config.yaml)。
 
 - 返回首页：[README.md](../README.md)

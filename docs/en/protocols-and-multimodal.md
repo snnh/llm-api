@@ -1,0 +1,300 @@
+# Protocol features & multimodal input
+
+The library ships four native protocol adapters, with no vendor SDKs; all protocol details are encapsulated in the corresponding adapter.
+
+- Back to home: [README.en.md](../../README.en.md)
+- Related guides: [Configuration](./configuration.md) · [API reference](./api-reference.md) · [Built-in presets](./presets.md)
+
+---
+
+## Contents
+
+- [OpenAI Chat Completions](#openai-chat-completions)
+- [OpenAI Responses](#openai-responses)
+- [Anthropic Messages](#anthropic-messages)
+- [Google Gemini native protocol](#google-gemini-native-protocol)
+- [Multimodal input: audio](#multimodal-input-audio)
+- [Multimodal input: video and images](#multimodal-input-video-and-images)
+- [Request field ownership matrix](#request-field-ownership-matrix)
+
+---
+
+## OpenAI Chat Completions
+
+Wire: `openai-chat-completions`
+
+- **Thinking dialects**: `capabilities.thinkingStyle` selects the wire format:
+  - `thinking` → `thinking: { type: 'enabled' | 'disabled' }` plus optional `reasoning_effort`
+  - `enable_thinking` → top-level `enable_thinking: true | false`
+  - `effort_only` → top-level `reasoning_effort`
+  - `fixed` → `thinking: { type: 'enabled' }` plus optional `reasoning_effort`
+- **Reasoning replay**: when `capabilities.reasoningContent: true` is declared, multi-turn calls automatically write the assistant's `reasoning.text` back to `reasoning_content` (rename it with `fieldMap.reasoningContent` if needed).
+- **Streaming usage**: `stream_options: { include_usage: true }` is sent only when the provider sets `includeUsage: true`.
+- **Service tier**: `serviceTier` → `service_tier` (requires a model declaration in `capabilities.serviceTiers`); the actual tier is returned in `ChatResult.serviceTier` / `done.serviceTier`.
+- **Dynamic tool loading**: `deferredTools` / per-tool `deferLoading` are supported (requires `capabilities.deferLoading: true`).
+
+---
+
+## OpenAI Responses
+
+Wire: `openai-responses`
+
+### Change reasoning depth mid-conversation (`configurationUpdates`)
+
+A `configuration_update` item is inserted automatically before the latest user input, without rewriting the prefix or request-level `reasoning.effort`:
+
+```ts
+await llm.chat({
+  model: 'gpt-6.2-astra',
+  messages: [{ role: 'user', content: 'Continue analyzing the failure modes.' }],
+  configurationUpdates: [{ reasoning: { effort: 'high' } }],
+});
+```
+
+### Reasoning mode and service tier (`reasoningMode` / `serviceTier`)
+
+`reasoningMode` (`'standard' | 'pro'`) maps to `reasoning.mode`; `serviceTier` maps to `service_tier`. Both are gated by model `capabilities`, and `reasoningMode` is independent of `effort`, so both can be sent together:
+
+```ts
+const res = await llm.chat({
+  model: 'gpt-6.2-sol',
+  messages: [{ role: 'user', content: 'Review this migration plan.' }],
+  reasoningMode: 'pro',
+  effort: 'medium',
+  serviceTier: 'fast', // fast / priority / ultrafast / custom
+});
+
+console.log(res.serviceTier); // actual upstream tier (reveals Fast downgraded to default)
+```
+
+### Prompt cache control (GPT-5.6+)
+
+`promptCacheOptions`, `promptCacheKey`, and text/audio block-level `promptCacheBreakpoint` control cache lifetime (`ttl` accepts only `'30m'` / `'12h'`; `prewarm: true` writes the cache without generating output):
+
+```ts
+await llm.chat({
+  model: 'gpt-6.2-astra',
+  messages: [
+    {
+      role: 'user',
+      content: [
+        {
+          type: 'text',
+          text: 'Stable prefix',
+          promptCacheBreakpoint: { mode: 'explicit', ttl: '12h' },
+        },
+      ],
+    },
+  ],
+  promptCacheOptions: { mode: 'explicit', ttl: '30m' },
+  promptCacheKey: 'tenant:42',
+});
+```
+
+### Encrypted reasoning replay, async tools, and server-side search
+
+- **Multi-item reasoning replay**: when `responsesEncryptedReplay: true` is declared, `include: ['reasoning.encrypted_content']` is sent automatically. Complete reasoning items are preserved in `thinking.item` (multiple items, in output order, in `thinking.items`); passing them back through `assistant.reasoning` replays them before the text/tool calls in their original order.
+- **DeepSeek Responses wire**: stateless and does not support `configurationUpdates`; use request-level `effort` for reasoning depth and replay plain-text reasoning (`capabilities.reasoningContent: true`).
+- **Async tools and built-in search**: declare a tool with `async: true` to enable asynchronous calls; setting `serverWebSearch: true` appends `{"type":"web_search"}` to `tools` and emits `server_tool` and `web_search_call` stream events.
+
+> **Structural constraints**: Responses has no direct `stop` / `seed` / `topK` / `thinking` fields; supplying them is rejected structurally (use `extra` to pass them through). `maxTokens < 16` throws `INVALID_REQUEST` instead of being silently rewritten. `deferredTools` / `deferLoading` are not supported.
+
+---
+
+## Anthropic Messages
+
+Wire: `anthropic-messages`
+
+### Update tools and thinking effort during a conversation
+
+Insert `role: 'system'` messages carrying `toolChanges` / `outputConfig` into `messages`. The adapter automatically adds the `mid-conversation-tool-changes-2026-07-01` and `mid-conversation-output-config-2026-07-01` beta headers (ordinary `role: 'system'` text uses the stable capability without betas):
+
+```ts
+await llm.chat({
+  model: 'deepseek-flash-anthropic',
+  messages: [
+    { role: 'user', content: 'Check the weather, then query the database.' },
+    {
+      role: 'system',
+      content: 'From now on, use only the database tool.',
+      toolChanges: { remove: ['get_weather'], add: ['db_query'] },
+      outputConfig: { effort: 'low' },
+    },
+    { role: 'assistant', content: 'Understood.' },
+  ],
+  // Tools referenced by toolChanges must be declared in tools first
+  tools: [
+    { name: 'get_weather', parameters: { type: 'object' } },
+    { name: 'db_query', parameters: { type: 'object' } },
+  ],
+});
+```
+
+### Multi-block thinking replay and cache breakpoints
+
+- **Multi-block thinking replay**: multiple `thinking` / `redacted_thinking` blocks (including empty `thinking` + `signature`) are preserved in order in `Thinking.blocks` and replayed verbatim. (Note: `Message.reasoning` remains an aggregate; the original interleaving of reasoning with text/tools is not preserved yet.)
+- **Explicit cache breakpoints**: with `caching: 'explicit'`, `cacheBreakpoints` mark `cache_control: { type: 'ephemeral' }` by message `id`; more than 4 breakpoints is an error, not a silent truncation.
+- **Strict tool pairing**: by default, assistant `toolCalls` must be followed immediately by matching `tool` results, otherwise `INVALID_REQUEST` is thrown. Set `compat.toolPairing: 'drop'` or per-request `toolPairing: 'drop'` for lenient dropping.
+
+---
+
+## Google Gemini native protocol
+
+Wire: `gemini-generate-content`
+
+Talks directly to native `generateContent` / `streamGenerateContent?alt=sse` (not the OpenAI compatibility layer):
+
+```yaml
+providers:
+  - id: google-native
+    interfaceType: gemini-generate-content
+    baseUrl: https://generativelanguage.googleapis.com/v1beta
+    apiKeyEnv: GEMINI_API_KEY
+```
+
+```ts
+await llm.chat({
+  model: 'gemini-4-argon-native',
+  system: 'You are a concise assistant.',
+  messages: [{ role: 'user', content: 'Hello' }],
+  effort: 'high',
+});
+```
+
+### Thought-signature replay for multi-turn tools (Gemini 3+)
+
+The library preserves `ToolCall.signature`, `ToolCall.providerId` (the `functionCall.id`), and `ChatResult.textSignature`. Put them back into the assistant message unchanged on the next turn to pass signature validation:
+
+```ts
+const result = await llm.chat({ model: 'gemini-4-argon-native', messages });
+const call = result.toolCalls[0];
+if (!call) throw new Error('No tool call');
+
+await llm.chat({
+  model: 'gemini-4-argon-native',
+  messages: [
+    { role: 'user', content: 'Check the weather' },
+    {
+      role: 'assistant',
+      content: result.text
+        ? [{ type: 'text', text: result.text, ...(result.textSignature ? { signature: result.textSignature } : {}) }]
+        : [],
+      toolCalls: result.toolCalls, // includes signature and providerId automatically
+    },
+    { role: 'tool', toolCallId: call.id, name: call.name, content: '{"ok":true}' },
+  ],
+});
+```
+
+### Mapping details and boundaries
+
+- **Messages and system instructions**: `messages` → `contents` (`assistant` → `model`, consecutive same-role entries merged); top-level `system`, `role: 'system'`, and `systemSuffix` → `systemInstruction.parts` (`compat.systemPrompt: 'message'` folds them into the first user message); `toolChanges` / `outputConfig` are not supported.
+- **Tool calls**: `tools` → `tools[0].functionDeclarations` (a missing `description` is filled with an empty string); `tool` messages → `functionResponse` (content must be text or a parseable JSON object); `deferredTools` and `async: true` are not supported.
+- **Generation and thinking parameters**: `maxTokens` → `maxOutputTokens`; `topP` / `topK` / `stop` / `seed` / `jsonMode` → corresponding `generationConfig` fields. `thinkingStyle` values `thinking` / `extended` / `fixed` map to `thinkingConfig.thinkingBudget`; `effort_only` / `adaptive` map to `thinkingLevel`. Extra fields can be merged through `extraBody.generationConfig` / `extra.generationConfig`.
+- **Route templates**: custom gateways can use `{model}` and `{method}` placeholders in `provider.path` (default `/models/{model}:{method}`).
+- **Known boundaries**: native endpoints cache automatically (`caching: explicit` / `cacheBreakpoints` do not apply); non-text output parts, built-in tools (`googleSearch` / `codeExecution` / `serverWebSearch`), and `streamFunctionCallArguments` are not mapped yet; `candidateCount > 1` uses only the first candidate; use `rawBody` for a fully custom request body.
+
+---
+
+## Multimodal input: audio
+
+The unified audio content block supports file IDs, inline base64, and file URIs (validated and mapped per wire):
+
+```ts
+type AudioPart =
+  | { type: 'audio'; fileId: string; promptCacheBreakpoint?: PromptCacheBreakpoint }
+  | { type: 'audio'; data: string; mediaType: string; sampleRate?: number; promptCacheBreakpoint?: PromptCacheBreakpoint }
+  | { type: 'audio'; url: string; mediaType?: string; promptCacheBreakpoint?: PromptCacheBreakpoint };
+```
+
+```ts
+await llm.chat({
+  model: 'gpt-6.3-astra',
+  messages: [{
+    role: 'user',
+    content: [
+      { type: 'audio', fileId: 'file-abc123' },
+      { type: 'text', text: 'What happened in this recording?' },
+    ],
+  }],
+});
+```
+
+### Audio behavior by protocol
+
+| Protocol | Supported sources | Wire mapping and constraints |
+|---|---|---|
+| `openai-responses` | `fileId`, `data + mediaType`, `url` | `fileId` → `input_audio.file_id`; `data` → `audio_url` (base64 data URL); `url` → `audio_url`. `audio/pcm` **requires** `sampleRate` (8,000–48,000) and maps to `format: { type: 'audio/pcm', sample_rate }`; other formats omit `format`. Block-level `promptCacheBreakpoint` is supported |
+| `openai-chat-completions` | Inline `data + mediaType` only | Maps to `input_audio: { data, format }`; only `audio/wav` or `audio/mpeg` (mp3) are accepted; `fileId` / `url` are rejected. The library does not add `modalities` automatically; use `extra: { modalities: ['text', 'audio'] }` when needed |
+| `gemini-generate-content` | `data + mediaType`, `url` | `data` or a base64 `data:` URL → `inlineData`; a file URI / public URL → `fileData` (requires `mediaType`); `fileId` is not supported. Gemini's OpenAI-compatible endpoint does not declare audio |
+| `anthropic-messages` | Not supported | No official audio block; declaring it in configuration or sending it in a request fails explicitly (`UNSUPPORTED_FEATURE`) |
+
+> **General constraints**: audio is allowed only in `user` messages; if a model declares `capabilities.modalities`, it must include `'audio'`.
+
+---
+
+## Multimodal input: video and images
+
+### Video input (`VideoPart`)
+
+A discriminated union (`url` or `data + mediaType`, not both):
+
+```ts
+type VideoPart = {
+  type: 'video';
+  fps?: number;     // > 0; the upper bound is provider-specific
+  quality?: string; // free-form; mapped through capabilities.videoQuality
+} & (
+  | { url: string; mediaType?: string }  // public URL, data: URL, mm_file://
+  | { data: string; mediaType: string }  // raw base64 (no data: prefix)
+);
+```
+
+```ts
+await llm.chat({
+  model: 'MiniMax-M4',
+  messages: [
+    {
+      role: 'user',
+      content: [
+        { type: 'text', text: 'What happens in this video?' },
+        { type: 'video', url: 'https://cdn.example/clip.mp4', fps: 2, quality: 'high' },
+      ],
+    },
+  ],
+});
+```
+
+- **Role restrictions**: video is allowed only in `user` messages; if a model declares `capabilities.modalities`, it must include `'video'`.
+- **Protocol mapping**: Chat → `video_url`; Responses → `input_video`; Anthropic → `{ type: 'video', source }` (supported by MiniMax); Gemini → URLs use `fileData` (Files API URI / YouTube), while base64 or `data:` URLs use `inlineData`.
+- **Quality mapping (`capabilities.videoQuality`)**: maps generic levels to wire values (unmatched values pass through). For example, the preset maps MiniMax `medium → default` (to `detail`) and Gemini native `medium/default → MEDIA_RESOLUTION_MEDIUM` (to `mediaResolution.level`). Vendor-specific parameters (such as `maxLongSidePixel`) must use `rawBody`.
+
+### Image input
+
+- Accepts raw base64 or `data:` URLs (normalized automatically).
+- Allowed message roles: `user` on every protocol; `tool` results on Anthropic / Responses; `assistant` only on Gemini; `system` is not supported.
+
+---
+
+## Request field ownership matrix
+
+Using a wire-specific structure on an unsupported protocol throws `UNSUPPORTED_FEATURE` (`force: true` **cannot bypass it**):
+
+| Request field | Applicable wire | Description |
+|---|---|---|
+| `configurationUpdates` | `openai-responses` | Inserts `configuration_update` before the latest user input to change effort/format dynamically |
+| `promptCacheOptions` | `openai-responses` | `mode` / `ttl` / `prewarm` → `prompt_cache_options` |
+| `promptCacheKey` | `openai-responses` | Independent cache accounting → `prompt_cache_key` |
+| `reasoningMode` | `openai-responses` | `standard` / `pro` → `reasoning.mode`; requires model declaration |
+| `serviceTier` | `openai-responses` / `openai-chat-completions` | → `service_tier`; requires model declaration; custom tiers allowed |
+| `promptCacheBreakpoint` | `openai-responses` | Text / audio block explicit cache breakpoint → `prompt_cache_breakpoint` |
+| `async: true` tools | `openai-responses` | Async tool declaration and replay |
+| `serverWebSearch` | `openai-responses` | Appends the built-in `{"type":"web_search"}` to `tools` |
+| `cacheBreakpoints` | `anthropic-messages` + `caching: explicit` | Sets `cache_control` breakpoints by message `id` (more than 4 is an error, not a silent truncation) |
+| `role: 'system'` with `toolChanges` / `outputConfig` | `anthropic-messages` | Dynamically adds/removes tools and adjusts per-message effort at the end of the conversation |
+| `deferredTools` / per-tool `deferLoading` | `openai-chat-completions` / `anthropic-messages` | Requires `capabilities.deferLoading`; never silently ignored |
+| text / tool `signature` | `gemini-generate-content` | Replays `thoughtSignature` (required for Gemini 3+ multi-turn tool calls) |
+| `toolPairing` | `anthropic-messages` | Per-request override of the tool-pairing policy (`'error'` \| `'drop'`) |
+| `system` / `systemSuffix` | All | `system` is the stable prefix; `systemSuffix` is the dynamic tail |
+| `headers` | All | Extra per-request HTTP headers (such as a dynamic User-Agent) |
+| `rawBody` | All | `RawBodyChatRequest` variant: sends a prebuilt protocol body while reusing the library's auth/retry/timeout/SSE parsing |
