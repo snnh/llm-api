@@ -39,7 +39,7 @@ JSON/YAML 配置
 pnpm install
 pnpm build       # tsc -p tsconfig.build.json -> dist/
 pnpm typecheck   # tsc --noEmit
-pnpm test        # 先 build，再 node --test tests/*.test.mjs（当前 213 个测试）
+pnpm test        # 先 build，再 node --test tests/*.test.mjs（当前 228 个测试）
 node --test tests/dialects.test.mjs   # 单个测试文件；需已有最新 dist
 pnpm example     # examples/basic.mjs
 pnpm web         # examples/web/server.mjs，默认 http://127.0.0.1:8788
@@ -104,6 +104,9 @@ pnpm verify:registry # 发布后核对 npm version / latest / deprecated
 
 - 各 wire 的结构差异应留在对应 adapter；共享逻辑放 `params.ts` / `transport.ts` / `adapter.ts`。
 - 视频块当前只允许出现在 `user` 消息；`system` / `assistant` / `tool` 中的视频会被结构性拒绝。
+- 音频块同样只允许出现在 `user` 消息；Responses 支持 `fileId` / `audio_url` / PCM（`audio/pcm` 必须带 `sampleRate`），Chat Completions 只支持内联 wav/mp3，Gemini native 支持 `inlineData` / `fileData`，Anthropic Messages 明确拒绝。
+- `serviceTier` / `reasoningMode` 是 adapter-owned 字段；`extraBody` / `extra` / 顶层未知字段不能注入或覆盖 `service_tier` / `reasoning`，需要完全自定义时使用 `rawBody`。
+- Anthropic Messages 的 `modalities: ['audio']` 是 deferred-capability 规则的例外：配置期直接报错，因为该 wire 没有 audio block。
 - 视频 `fps` / `quality` 是块级参数；`quality` 通过 `capabilities.videoQuality` 做用户值到 wire 值的配置映射，未命中原样下发。
 - 新增 wire 专属字段时，先判断是公共能力、配置映射还是必须新增 adapter；不要把 provider 细节塞进 `types.ts` 的公共请求对象。
 

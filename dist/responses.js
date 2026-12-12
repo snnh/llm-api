@@ -1,6 +1,6 @@
 import { LLMError } from "./errors.js";
 import { EMPTY_USAGE, errorEnvelope, imageData, transportSpec, joinUrl, num, obj, str, videoDetailOptions, videoUrl, readNonSseJson, systemText, } from "./adapter.js";
-import { buildHeaders, isPresent, maxTokensValue, mergeBody, mergeMessageFields, mergeToolFields, resolveApiKey } from "./params.js";
+import { buildHeaders, isPresent, maxTokensValue, mergeBody, mergeMessageFields, mergeToolFields, reasoningModeValue, resolveApiKey, serviceTierValue } from "./params.js";
 import { openStream, readSse, requestJson } from "./transport.js";
 /** OpenAI Responses rejects max_output_tokens values below 16. */
 export const MIN_OUTPUT_TOKENS = 16;
@@ -26,6 +26,33 @@ function inputContent(effective, content, role) {
         if (part.type === 'image') {
             const image = imageData(part);
             return { type: 'input_image', image_url: `data:${image.mediaType};base64,${image.data}` };
+        }
+        if (part.type === 'audio') {
+            const audio = { type: 'input_audio' };
+            if ('fileId' in part) {
+                audio.file_id = part.fileId;
+            }
+            else if ('data' in part) {
+                audio.audio_url = `data:${part.mediaType};base64,${part.data}`;
+                if (part.sampleRate !== undefined)
+                    audio.format = { type: 'audio/pcm', sample_rate: part.sampleRate };
+            }
+            else {
+                audio.audio_url = part.url;
+            }
+            if (part.promptCacheBreakpoint) {
+                audio.prompt_cache_breakpoint = {
+                    mode: part.promptCacheBreakpoint.mode,
+                    ...(part.promptCacheBreakpoint.ttl ? { ttl: part.promptCacheBreakpoint.ttl } : {}),
+                };
+            }
+            return audio;
+        }
+        if (part.type !== 'video') {
+            throw new LLMError('UNSUPPORTED_FEATURE', 'Responses 不支持该内容块', {
+                provider: effective.providerId,
+                model: effective.id,
+            });
         }
         const options = videoDetailOptions(effective, part);
         return {
@@ -197,8 +224,17 @@ function buildBody(ctx) {
         core.tools = tools;
     if (effective.capabilities.responsesEncryptedReplay)
         core.include = ['reasoning.encrypted_content'];
+    const reasoning = {};
+    const mode = reasoningModeValue(effective, request);
+    if (mode)
+        reasoning.mode = mode;
     if (request.effort && effective.capabilities.thinkingStyle)
-        core.reasoning = { effort: request.effort };
+        reasoning.effort = request.effort;
+    if (Object.keys(reasoning).length > 0)
+        core.reasoning = reasoning;
+    const tier = serviceTierValue(effective, request);
+    if (tier)
+        core.service_tier = tier;
     if (request.jsonMode === true)
         core.text = { format: { type: 'json_object' } };
     if (request.promptCacheOptions) {
@@ -409,6 +445,7 @@ function handleOutputItem(emit, state, item, done, outputIndex) {
 function handleCompleted(emit, state, response, context) {
     state.finalStatus = str(response.status) ?? state.finalStatus;
     state.incompleteReason = str(obj(response.incomplete_details)?.reason) ?? state.incompleteReason;
+    state.serviceTier = str(response.service_tier) ?? state.serviceTier;
     const usage = usageFrom(response.usage, context);
     if (usage.seen)
         state.usage = usage;
@@ -526,7 +563,7 @@ function emitNonStream(ctx, emit, json) {
         emit({ type: 'usage', ...state.usage });
     else
         emit({ type: 'usage', ...EMPTY_USAGE });
-    emit({ type: 'done', stopReason: doneReason(state) });
+    emit({ type: 'done', stopReason: doneReason(state), ...(state.serviceTier ? { serviceTier: state.serviceTier } : {}) });
 }
 export const responsesAdapter = {
     async run(ctx, emit) {
@@ -747,7 +784,12 @@ export const responsesAdapter = {
             (state.sawText || state.calls.size > 0 || state.texts.size > 0)) {
             stopReason = state.calls.size > 0 ? 'tool_use' : 'end_turn';
         }
-        emit({ type: 'done', stopReason, ...(truncated ? { truncated: true } : {}) });
+        emit({
+            type: 'done',
+            stopReason,
+            ...(truncated ? { truncated: true } : {}),
+            ...(state.serviceTier ? { serviceTier: state.serviceTier } : {}),
+        });
     },
 };
 //# sourceMappingURL=responses.js.map

@@ -133,10 +133,16 @@ export declare const llmConfigSchema: z.ZodObject<{
                 text: "text";
                 image: "image";
                 video: "video";
+                audio: "audio";
             }>>>>;
             videoQuality: z.ZodOptional<z.ZodNullable<z.ZodRecord<z.ZodString, z.ZodString>>>;
             tools: z.ZodOptional<z.ZodNullable<z.ZodBoolean>>;
             effort: z.ZodOptional<z.ZodNullable<z.ZodUnion<[z.ZodArray<z.ZodString>, z.ZodLiteral<false>]>>>;
+            reasoningModes: z.ZodOptional<z.ZodNullable<z.ZodArray<z.ZodEnum<{
+                standard: "standard";
+                pro: "pro";
+            }>>>>;
+            serviceTiers: z.ZodOptional<z.ZodNullable<z.ZodArray<z.ZodString>>>;
             unsupportedParams: z.ZodOptional<z.ZodNullable<z.ZodArray<z.ZodString>>>;
             thinking: z.ZodOptional<z.ZodNullable<z.ZodArray<z.ZodEnum<{
                 enabled: "enabled";
@@ -212,10 +218,16 @@ export declare const llmConfigSchema: z.ZodObject<{
                 text: "text";
                 image: "image";
                 video: "video";
+                audio: "audio";
             }>>>>;
             videoQuality: z.ZodOptional<z.ZodNullable<z.ZodRecord<z.ZodString, z.ZodString>>>;
             tools: z.ZodOptional<z.ZodNullable<z.ZodBoolean>>;
             effort: z.ZodOptional<z.ZodNullable<z.ZodUnion<[z.ZodArray<z.ZodString>, z.ZodLiteral<false>]>>>;
+            reasoningModes: z.ZodOptional<z.ZodNullable<z.ZodArray<z.ZodEnum<{
+                standard: "standard";
+                pro: "pro";
+            }>>>>;
+            serviceTiers: z.ZodOptional<z.ZodNullable<z.ZodArray<z.ZodString>>>;
             unsupportedParams: z.ZodOptional<z.ZodNullable<z.ZodArray<z.ZodString>>>;
             thinking: z.ZodOptional<z.ZodNullable<z.ZodArray<z.ZodEnum<{
                 enabled: "enabled";

@@ -15,7 +15,7 @@ import { responsesAdapter } from './responses.ts';
 import { selectArray, selectPath } from './paths.ts';
 import { buildHeaders, PROTECTED_BODY_KEYS, resolveApiKey, isPresent } from './params.ts';
 import { requestJson } from './transport.ts';
-import { EMPTY_USAGE, joinUrl, num, obj, errorEnvelope, parseBase64DataUrl, str } from './adapter.ts';
+import { EMPTY_USAGE, audioFormat, joinUrl, num, obj, errorEnvelope, parseBase64DataUrl, str } from './adapter.ts';
 import type {
   ApplyResult,
   ChangeEvent,
@@ -315,6 +315,16 @@ function validateRequestShape(
           // Position and url/data/mediaType invariants stay in validateRequest()
           // so their established error messages remain intact.
           break;
+        case 'audio':
+          optionalString(raw.fileId, `${partPath}.fileId`);
+          optionalString(raw.data, `${partPath}.data`);
+          optionalString(raw.mediaType, `${partPath}.mediaType`);
+          optionalString(raw.url, `${partPath}.url`);
+          if (raw.sampleRate !== undefined &&
+              (typeof raw.sampleRate !== 'number' || !Number.isSafeInteger(raw.sampleRate))) {
+            fail(`${partPath}.sampleRate 必须是整数`);
+          }
+          break;
         default:
           fail(`${partPath}.type 不支持 ${String(raw.type)}`);
       }
@@ -443,6 +453,12 @@ function validateRequestShape(
     fail(`thinking 不支持 ${String(request.thinking)}`);
   }
   optionalString(request.effort, 'effort');
+  if (request.reasoningMode !== undefined && request.reasoningMode !== 'standard' && request.reasoningMode !== 'pro') {
+    fail(`reasoningMode 不支持 ${String(request.reasoningMode)}`);
+  }
+  if (request.serviceTier !== undefined && (typeof request.serviceTier !== 'string' || request.serviceTier.length === 0)) {
+    fail('serviceTier 必须是非空字符串');
+  }
   if (request.thinkingBudgetTokens !== undefined &&
       (typeof request.thinkingBudgetTokens !== 'number' || !Number.isSafeInteger(request.thinkingBudgetTokens) || request.thinkingBudgetTokens <= 0)) {
     fail('thinkingBudgetTokens 必须是正整数');
@@ -556,6 +572,7 @@ function aggregate(events: AsyncIterable<LLMEvent>, opts: { allowEmpty?: boolean
     let usage: Usage = { ...EMPTY_USAGE };
     let stopReason: ChatResult['stopReason'] = 'end_turn';
     let truncated = false;
+    let serviceTier: string | undefined;
     for await (const event of events) {
       switch (event.type) {
         case 'text_delta':
@@ -601,6 +618,7 @@ function aggregate(events: AsyncIterable<LLMEvent>, opts: { allowEmpty?: boolean
         case 'done':
           stopReason = event.stopReason;
           truncated = event.truncated === true;
+          if (event.serviceTier) serviceTier = event.serviceTier;
           break;
         case 'error':
           throw event.error;
@@ -649,6 +667,7 @@ function aggregate(events: AsyncIterable<LLMEvent>, opts: { allowEmpty?: boolean
       usage,
       stopReason,
       ...(truncated ? { truncated: true } : {}),
+      ...(serviceTier ? { serviceTier } : {}),
     };
   })();
 }
@@ -882,6 +901,148 @@ export function createLLM(input: LLMConfig | unknown, opts: CreateOptions = {}):
         model: effective.id,
       });
     }
+
+    const hasAudio = request.messages.some(
+      (message) => Array.isArray(message.content) && message.content.some((part) => part.type === 'audio'),
+    );
+    if (hasAudio) {
+      for (const message of request.messages) {
+        if (!Array.isArray(message.content)) continue;
+        for (const part of message.content) {
+          if (part.type !== 'audio') continue;
+          if (message.role !== 'user') {
+            throw new LLMError('UNSUPPORTED_FEATURE', '音频输入只支持 user 消息', {
+              provider: effective.providerId,
+              model: effective.id,
+            });
+          }
+          const fileId = 'fileId' in part ? part.fileId : undefined;
+          const data = 'data' in part ? part.data : undefined;
+          const url = 'url' in part ? part.url : undefined;
+          const mediaType = 'mediaType' in part ? part.mediaType : undefined;
+          const sampleRate = 'sampleRate' in part ? part.sampleRate : undefined;
+          const sources = [fileId, data, url].filter((value) => value !== undefined).length;
+          if (sources !== 1) {
+            throw new LLMError('INVALID_REQUEST', '音频块必须提供 fileId、data + mediaType 或 url 三者之一', {
+              provider: effective.providerId,
+              model: effective.id,
+            });
+          }
+          if (fileId !== undefined && (typeof fileId !== 'string' || fileId.length === 0)) {
+            throw new LLMError('INVALID_REQUEST', '音频 fileId 必须是非空字符串', {
+              provider: effective.providerId,
+              model: effective.id,
+            });
+          }
+          if (data !== undefined) {
+            if (typeof data !== 'string' || data.length === 0) {
+              throw new LLMError('INVALID_REQUEST', '音频 data 必须是非空 base64 字符串', {
+                provider: effective.providerId,
+                model: effective.id,
+              });
+            }
+            if (data.toLowerCase().startsWith('data:')) {
+              throw new LLMError('INVALID_REQUEST', '音频 data 必须是 raw base64，不能带 data: 前缀', {
+                provider: effective.providerId,
+                model: effective.id,
+              });
+            }
+            if (typeof mediaType !== 'string' || mediaType.length === 0) {
+              throw new LLMError('INVALID_REQUEST', '音频 data 必须提供 mediaType', {
+                provider: effective.providerId,
+                model: effective.id,
+              });
+            }
+            if (sampleRate !== undefined) {
+              if (typeof sampleRate !== 'number' || !Number.isSafeInteger(sampleRate) ||
+                  sampleRate < 8000 || sampleRate > 48000) {
+                throw new LLMError('INVALID_REQUEST', '音频 sampleRate 必须是 8000–48000 的整数', {
+                  provider: effective.providerId,
+                  model: effective.id,
+                });
+              }
+              if (effective.interfaceType !== 'openai-responses') {
+                throw new LLMError('UNSUPPORTED_FEATURE', '音频 sampleRate 只在 openai-responses 上可用', {
+                  provider: effective.providerId,
+                  model: effective.id,
+                });
+              }
+              if (mediaType.toLowerCase() !== 'audio/pcm') {
+                throw new LLMError('INVALID_REQUEST', '音频 sampleRate 只适用于 audio/pcm', {
+                  provider: effective.providerId,
+                  model: effective.id,
+                });
+              }
+            }
+          }
+          if (sampleRate !== undefined && data === undefined) {
+            throw new LLMError('INVALID_REQUEST', '音频 sampleRate 只适用于 data + mediaType', {
+              provider: effective.providerId,
+              model: effective.id,
+            });
+          }
+          if (url !== undefined) {
+            if (typeof url !== 'string' || url.length === 0) {
+              throw new LLMError('INVALID_REQUEST', '音频 URL 必须是非空字符串', {
+                provider: effective.providerId,
+                model: effective.id,
+              });
+            }
+            if (url.toLowerCase().startsWith('data:') && !parseBase64DataUrl(url)) {
+              throw new LLMError('INVALID_REQUEST', '音频 data URL 必须是 base64 编码', {
+                provider: effective.providerId,
+                model: effective.id,
+              });
+            }
+            if (mediaType !== undefined && (typeof mediaType !== 'string' || mediaType.length === 0)) {
+              throw new LLMError('INVALID_REQUEST', '音频 URL 的 mediaType 必须是非空字符串', {
+                provider: effective.providerId,
+                model: effective.id,
+              });
+            }
+          }
+          const mediaTypeForCheck = mediaType ?? (url !== undefined ? parseBase64DataUrl(url)?.mediaType : undefined);
+          if (effective.interfaceType === 'openai-responses' &&
+              mediaTypeForCheck?.toLowerCase() === 'audio/pcm' &&
+              sampleRate === undefined) {
+            throw new LLMError('INVALID_REQUEST', 'Responses 的 audio/pcm 必须提供 sampleRate', {
+              provider: effective.providerId,
+              model: effective.id,
+            });
+          }
+          if (effective.interfaceType === 'anthropic-messages') {
+            unsupported('Anthropic Messages 不支持音频输入');
+          }
+          if (effective.interfaceType === 'openai-chat-completions') {
+            if (fileId !== undefined || url !== undefined) {
+              unsupported('Chat Completions 音频只支持内联 data + mediaType');
+            }
+            if (!mediaType || !audioFormat(mediaType)) {
+              throw new LLMError('UNSUPPORTED_FEATURE', 'Chat Completions 音频只支持 audio/wav 或 audio/mpeg（mp3）', {
+                provider: effective.providerId,
+                model: effective.id,
+              });
+            }
+          }
+          if (effective.interfaceType === 'gemini-generate-content') {
+            if (fileId !== undefined) unsupported('Gemini 音频只支持 data 或 url，不支持 fileId');
+            if (url !== undefined && !url.toLowerCase().startsWith('data:') && !mediaType) {
+              throw new LLMError('INVALID_REQUEST', 'Gemini 音频 URL 必须提供 mediaType', {
+                provider: effective.providerId,
+                model: effective.id,
+              });
+            }
+          }
+        }
+      }
+    }
+    if (!effective.force && hasAudio && effective.capabilities.modalities && !effective.capabilities.modalities.includes('audio')) {
+      throw new LLMError('UNSUPPORTED_FEATURE', `模型 ${effective.id} 未声明音频输入`, {
+        provider: effective.providerId,
+        model: effective.id,
+      });
+    }
+
     const toolNames = new Set((request.tools ?? []).map((tool) => tool.name));
     for (const name of request.deferredTools ?? []) {
       if (!toolNames.has(name)) {
@@ -958,7 +1119,9 @@ export function createLLM(input: LLMConfig | unknown, opts: CreateOptions = {}):
       });
     }
     const hasCacheBreakpoint = request.messages.some(
-      (message) => Array.isArray(message.content) && message.content.some((part) => part.type === 'text' && part.promptCacheBreakpoint),
+      (message) => Array.isArray(message.content) && message.content.some(
+        (part) => (part.type === 'text' || part.type === 'audio') && part.promptCacheBreakpoint,
+      ),
     );
     if (hasCacheBreakpoint && effective.interfaceType !== 'openai-responses') {
       throw new LLMError('UNSUPPORTED_FEATURE', 'promptCacheBreakpoint 只在 openai-responses 上可用', {
@@ -969,7 +1132,7 @@ export function createLLM(input: LLMConfig | unknown, opts: CreateOptions = {}):
     for (const message of request.messages) {
       if (!Array.isArray(message.content)) continue;
       for (const part of message.content) {
-        if (part.type !== 'text' || !part.promptCacheBreakpoint) continue;
+        if ((part.type !== 'text' && part.type !== 'audio') || !part.promptCacheBreakpoint) continue;
         const breakpoint = part.promptCacheBreakpoint;
         if (breakpoint === null || typeof breakpoint !== 'object') {
           throw new LLMError('INVALID_REQUEST', 'promptCacheBreakpoint 必须是对象', {
@@ -1078,6 +1241,14 @@ export function createLLM(input: LLMConfig | unknown, opts: CreateOptions = {}):
           effective.interfaceType === 'gemini-generate-content';
         if (!budgetSupported) unsupported(`${effective.interfaceType} 不支持 thinkingBudgetTokens`);
       }
+    }
+    if (request.reasoningMode !== undefined && effective.interfaceType !== 'openai-responses') {
+      unsupported('reasoningMode 只在 openai-responses 上可用');
+    }
+    if (request.serviceTier !== undefined &&
+        effective.interfaceType !== 'openai-responses' &&
+        effective.interfaceType !== 'openai-chat-completions') {
+      unsupported('serviceTier 只在 OpenAI 协议上可用');
     }
     if (!effective.force && effective.capabilities.parallelToolCalls === false &&
         effective.interfaceType !== 'openai-chat-completions' && request.tools?.length) {

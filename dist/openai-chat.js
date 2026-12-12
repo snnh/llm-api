@@ -1,6 +1,6 @@
 import { LLMError } from "./errors.js";
-import { EMPTY_USAGE, transportSpec, joinUrl, mapStopReason, num, obj, str, errorEnvelope, imageData, videoDetailOptions, videoUrl, readNonSseJson, systemText, } from "./adapter.js";
-import { applyThinking, buildHeaders, maxTokensField, maxTokensValue, mergeBody, mergeMessageFields, mergeToolFields, resolveApiKey, samplingBody } from "./params.js";
+import { EMPTY_USAGE, transportSpec, joinUrl, mapStopReason, num, obj, str, errorEnvelope, audioFormat, imageData, videoDetailOptions, videoUrl, readNonSseJson, systemText, } from "./adapter.js";
+import { applyThinking, buildHeaders, maxTokensField, maxTokensValue, mergeBody, mergeMessageFields, mergeToolFields, resolveApiKey, samplingBody, serviceTierValue } from "./params.js";
 import { openStream, readSse, requestJson } from "./transport.js";
 function convertContent(effective, content) {
     if (typeof content === 'string')
@@ -11,6 +11,28 @@ function convertContent(effective, content) {
         if (part.type === 'image') {
             const image = imageData(part);
             return { type: 'image_url', image_url: { url: `data:${image.mediaType};base64,${image.data}` } };
+        }
+        if (part.type === 'audio') {
+            if (!('data' in part)) {
+                throw new LLMError('UNSUPPORTED_FEATURE', 'Chat Completions 音频只支持内联 data + mediaType', {
+                    provider: effective.providerId,
+                    model: effective.id,
+                });
+            }
+            const format = audioFormat(part.mediaType);
+            if (!format) {
+                throw new LLMError('UNSUPPORTED_FEATURE', 'Chat Completions 音频只支持 audio/wav 或 audio/mpeg（mp3）', {
+                    provider: effective.providerId,
+                    model: effective.id,
+                });
+            }
+            return { type: 'input_audio', input_audio: { data: part.data, format } };
+        }
+        if (part.type !== 'video') {
+            throw new LLMError('UNSUPPORTED_FEATURE', 'Chat Completions 不支持该内容块', {
+                provider: effective.providerId,
+                model: effective.id,
+            });
         }
         return { type: 'video_url', video_url: { url: videoUrl(part), ...videoDetailOptions(effective, part) } };
     });
@@ -110,6 +132,9 @@ function buildBody(ctx) {
             core.parallel_tool_calls = false;
     }
     Object.assign(core, applyThinking(effective, request, 'openai-chat-completions').openai ?? {});
+    const tier = serviceTierValue(effective, request);
+    if (tier)
+        core.service_tier = tier;
     if (stream && effective.includeUsage)
         core.stream_options = { include_usage: true };
     return mergeBody(effective, request, core);
@@ -147,6 +172,9 @@ function parseChunk(effective, data, emit, pending, state) {
     const usage = usageFrom(json.usage);
     if (usage)
         state.usage = usage;
+    const serviceTier = str(json.service_tier);
+    if (serviceTier)
+        state.serviceTier = serviceTier;
     const choices = json.choices;
     if (!Array.isArray(choices) || choices.length === 0)
         return true;
@@ -288,9 +316,11 @@ async function emitNonStream(ctx, emit, json) {
     const usage = usageFrom(root.usage) ?? EMPTY_USAGE;
     emit({ type: 'usage', ...usage });
     const finish = str(choice.finish_reason);
+    const serviceTier = str(root.service_tier);
     emit({
         type: 'done',
         stopReason: str(message.refusal) || finish === 'refusal' || finish === 'content_filter' ? 'refusal' : mapStopReason(finish),
+        ...(serviceTier ? { serviceTier } : {}),
     });
 }
 export const openaiChatAdapter = {
@@ -343,7 +373,12 @@ export const openaiChatAdapter = {
         if (truncated && stopReason === 'error' && effective.compat.terminalEvent === 'optional' && state.sawOutput) {
             stopReason = hadToolCalls ? 'tool_use' : 'end_turn';
         }
-        emit({ type: 'done', stopReason, ...(truncated ? { truncated: true } : {}) });
+        emit({
+            type: 'done',
+            stopReason,
+            ...(truncated ? { truncated: true } : {}),
+            ...(state.serviceTier ? { serviceTier: state.serviceTier } : {}),
+        });
     },
 };
 //# sourceMappingURL=openai-chat.js.map

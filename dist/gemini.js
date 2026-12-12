@@ -41,6 +41,18 @@ function videoPart(effective, part) {
         ...(quality !== undefined ? { mediaResolution: { level: quality } } : {}),
     };
 }
+function audioPart(part) {
+    if ('data' in part) {
+        return { inlineData: { mimeType: part.mediaType, data: part.data } };
+    }
+    if ('url' in part) {
+        const parsed = parseBase64DataUrl(part.url);
+        if (parsed)
+            return { inlineData: { mimeType: parsed.mediaType, data: parsed.data } };
+        return { fileData: { fileUri: part.url, ...(part.mediaType ? { mimeType: part.mediaType } : {}) } };
+    }
+    throw new LLMError('UNSUPPORTED_FEATURE', 'Gemini 音频只支持 data 或 url，不支持 fileId');
+}
 function contentParts(effective, content) {
     if (content === undefined)
         return [];
@@ -53,6 +65,14 @@ function contentParts(effective, content) {
         if (part.type === 'image') {
             const image = imageData(part);
             return { inlineData: { mimeType: image.mediaType, data: image.data } };
+        }
+        if (part.type === 'audio')
+            return audioPart(part);
+        if (part.type !== 'video') {
+            throw new LLMError('UNSUPPORTED_FEATURE', 'Gemini 不支持该内容块', {
+                provider: effective.providerId,
+                model: effective.id,
+            });
         }
         return videoPart(effective, part);
     });

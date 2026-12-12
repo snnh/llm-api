@@ -171,6 +171,20 @@ export function videoUrl(part: VideoPart): string {
   return 'url' in part ? part.url : `data:${part.mediaType};base64,${part.data}`;
 }
 
+/** Chat Completions input_audio.format accepts only wav/mp3. */
+export function audioFormat(mediaType: string): 'wav' | 'mp3' | undefined {
+  switch (mediaType.toLowerCase()) {
+    case 'audio/wav':
+    case 'audio/x-wav':
+      return 'wav';
+    case 'audio/mpeg':
+    case 'audio/mp3':
+      return 'mp3';
+    default:
+      return undefined;
+  }
+}
+
 /** Resolve a user-facing quality key through the model's configured mapping. */
 export function resolveVideoQuality(effective: EffectiveModel, quality: string | undefined): string | undefined {
   if (!quality) return undefined;

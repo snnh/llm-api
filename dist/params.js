@@ -1,5 +1,9 @@
 import { LLMError } from "./errors.js";
-export const PROTECTED_BODY_KEYS = ['model', 'messages', 'stream', 'tools', 'system', 'input', 'contents', 'systemInstruction'];
+export const PROTECTED_BODY_KEYS = [
+    'model', 'messages', 'stream', 'tools', 'system', 'input', 'contents', 'systemInstruction',
+    // Adapter-owned mode fields: typed request values must not be injected/overridden by extraBody or extra.
+    'reasoning', 'service_tier',
+];
 export const CORE_BODY_KEYS = [...PROTECTED_BODY_KEYS, 'generationConfig'];
 /** Message fields that must be owned by the adapter, not by provider.messageFields. */
 const MESSAGE_CORE_KEYS = new Set([
@@ -90,7 +94,7 @@ export function fieldMappingError(field, target, interfaceType) {
 }
 const NORMALIZED_KEYS = new Set([
     'model', 'provider', 'system', 'systemSuffix', 'messages', 'tools', 'deferredTools', 'thinking', 'effort',
-    'thinkingBudgetTokens', 'configurationUpdates', 'maxTokens', 'temperature', 'topP', 'topK', 'stop', 'seed', 'jsonMode',
+    'reasoningMode', 'serviceTier', 'thinkingBudgetTokens', 'configurationUpdates', 'maxTokens', 'temperature', 'topP', 'topK', 'stop', 'seed', 'jsonMode',
     'cacheBreakpoints', 'promptCacheOptions', 'promptCacheKey', 'serverWebSearch', 'toolPairing', 'headers', 'rawBody', 'extra', 'signal',
 ]);
 export function isPresent(value) {
@@ -101,6 +105,24 @@ export function isPresent(value) {
     if (typeof value === 'object' && !Array.isArray(value) && Object.keys(value).length === 0)
         return false;
     return true;
+}
+/** Request + capability must both opt in; force bypasses only the declaration check. */
+export function reasoningModeValue(effective, request) {
+    const mode = request.reasoningMode;
+    if (!mode)
+        return undefined;
+    if (!effective.force && !(effective.capabilities.reasoningModes ?? []).includes(mode))
+        return undefined;
+    return mode;
+}
+/** Request + capability must both opt in; force bypasses only the declaration check. */
+export function serviceTierValue(effective, request) {
+    const tier = request.serviceTier;
+    if (typeof tier !== 'string' || tier.length === 0)
+        return undefined;
+    if (!effective.force && !(effective.capabilities.serviceTiers ?? []).includes(tier))
+        return undefined;
+    return tier;
 }
 export function resolveApiKey(effective, env) {
     if (effective.apiKey)

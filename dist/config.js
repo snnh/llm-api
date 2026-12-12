@@ -22,10 +22,12 @@ const stringMap = z.record(z.string(), z.unknown());
 const idSchema = z.string().regex(/^[A-Za-z0-9._:/\-\u3007\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF]{1,64}$/, 'id 只能包含汉字、字母、数字、点、下划线、短横线、冒号和斜杠，长度 1-64');
 const capabilities = z
     .object({
-    modalities: z.array(z.enum(['text', 'image', 'video'])).nullable().optional(),
+    modalities: z.array(z.enum(['text', 'image', 'video', 'audio'])).nullable().optional(),
     videoQuality: z.record(z.string(), z.string()).nullable().optional(),
     tools: z.boolean().nullable().optional(),
     effort: z.array(z.string()).or(z.literal(false)).nullable().optional(),
+    reasoningModes: z.array(z.enum(['standard', 'pro'])).nullable().optional(),
+    serviceTiers: z.array(z.string()).nullable().optional(),
     unsupportedParams: z.array(z.string()).nullable().optional(),
     thinking: z.array(z.enum(['enabled', 'disabled', 'adaptive'])).nullable().optional(),
     thinkingStyle: thinkingStyle.nullable().optional(),
@@ -196,8 +198,8 @@ const KNOWN = {
         'messageFields', 'fieldMap', 'compat',
     ]),
     capabilities: new Set([
-        'modalities', 'videoQuality', 'tools', 'effort', 'unsupportedParams', 'thinking', 'thinkingStyle', 'reasoningContent',
-        'outputConfigEffort', 'responsesEncryptedReplay', 'deferLoading', 'parallelToolCalls',
+        'modalities', 'videoQuality', 'tools', 'effort', 'reasoningModes', 'serviceTiers', 'unsupportedParams', 'thinking',
+        'thinkingStyle', 'reasoningContent', 'outputConfigEffort', 'responsesEncryptedReplay', 'deferLoading', 'parallelToolCalls',
     ]),
     defaults: new Set(['apply', 'temperature', 'topP', 'topK', 'maxTokens']),
     compat: new Set(['systemPrompt', 'maxTokensField', 'omitMaxTokens', 'toolPairing', 'terminalEvent']),
@@ -1056,6 +1058,12 @@ export class ConfigState {
         if (capabilities.responsesEncryptedReplay && interfaceType !== 'openai-responses') {
             diagnostics.push({ path: `${entryPath}.capabilities.responsesEncryptedReplay`, code: 'UNSUPPORTED_FEATURE', severity: 'error', message: 'responsesEncryptedReplay 只属于 openai-responses' });
         }
+        if (capabilities.reasoningModes?.length && interfaceType !== 'openai-responses') {
+            diagnostics.push({ path: `${entryPath}.capabilities.reasoningModes`, code: 'UNSUPPORTED_FEATURE', severity: 'error', message: 'reasoningModes 只在 openai-responses 上可用' });
+        }
+        if (capabilities.serviceTiers?.length && interfaceType !== 'openai-responses' && interfaceType !== 'openai-chat-completions') {
+            diagnostics.push({ path: `${entryPath}.capabilities.serviceTiers`, code: 'UNSUPPORTED_FEATURE', severity: 'error', message: 'serviceTiers 只在 OpenAI 协议上可用' });
+        }
     }
     buildEffective(name, model, family, provider, diagnostics) {
         const interfaceType = model?.interfaceType ?? family?.interfaceType ?? provider.interfaceType;
@@ -1169,6 +1177,14 @@ export class ConfigState {
         // restores the opt-in config-time diagnostics.
         if (this.strictCapabilities) {
             this.strictCapabilityDiagnostics(interfaceType, capabilities, caching, this.entryPath(model, family, provider), diagnostics);
+        }
+        if (interfaceType === 'anthropic-messages' && capabilities.modalities?.includes('audio')) {
+            diagnostics.push({
+                path: `${this.entryPath(model, family, provider)}.capabilities.modalities`,
+                code: 'UNSUPPORTED_FEATURE',
+                severity: 'error',
+                message: 'Anthropic Messages 不支持音频输入',
+            });
         }
         if (compat.omitMaxTokens && interfaceType === 'anthropic-messages') {
             diagnostics.push({ path: `${this.entryPath(model, family, provider)}.compat.omitMaxTokens`, code: 'UNSUPPORTED_FEATURE', severity: 'error', message: 'Anthropic Messages 必须发送 max_tokens，omitMaxTokens 不适用' });

@@ -16,7 +16,7 @@ import {
   type AdapterContext,
   type Emit,
 } from './adapter.ts';
-import { buildHeaders, isPresent, maxTokensValue, mergeBody, mergeMessageFields, mergeToolFields, resolveApiKey } from './params.ts';
+import { buildHeaders, isPresent, maxTokensValue, mergeBody, mergeMessageFields, mergeToolFields, reasoningModeValue, resolveApiKey, serviceTierValue } from './params.ts';
 import { openStream, readSse, requestJson, type RawEvent } from './transport.ts';
 import type { ChatRequest, ContentPart, NormalizedChatRequest } from './types.ts';
 
@@ -45,6 +45,30 @@ function inputContent(effective: AdapterContext['effective'], content: string | 
     if (part.type === 'image') {
       const image = imageData(part);
       return { type: 'input_image', image_url: `data:${image.mediaType};base64,${image.data}` };
+    }
+    if (part.type === 'audio') {
+      const audio: Record<string, unknown> = { type: 'input_audio' };
+      if ('fileId' in part) {
+        audio.file_id = part.fileId;
+      } else if ('data' in part) {
+        audio.audio_url = `data:${part.mediaType};base64,${part.data}`;
+        if (part.sampleRate !== undefined) audio.format = { type: 'audio/pcm', sample_rate: part.sampleRate };
+      } else {
+        audio.audio_url = part.url;
+      }
+      if (part.promptCacheBreakpoint) {
+        audio.prompt_cache_breakpoint = {
+          mode: part.promptCacheBreakpoint.mode,
+          ...(part.promptCacheBreakpoint.ttl ? { ttl: part.promptCacheBreakpoint.ttl } : {}),
+        };
+      }
+      return audio;
+    }
+    if (part.type !== 'video') {
+      throw new LLMError('UNSUPPORTED_FEATURE', 'Responses 不支持该内容块', {
+        provider: effective.providerId,
+        model: effective.id,
+      });
     }
     const options = videoDetailOptions(effective, part);
     return {
@@ -202,7 +226,13 @@ function buildBody(ctx: AdapterContext): Record<string, unknown> {
   const tools = convertTools(effective, request);
   if (tools) core.tools = tools;
   if (effective.capabilities.responsesEncryptedReplay) core.include = ['reasoning.encrypted_content'];
-  if (request.effort && effective.capabilities.thinkingStyle) core.reasoning = { effort: request.effort };
+  const reasoning: Record<string, unknown> = {};
+  const mode = reasoningModeValue(effective, request);
+  if (mode) reasoning.mode = mode;
+  if (request.effort && effective.capabilities.thinkingStyle) reasoning.effort = request.effort;
+  if (Object.keys(reasoning).length > 0) core.reasoning = reasoning;
+  const tier = serviceTierValue(effective, request);
+  if (tier) core.service_tier = tier;
   if (request.jsonMode === true) core.text = { format: { type: 'json_object' } };
   if (request.promptCacheOptions) {
     const options: Record<string, unknown> = {};
@@ -302,6 +332,7 @@ interface StreamState {
   sawStreamEnd: boolean;
   finalStatus?: string;
   incompleteReason?: string;
+  serviceTier?: string;
   endedTextIds: Set<string>;
 }
 
@@ -462,6 +493,7 @@ function handleOutputItem(
 function handleCompleted(emit: Emit, state: StreamState, response: Record<string, unknown>, context?: ErrorContext): void {
   state.finalStatus = str(response.status) ?? state.finalStatus;
   state.incompleteReason = str(obj(response.incomplete_details)?.reason) ?? state.incompleteReason;
+  state.serviceTier = str(response.service_tier) ?? state.serviceTier;
   const usage = usageFrom(response.usage, context);
   if (usage.seen) state.usage = usage;
   const output = Array.isArray(response.output) ? response.output : [];
@@ -559,7 +591,7 @@ function emitNonStream(ctx: AdapterContext, emit: Emit, json: unknown): void {
   for (const call of state.calls.values()) emitCall(emit, call, context);
   if (state.usage.seen) emit({ type: 'usage', ...state.usage });
   else emit({ type: 'usage', ...EMPTY_USAGE });
-  emit({ type: 'done', stopReason: doneReason(state) });
+  emit({ type: 'done', stopReason: doneReason(state), ...(state.serviceTier ? { serviceTier: state.serviceTier } : {}) });
 }
 
 export const responsesAdapter: Adapter = {
@@ -777,6 +809,11 @@ export const responsesAdapter: Adapter = {
         (state.sawText || state.calls.size > 0 || state.texts.size > 0)) {
       stopReason = state.calls.size > 0 ? 'tool_use' : 'end_turn';
     }
-    emit({ type: 'done', stopReason, ...(truncated ? { truncated: true } : {}) });
+    emit({
+      type: 'done',
+      stopReason,
+      ...(truncated ? { truncated: true } : {}),
+      ...(state.serviceTier ? { serviceTier: state.serviceTier } : {}),
+    });
   },
 };

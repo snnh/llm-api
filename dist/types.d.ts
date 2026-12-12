@@ -1,7 +1,10 @@
 /** Wire protocols. */
 export type InterfaceType = 'openai-chat-completions' | 'anthropic-messages' | 'openai-responses' | 'gemini-generate-content';
 export type CachingMode = 'explicit' | 'auto' | 'none';
-export type Modality = 'text' | 'image' | 'video';
+export type Modality = 'text' | 'image' | 'video' | 'audio';
+export type ReasoningMode = 'standard' | 'pro';
+/** Known OpenAI tiers plus provider-specific custom strings. */
+export type ServiceTier = 'fast' | 'priority' | 'ultrafast' | (string & {});
 export type ThinkingMode = 'enabled' | 'disabled' | 'adaptive';
 export type ThinkingStyle = 'thinking' | 'enable_thinking' | 'effort_only' | 'fixed' | 'extended' | 'adaptive';
 export interface Capabilities {
@@ -11,6 +14,10 @@ export interface Capabilities {
     tools?: boolean;
     /** UI hint only: the library never maps or validates effort values. */
     effort?: string[] | false;
+    /** Responses: reasoning.mode values the model accepts. */
+    reasoningModes?: ReasoningMode[];
+    /** OpenAI Responses / Chat Completions: accepted service_tier values. */
+    serviceTiers?: ServiceTier[];
     /** Advisory only: request keys the model may reject (e.g. sampling params on GPT-6.2). */
     unsupportedParams?: string[];
     thinking?: ThinkingMode[];
@@ -190,6 +197,26 @@ export type VideoPart = ({
     data: string;
     mediaType: string;
 } & VideoOptions);
+export type AudioPart = {
+    type: 'audio';
+    /** OpenAI Responses / Files API file ID. */
+    fileId: string;
+    promptCacheBreakpoint?: PromptCacheBreakpoint;
+} | {
+    type: 'audio';
+    /** Raw base64 bytes; must not include a `data:` prefix. */
+    data: string;
+    mediaType: string;
+    /** Responses only: raw PCM sample rate (8,000–48,000 Hz). */
+    sampleRate?: number;
+    promptCacheBreakpoint?: PromptCacheBreakpoint;
+} | {
+    type: 'audio';
+    /** Gemini file URI / public URL / data: URL. */
+    url: string;
+    mediaType?: string;
+    promptCacheBreakpoint?: PromptCacheBreakpoint;
+};
 export type ContentPart = {
     type: 'text';
     text: string;
@@ -200,7 +227,7 @@ export type ContentPart = {
     type: 'image';
     data: string;
     mediaType: string;
-} | VideoPart;
+} | VideoPart | AudioPart;
 export interface ToolCall {
     id: string;
     name: string;
@@ -306,6 +333,10 @@ export interface ChatRequestBase {
     thinking?: ThinkingMode;
     /** Sent verbatim; the library has no effort mapping. */
     effort?: string;
+    /** Responses only: reasoning.mode, gated by capabilities.reasoningModes. */
+    reasoningMode?: ReasoningMode;
+    /** OpenAI Responses / Chat Completions: service_tier, gated by capabilities.serviceTiers. */
+    serviceTier?: ServiceTier;
     thinkingBudgetTokens?: number;
     /** Responses API only: inserted before the latest user message. */
     configurationUpdates?: ConfigurationUpdate[];
@@ -407,6 +438,7 @@ export type LLMEvent = {
     type: 'done';
     stopReason: StopReason;
     truncated?: boolean;
+    serviceTier?: string;
 } | {
     type: 'error';
     error: import('./errors.ts').LLMError;
@@ -421,6 +453,8 @@ export interface ChatResult {
     stopReason: StopReason;
     /** True when the stream ended without the protocol's terminal event. */
     truncated?: boolean;
+    /** Actual service tier reported by the upstream (OpenAI protocols). */
+    serviceTier?: string;
 }
 export type DiagnosticCode = 'INVALID_TYPE' | 'INVALID_URL' | 'UNKNOWN_FIELD' | 'UNRESOLVED_REF' | 'DUPLICATE_ID' | 'NO_MATCH' | 'AMBIGUOUS_MATCH' | 'UNSUPPORTED_FEATURE' | 'INVALID_VALUE' | 'INVALID_CONFIG' | 'UNKNOWN_MODEL';
 export interface Diagnostic {

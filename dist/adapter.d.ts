@@ -69,6 +69,8 @@ export declare function imageData(part: {
 };
 /** OpenAI-style `video_url` value: URLs pass through, raw bytes become a data URL. */
 export declare function videoUrl(part: VideoPart): string;
+/** Chat Completions input_audio.format accepts only wav/mp3. */
+export declare function audioFormat(mediaType: string): 'wav' | 'mp3' | undefined;
 /** Resolve a user-facing quality key through the model's configured mapping. */
 export declare function resolveVideoQuality(effective: EffectiveModel, quality: string | undefined): string | undefined;
 /** MiniMax/Anthropic-style per-video options (`fps` + `detail`). */

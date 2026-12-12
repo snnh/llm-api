@@ -1,5 +1,5 @@
 import type { EffectiveModel } from './config.ts';
-import type { ChatRequest } from './types.ts';
+import type { ChatRequest, ReasoningMode, ServiceTier } from './types.ts';
 export declare const PROTECTED_BODY_KEYS: string[];
 export declare const CORE_BODY_KEYS: string[];
 /**
@@ -16,6 +16,10 @@ export declare function mergeToolFields(fields: Record<string, unknown>, core?: 
  */
 export declare function fieldMappingError(field: string, target: string | undefined, interfaceType?: string): string | undefined;
 export declare function isPresent(value: unknown): boolean;
+/** Request + capability must both opt in; force bypasses only the declaration check. */
+export declare function reasoningModeValue(effective: EffectiveModel, request: ChatRequest): ReasoningMode | undefined;
+/** Request + capability must both opt in; force bypasses only the declaration check. */
+export declare function serviceTierValue(effective: EffectiveModel, request: ChatRequest): ServiceTier | undefined;
 export declare function resolveApiKey(effective: EffectiveModel, env: Record<string, string | undefined> | undefined): string | undefined;
 export declare function buildHeaders(effective: EffectiveModel, apiKey: string | undefined, extraHeaders?: Record<string, string>): Record<string, string>;
 /** Request keys that are not normalized: forwarded verbatim. */

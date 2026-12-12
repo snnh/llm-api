@@ -3,6 +3,9 @@
 ## 未发布
 
 - 清理 preset 中已下线或即将下线的闭源模型：OpenAI 移除 `gpt-5` / `o3` / `o4` 宽前缀，仅保留现役 GPT-5.2/5.4/5.5/5.6；Anthropic 将 `claude-` 收窄为现役 5.x 与 4.6+（移除 Claude 4.5 及更早）；豆包只保留 Seed 2.1 与 2.0 LTS（移除 260215 旧版）。
+- 新增 GPT-6.3 Astra preset 适配：`gpt-6.3-astra`（1.05M 上下文 / 128K 输出，Responses，`low`–`max` effort，加密推理回放、音频输入与 Fast mode）；persistent reasoning 尚未建模。
+- 新增跨协议音频输入：Responses 支持 `input_audio` 文件 ID / `audio_url` / PCM `format`，Chat Completions 支持 wav/mp3 内联 `input_audio`，Gemini native 支持 `inlineData` / `fileData`；Anthropic Messages 明确拒绝。音频仅允许 `user` 消息，并受 `modalities: ['audio']` 能力声明约束；Responses 的 `audio/pcm` 必须提供 `sampleRate`。
+- 新增 Responses `reasoningMode: 'standard' | 'pro'` 与 OpenAI 协议 `serviceTier`：请求和模型声明同时满足才下发，支持自定义 tier；`ChatResult` / `done` 事件返回上游实际 `serviceTier`。`service_tier` / `reasoning` 为 adapter-owned，`extraBody` / `extra` / 顶层未知字段不能注入或覆盖。
 - 内置 preset 的百度家族适配 `ernie-5.5-flash-preview`（1M 上下文 / 1M 输出上限，默认 64K；纯文本，支持工具调用，`thinking:{type}` + `reasoning_effort` low/medium/high）并新增 `ernie-light-dt-1.0`（1M / 128K；`thinking:{type}` + `reasoning_effort` low/high/max）；`ernie-5.0` 不再由 preset 匹配。
 
 ## 0.3.1 — 2026-12-06

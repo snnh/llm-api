@@ -1,8 +1,12 @@
 import { LLMError } from './errors.ts';
 import type { EffectiveModel } from './config.ts';
-import type { ChatRequest } from './types.ts';
+import type { ChatRequest, ReasoningMode, ServiceTier } from './types.ts';
 
-export const PROTECTED_BODY_KEYS = ['model', 'messages', 'stream', 'tools', 'system', 'input', 'contents', 'systemInstruction'];
+export const PROTECTED_BODY_KEYS = [
+  'model', 'messages', 'stream', 'tools', 'system', 'input', 'contents', 'systemInstruction',
+  // Adapter-owned mode fields: typed request values must not be injected/overridden by extraBody or extra.
+  'reasoning', 'service_tier',
+];
 export const CORE_BODY_KEYS = [...PROTECTED_BODY_KEYS, 'generationConfig'];
 
 /** Message fields that must be owned by the adapter, not by provider.messageFields. */
@@ -106,7 +110,7 @@ export function fieldMappingError(
 
 const NORMALIZED_KEYS = new Set([
   'model', 'provider', 'system', 'systemSuffix', 'messages', 'tools', 'deferredTools', 'thinking', 'effort',
-  'thinkingBudgetTokens', 'configurationUpdates', 'maxTokens', 'temperature', 'topP', 'topK', 'stop', 'seed', 'jsonMode',
+  'reasoningMode', 'serviceTier', 'thinkingBudgetTokens', 'configurationUpdates', 'maxTokens', 'temperature', 'topP', 'topK', 'stop', 'seed', 'jsonMode',
   'cacheBreakpoints', 'promptCacheOptions', 'promptCacheKey', 'serverWebSearch', 'toolPairing', 'headers', 'rawBody', 'extra', 'signal',
 ]);
 
@@ -115,6 +119,22 @@ export function isPresent(value: unknown): boolean {
   if (Array.isArray(value) && value.length === 0) return false;
   if (typeof value === 'object' && !Array.isArray(value) && Object.keys(value as object).length === 0) return false;
   return true;
+}
+
+/** Request + capability must both opt in; force bypasses only the declaration check. */
+export function reasoningModeValue(effective: EffectiveModel, request: ChatRequest): ReasoningMode | undefined {
+  const mode = request.reasoningMode;
+  if (!mode) return undefined;
+  if (!effective.force && !(effective.capabilities.reasoningModes ?? []).includes(mode)) return undefined;
+  return mode;
+}
+
+/** Request + capability must both opt in; force bypasses only the declaration check. */
+export function serviceTierValue(effective: EffectiveModel, request: ChatRequest): ServiceTier | undefined {
+  const tier = request.serviceTier;
+  if (typeof tier !== 'string' || tier.length === 0) return undefined;
+  if (!effective.force && !(effective.capabilities.serviceTiers ?? []).includes(tier)) return undefined;
+  return tier;
 }
 
 export function resolveApiKey(effective: EffectiveModel, env: Record<string, string | undefined> | undefined): string | undefined {

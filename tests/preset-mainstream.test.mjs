@@ -11,8 +11,8 @@ test('mainstream preset loads clean and resolves every flagship', () => {
   const diagnostics = llm.validate();
   assert.deepEqual(diagnostics.filter((d) => d.severity === 'error'), []);
   assert.equal(config.providers.length, 21);
-  assert.equal(config.families?.length, 39);
-  assert.equal(config.models?.length, 29);
+  assert.equal(config.families?.length, 40);
+  assert.equal(config.models?.length, 30);
 
   const expectations = [
     ['deepseek-v4-pro', 'deepseek', 1000000, 384000],
@@ -32,6 +32,7 @@ test('mainstream preset loads clean and resolves every flagship', () => {
     ['claude-opus-5-5', 'anthropic', 1000000, 128000],
     ['claude-sonnet-5-5', 'anthropic', 1000000, 128000],
     ['gpt-6-astra', 'openai', 1050000, 128000],
+    ['gpt-6.3-astra', 'openai', 1050000, 128000],
     ['gpt-6.2-astra', 'openai', 1050000, 128000],
     ['gpt-6.2-sol', 'openai', 1050000, 128000],
     ['gemini-4-argon', 'google', 1048576, 65536],
@@ -98,14 +99,28 @@ test('preset declares each vendor dialect exactly once', () => {
   assert.equal(llm.model('gemini-4-argon').interfaceType, 'openai-chat-completions');
   assert.equal(llm.model('gemini-4-argon-native').interfaceType, 'gemini-generate-content');
   assert.equal(llm.model('gemini-4-argon-native').capabilities.thinkingStyle, 'effort_only');
+  assert.deepEqual(llm.model('gemini-4-argon-native').capabilities.modalities, ['text', 'image', 'video', 'audio']);
+  assert.deepEqual(llm.model('gemini-3.8-flash-native').capabilities.modalities, ['text', 'image', 'video', 'audio']);
   assert.deepEqual(llm.model('gemini-4-argon-native').capabilities.videoQuality, {
     low: 'MEDIA_RESOLUTION_LOW',
     medium: 'MEDIA_RESOLUTION_MEDIUM',
     default: 'MEDIA_RESOLUTION_MEDIUM',
     high: 'MEDIA_RESOLUTION_HIGH',
   });
+  assert.equal(llm.model('gpt-6.3-astra').capabilities.thinkingStyle, 'effort_only');
+  assert.deepEqual(llm.model('gpt-6.3-astra').capabilities.effort, ['low', 'medium', 'high', 'xhigh', 'max']);
+  assert.deepEqual(llm.model('gpt-6.3-astra').capabilities.modalities, ['text', 'image', 'audio']);
+  assert.deepEqual(llm.model('gpt-6.3-astra').capabilities.reasoningModes, ['standard']);
+  assert.deepEqual(llm.model('gpt-6.3-astra').capabilities.serviceTiers, ['fast', 'priority']);
+  assert.equal(llm.model('gpt-6.3-astra').capabilities.responsesEncryptedReplay, true);
+  assert.deepEqual(llm.model('gpt-6.3-astra').capabilities.unsupportedParams, [
+    'temperature', 'topP', 'top_p', 'topLogprobs', 'top_logprobs', 'logprobs',
+  ]);
   assert.equal(llm.model('gpt-6.2-astra').capabilities.thinkingStyle, 'effort_only');
   assert.deepEqual(llm.model('gpt-6.2-astra').capabilities.effort, ['low', 'medium', 'high', 'xhigh', 'max']);
+  assert.deepEqual(llm.model('gpt-6.2-astra').capabilities.reasoningModes, ['standard', 'pro']);
+  assert.deepEqual(llm.model('gpt-6.2-astra').capabilities.serviceTiers, ['fast', 'priority', 'ultrafast']);
+  assert.deepEqual(llm.model('gpt-6-astra').capabilities.serviceTiers, ['fast', 'priority', 'ultrafast']);
   assert.deepEqual(llm.model('gpt-6.2-astra').capabilities.unsupportedParams, [
     'temperature', 'topP', 'top_p', 'topLogprobs', 'top_logprobs', 'logprobs',
   ]);
@@ -293,6 +308,32 @@ test('preset requests hit the right wire shapes', async (t) => {
   assert.equal(lastBody().max_output_tokens, undefined);
   await ask('gpt-6-astra', { effort: 'high', maxTokens: 2048 });
   assert.equal(lastBody().max_output_tokens, 2048);
+
+  // GPT-6.3：effort low–max + 加密推理回放 + 音频输入 + Fast mode
+  await ask('gpt-6.3-astra', { effort: 'xhigh' });
+  assert.deepEqual(lastBody().reasoning, { effort: 'xhigh' });
+  assert.equal(lastBody().include[0], 'reasoning.encrypted_content');
+  await ask('gpt-6.3-astra', { effort: 'max', maxTokens: 4096 });
+  assert.equal(lastBody().max_output_tokens, 4096);
+  assert.equal(lastBody().reasoning_effort, undefined);
+  await ask('gpt-6.3-astra', {
+    reasoningMode: 'standard',
+    serviceTier: 'fast',
+    messages: [{
+      role: 'user',
+      content: [
+        { type: 'text', text: 'listen' },
+        { type: 'audio', fileId: 'file-1' },
+      ],
+    }],
+  });
+  assert.deepEqual(lastBody().reasoning, { mode: 'standard' });
+  assert.equal(lastBody().service_tier, 'fast');
+  assert.deepEqual(lastBody().input[0].content[1], { type: 'input_audio', file_id: 'file-1' });
+  await ask('gpt-6.3-astra', { serviceTier: 'ultrafast' });
+  assert.equal(lastBody().service_tier, undefined);
+  await ask('gpt-6.3-astra', { reasoningMode: 'pro' });
+  assert.equal(lastBody().reasoning, undefined);
 
   // GPT-6.2：推理常开、medium 起步、拒绝采样参数
   await ask('gpt-6.2-astra', { effort: 'medium' });

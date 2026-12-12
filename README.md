@@ -130,7 +130,7 @@ await llm.chat({
 - **优先级**：`model > family > provider`。`models[]` 是可选补丁：标量替换、对象按 key 合并、设为 `null` 删除继承项。
 - **自描述模型**：声明模型不强制绑定 `family`；未命中家族时使用 `provider` + `model` 自身配置并给出 `warning`。
 - **ID 与寻址**：`id` 与 `aliases` 允许汉字、字母、数字、`.`、`_`、`-`、`:`、`/`（最长 64 字符）。精确声明的 `id`/`alias` 优先于 `provider/model` 拆分；provider id 含 `/` 时按最长前缀匹配；原始上游模型名建议写入 `upstream`。
-- **核心字段保护**：`fieldMap` / `compat.maxTokensField` / `toolFields` 只能重命名厂商字段，禁止覆盖适配器拥有的 `model` / `messages` / `tools` / `role` / `content` 等 wire 核心字段（`validate()` 直接报错，且 `force: true` 不可绕过）。
+- **核心字段保护**：`fieldMap` / `compat.maxTokensField` / `toolFields` 只能重命名厂商字段，禁止覆盖适配器拥有的 `model` / `messages` / `tools` / `role` / `content` / `reasoning` / `service_tier` 等 wire 核心字段（`validate()` 直接报错，且 `force: true` 不可绕过）。
 
 ### 顶层 `defaults` 与传输保护
 
@@ -156,17 +156,18 @@ await llm.chat({
 ### 不瞎传原则
 
 1. **空值剔除**：`undefined` / `null` / 空数组 / 空对象一律不写入请求体。
-2. **未声明不发**：`caching: auto | none` 不打 `cache_control`；未声明 `thinkingStyle` 不发思考参数；`includeUsage: false` 不发 `stream_options`。
+2. **未声明不发**：`caching: auto | none` 不打 `cache_control`；未声明 `thinkingStyle` 不发思考参数；未声明 `reasoningModes` / `serviceTiers` 不发 `reasoning.mode` / `service_tier`；`includeUsage: false` 不发 `stream_options`。
 3. **尊重调用方意图**：`maxTokens` / `temperature` / `topP` / `topK` / `stop` / `seed` / `jsonMode` 仅在请求显式传入时发送。`families[].defaults` / `models[].defaults` 默认不参与请求 fallback，只有显式设置 `defaults.apply: true` 时才兜底（且请求值优先）。
 4. **上游必填例外**：Anthropic 的 `max_tokens` 为协议必填，按 `请求 → (apply 时的) defaults.maxTokens → maxOutput → 65536` 取值。
 5. **原样透传**：`effort` / `thinking` / `thinkingBudgetTokens` 原样下发，库不做档位映射。
 
 ### 能力声明（`capabilities`）与强制模式（`force`）
 
-可声明字段：`modalities`、`videoQuality`、`tools`、`thinking`、`thinkingStyle`（沿用 openwebcode 六值）、`effort`（仅 UI 提示）、`unsupportedParams`（仅建议，不拦截）、`reasoningContent`、`outputConfigEffort`、`deferLoading`、`parallelToolCalls`、`responsesEncryptedReplay`。
+可声明字段：`modalities`、`videoQuality`、`tools`、`thinking`、`thinkingStyle`（沿用 openwebcode 六值）、`effort`（仅 UI 提示）、`reasoningModes`（Responses 的 `standard` / `pro`）、`serviceTiers`（OpenAI 协议的 tier 白名单，支持自定义字符串）、`unsupportedParams`（仅建议，不拦截）、`reasoningContent`、`outputConfigEffort`、`deferLoading`、`parallelToolCalls`、`responsesEncryptedReplay`。
 
-- **延迟报错机制**：当前 wire 暂不支持的能力组合可照常声明，配置期默认不拒绝；只有请求实际用到时才抛 `UNSUPPORTED_FEATURE`（“暂不支持该功能”）。如需在配置期提前报错，实例化时传入 `{ strictCapabilities: true }`。
-- **强制模式（`force: true`）**：可写在配置根、`provider`、`family` 或 `model` 上（最具体层优先）。开启后跳过运行时的能力声明校验（图片/视频、`thinking`、`tools`、`deferLoading`），直接按用户参数下发，交由上游决定：
+- **延迟报错机制**：当前 wire 暂不支持的能力组合可照常声明，配置期默认不拒绝；只有请求实际用到时才抛 `UNSUPPORTED_FEATURE`（“暂不支持该功能”）。如需在配置期提前报错，实例化时传入 `{ strictCapabilities: true }`。例外：Anthropic Messages 的 `modalities: ['audio']` 没有上游映射，配置期直接报错。
+- **双条件下发**：`reasoningMode` / `serviceTier` 只有请求显式设置、且对应模型 `capabilities` 声明包含该值时才发送；任一条件缺失就省略，不推断、不报错。`force: true` 只绕过声明检查，仍要求请求显式给出值。`service_tier` / `reasoning` 是 adapter-owned 字段，`extraBody` / `extra` / 顶层未知字段不能注入或覆盖；需要完全自定义时使用 `rawBody`。
+- **强制模式（`force: true`）**：可写在配置根、`provider`、`family` 或 `model` 上（最具体层优先）。开启后跳过运行时的能力声明校验（图片/视频/音频、`thinking`、`tools`、`deferLoading`、`reasoningMode` / `serviceTier` 声明），直接按用户参数下发，交由上游决定：
 
 ```yaml
 force: true # 全局开启
@@ -191,6 +192,18 @@ await llm.chat({
   model: 'gpt-6.2-astra',
   messages: [{ role: 'user', content: '继续分析失败模式。' }],
   configurationUpdates: [{ reasoning: { effort: 'high' } }],
+});
+```
+
+- **推理模式与服务层级**：`reasoningMode` 映射到 `reasoning.mode`，`serviceTier` 映射到 `service_tier`；两者都受模型能力声明约束。`standard` / `pro` 与 `effort` 相互独立，可同时发送：
+
+```ts
+await llm.chat({
+  model: 'gpt-6.2-sol',
+  messages: [{ role: 'user', content: '审查这份迁移方案。' }],
+  reasoningMode: 'pro',
+  effort: 'medium',
+  serviceTier: 'fast', // fast / priority / ultrafast / 自定义
 });
 ```
 
@@ -319,6 +332,36 @@ await llm.chat({
 
 ---
 
+### 多模态：音频输入
+
+统一音频内容块支持文件 ID、内联 base64 和文件 URI 三种来源（按 wire 取用）：
+
+```ts
+type AudioPart =
+  | { type: 'audio'; fileId: string }
+  | { type: 'audio'; data: string; mediaType: string; sampleRate?: number }
+  | { type: 'audio'; url: string; mediaType?: string };
+```
+
+```ts
+await llm.chat({
+  model: 'gpt-6.3-astra',
+  messages: [{
+    role: 'user',
+    content: [
+      { type: 'audio', fileId: 'file-abc123' },
+      { type: 'text', text: '这段录音里发生了什么？' },
+    ],
+  }],
+});
+```
+
+- **角色限制**：音频仅允许 `user` 消息；模型若声明了 `capabilities.modalities`，须包含 `'audio'`。
+- **Responses**：`fileId` → `input_audio.file_id`；`data` → `audio_url` 的 base64 data URL；`url` → `audio_url`。`audio/pcm` 必须提供 `sampleRate`（8,000–48,000），映射为 `format: { type: 'audio/pcm', sample_rate }`；其他媒体类型不发送 `format`。支持音频块级 `promptCacheBreakpoint`。
+- **Chat Completions**：只支持内联 `data + mediaType`，映射为 `input_audio: { data, format }`；`format` 仅支持 `audio/wav` 或 `audio/mpeg`（mp3），`fileId` / `url` 会被拒绝。库不会自动补 `modalities`；需要音频输出或兼容端点要求时，用 `extra: { modalities: ['text', 'audio'] }` 显式补充。
+- **Gemini native**：`data` 或 base64 `data:` URL → `inlineData`；文件 URI / 公网 URL → `fileData`（必须提供 `mediaType`）；不支持 `fileId`。Gemini 的 OpenAI 兼容端点不声明音频。
+- **Anthropic Messages**：官方没有 audio content block，声明或请求音频都会明确报 `UNSUPPORTED_FEATURE`。
+
 ### 多模态：视频与图片输入
 
 统一视频内容块采用判别式联合（`url` 与 `data + mediaType` 二选一）：
@@ -394,7 +437,9 @@ const { images } = await llm.image({
 | `configurationUpdates` | `openai-responses` | 在最新 user 输入前插入 `configuration_update`，动态改 effort/format |
 | `promptCacheOptions` | `openai-responses` | `mode` / `ttl` / `prewarm` → `prompt_cache_options` |
 | `promptCacheKey` | `openai-responses` | 独立缓存记账 → `prompt_cache_key` |
-| `promptCacheBreakpoint` | `openai-responses` | 文本块显式缓存断点 → `prompt_cache_breakpoint` |
+| `reasoningMode` | `openai-responses` | `standard` / `pro` → `reasoning.mode`；需模型声明 |
+| `serviceTier` | `openai-responses` / `openai-chat-completions` | → `service_tier`；需模型声明，支持自定义 tier |
+| `promptCacheBreakpoint` | `openai-responses` | 文本 / 音频块显式缓存断点 → `prompt_cache_breakpoint` |
 | `async: true` 工具 | `openai-responses` | 异步工具声明与回放 |
 | `serverWebSearch` | `openai-responses` | 在 `tools` 末尾附加内置 `{"type":"web_search"}` |
 | `cacheBreakpoints` | `anthropic-messages` + `caching: explicit` | 按消息 `id` 设置 `cache_control` 断点（超过 4 个报错，不静默截断） |
@@ -416,6 +461,7 @@ const { images } = await llm.image({
 - **`thinking_end`**：Responses 返回的完整 reasoning item 放在 `thinking_end.item`（聚合结果含多条时按序放在 `thinking.items`，`thinking.item` 保留最后一条兼容旧代码）；`signature` 保留 item id 或 Gemini thought signature。
 - **`text_end` / `tool_call`**：`text_end.itemId` / `phase` 对应 Responses 权威标识；`text_end.signature` / `tool_call.signature` / `tool_call.providerId` 对应 Gemini 签名与调用 ID。
 - **`server_tool` / `web_search_call`**：前者为实时活动，后者携带完整 item 可按 “Pass back as-is” 原样回放。
+- **`done.serviceTier`**：OpenAI 协议返回的实际 service tier；`chat()` 聚合结果同时在 `ChatResult.serviceTier` 暴露，可用于识别 Fast 被上游降级为 `default`。
 - **提前中止**：消费端 `break` / `return` / 抛错时，库会自动 `abort` 上游 HTTP 请求。
 
 ### 错误码与截断处理
@@ -467,7 +513,7 @@ llm.concurrency();              // { [providerId]: { active, queued, peak } }
 ### 内置 Preset 覆盖总览（`presets/mainstream-2026-12.config.yaml`）
 
 <details>
-<summary>展开查看 21 端点 / 39 家族 / 29 旗舰模型覆盖表与厂商注意事项（2026-12-06 核对）</summary>
+<summary>展开查看 21 端点 / 40 家族 / 30 旗舰模型覆盖表与厂商注意事项（2026-12-06 核对）</summary>
 
 | 厂商 | 当前型号 | 上下文 / 输出 | 协议与方言要点 |
 |---|---|---|---|
@@ -478,7 +524,7 @@ llm.concurrency();              // { [providerId]: { active, queued, peak } }
 | **MiniMax** | `M4`（Anthropic / OpenAI / Responses）、`M3.1-Flash` / `M3` / `M2` | 1M / 256K（M4 Anthropic 默认 128K） | M4 三线适配：Anthropic 用 `thinking: adaptive` + `output_config.effort`；OpenAI 用 `reasoning_effort` + `reasoning_content`；Responses 用 `reasoning.effort`；三线均支持视频输入 |
 | **百度** | `ernie-5.5-flash-preview` / `ernie-light-dt-1.0` / `4.5-vl` | 1M / 1M（默认 64K）；1M / 128K；256K / 64K | `thinking:{type}` + `reasoning_effort`（5.5：low/medium/high，Light DT：low/high/max）；5.5 与 Light DT 为纯文本，4.5-vl 支持视频输入 |
 | **腾讯 / 豆包 / 阶跃** | `hy3` / `hy4`、`doubao-seed-2-1*` / 2.0 LTS、`step-*` | 256K / 64K | family 前缀匹配；豆包只保留现役 Seed 2.1 与 2.0 LTS |
-| **OpenAI** | `gpt-6.2-astra` / `6.2-sol`、`6-astra` / `6.1-sol` / `6-luna` | 1.05M / 128K | Responses；`reasoning.effort`（6.2 仅 `low`–`max`）+ `prompt_cache_options` + 加密推理回放 + 异步工具 |
+| **OpenAI** | `gpt-6.3-astra`、`6.2-astra` / `6.2-sol`、`6-astra` / `6.1-sol` / `6-luna` | 1.05M / 128K | Responses；6.3 支持音频输入与 Fast；6/6.2 支持 Pro 与 Ultrafast；`reasoning.effort` + `prompt_cache_options` + 加密推理回放 + 异步工具 |
 | **Anthropic** | `opus` / `sonnet` / `haiku 5.5`、`fable 5.2`（含现役 4.6–4.8 / Haiku 4.5） | 1M / 128K | adaptive 思考 + `output_config.effort`，显式缓存断点；4.5 及更早不再匹配 |
 | **Google** | `gemini-4-argon` / `gemini-3.8-flash`（兼容层）；`*-native`（原生） | 1M / 64K | 兼容层用 `extra: { thinking_level }`；原生线 `effort` → `thinkingLevel`，支持签名回放 |
 | **xAI** | `grok-4.7` | 500K / 64K | `reasoning_effort` |
@@ -487,7 +533,8 @@ llm.concurrency();              // { [providerId]: { active, queued, peak } }
 
 **厂商关键注意事项**：
 - **数据核对**：上下文/输出为核对日官方值，生产前建议用 `llm.model(id)` 核对；preset 不含任何价格字段。
-- **OpenAI GPT-6.2**：工具调用须走 Responses；不接受 `none`/`minimal` effort；官方建议 effort 非 `none` 时移除 `temperature`/`top_p`/`top_logprobs`（本地仅记入 `unsupportedParams` 不拦截）。推理项会因前缀编辑、`safety_identifier` 变化或跨家族被丢弃，多轮请保持前缀并原样回放输出项；WebSocket mid-turn steering 尚未封装。
+- **OpenAI GPT-6.2 / 6.3**：工具调用须走 Responses；不接受 `none`/`minimal` effort；官方建议 effort 非 `none` 时移除 `temperature`/`top_p`/`top_logprobs`（本地仅记入 `unsupportedParams` 不拦截）。推理项会因前缀编辑、`safety_identifier` 变化或跨家族被丢弃，多轮请保持前缀并原样回放输出项；WebSocket mid-turn steering 尚未封装。
+- **OpenAI GPT-6.3**：preset 走 Responses，支持 `low`/`medium`/`high`/`xhigh`/`max`、音频输入与 Fast；不支持 pro / ultrafast。视频理解工具和 persistent reasoning 仍未建模，需要时用 `rawBody`。
 - **MiniMax M4**：裸名 `MiniMax-M4` 默认走官方推荐的 Anthropic Messages（Bearer 鉴权），另提供 `MiniMax-M4-openai` 与 `MiniMax-M4-responses`。Anthropic 线仅接受 `enabled`/`adaptive`；OpenAI/Responses 线为 `effort_only`，用 `effort`（`low`–`max`）调深度。
 - **DeepSeek**：Responses API 为无状态，不支持 `configuration_update`，直接通过请求级 `effort`（`none`/`low`/`high`/`max`）调节；Anthropic Messages 线则支持末尾 `role: 'system'` 更新工具与逐消息 effort。`deepseek-flash` 支持图片，`deepseek-v4-pro` 不支持。
 - **已下线模型清理**：preset 不再匹配 OpenAI `gpt-5` / `o3` / `o4` 旧前缀，Anthropic `claude-` 全通配，豆包 `doubao-` 全通配；GPT-5 只保留现役 5.2/5.4/5.5/5.6，Claude 只保留现役 5.x 与 4.6+，豆包只保留 Seed 2.1 与 2.0 LTS。
@@ -500,10 +547,11 @@ llm.concurrency();              // { [providerId]: { active, queued, peak } }
 
 | 能力 / 接口 | 状态 | 核心特性 |
 |---|---|---|
-| `openai-chat-completions` | ✅ | 流式/非流式、tools、usage、thinking、`reasoning_content`、`includeUsage` |
+| `openai-chat-completions` | ✅ | 流式/非流式、tools、usage、thinking、`reasoning_content`、`includeUsage`、音频输入、`service_tier` |
 | `anthropic-messages` | ✅ | 流式/非流式、tools、thinking 签名与多块 `redacted_thinking` 回放、末尾 system/tool/effort 更新、explicit/auto 缓存、`deferLoading` |
-| `openai-responses` | ✅ | 非流式 + SSE、`function_call`、异步工具、`configurationUpdates`、`promptCacheOptions` / `promptCacheKey` / 显式断点、加密与纯文本推理回放 |
+| `openai-responses` | ✅ | 非流式 + SSE、`function_call`、异步工具、`configurationUpdates`、`promptCacheOptions` / `promptCacheKey` / 显式断点、加密与纯文本推理回放、Pro mode、`service_tier`、音频输入 |
 | `gemini-generate-content` | ✅ | 原生流式/非流式、`contents/parts`、`systemInstruction`、function calling、`thinkingConfig`、usage、thought signature 回放、`discover()` |
+| 音频输入 | ✅ | Responses `input_audio`（文件 ID / audio_url / PCM）、Chat `input_audio`（wav/mp3 内联）、Gemini `inlineData` / `fileData`；Anthropic 明确拒绝 |
 | 视频输入 | ✅ | Chat `video_url`、Responses `input_video`、Anthropic `video`（MiniMax）、Gemini `inlineData` / `fileData`（仅 user 消息） |
 | `embed` / `rerank` / `image` | ✅ | 端点 `path` / `readPath` 可配；embedding 自动按 `index` 排序并校验完整性 |
 | 服务发现与并发控制 | ✅ | `discover()`、`refresh()`、按 provider `maxConcurrent` 排队与统计 |

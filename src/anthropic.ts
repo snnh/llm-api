@@ -44,6 +44,18 @@ function contentBlocks(effective: AdapterContext['effective'], content: string |
       const image = imageData(part);
       return { type: 'image', source: { type: 'base64', media_type: image.mediaType, data: image.data } };
     }
+    if (part.type === 'audio') {
+      throw new LLMError('UNSUPPORTED_FEATURE', 'Anthropic Messages 不支持音频输入', {
+        provider: effective.providerId,
+        model: effective.id,
+      });
+    }
+    if (part.type !== 'video') {
+      throw new LLMError('UNSUPPORTED_FEATURE', 'Anthropic Messages 不支持该内容块', {
+        provider: effective.providerId,
+        model: effective.id,
+      });
+    }
     return videoBlock(effective, part);
   });
 }
