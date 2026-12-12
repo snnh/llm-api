@@ -63,15 +63,16 @@ pnpm verify:registry # 发布后核对 npm version / latest / deprecated
 | `src/anthropic.ts` | Anthropic Messages 适配器（含尾部 system 更新、thinking 回放） |
 | `src/responses.ts` | OpenAI Responses 适配器（含 reasoning、配置更新、缓存、异步工具） |
 | `src/gemini.ts` | Gemini 原生 `generateContent` / `streamGenerateContent` 适配器 |
-| `src/params.ts` | 认证 header、body 合并、采样参数、thinking 字段映射 |
+| `src/adapter.ts` | 适配器公共 helper（URL 拼接、多模态归一化、usage/stopReason 映射、非 SSE JSON 读取） |
+| `src/params.ts` | 认证 header、body 合并、采样参数、thinking / `reasoningMode` / `serviceTier` 字段映射 |
 | `src/transport.ts` | `fetch`、超时/取消/重试、HTTP 错误分类、SSE 读取 |
 | `src/paths.ts` | 配置路径选择辅助 |
 | `src/errors.ts` | `LLMError`、错误码与类型守卫 |
-| `presets/` | 内置主流配置（当前 `mainstream-2026-12.config.yaml`，21 端点 / 38 家族 / 29 模型） |
+| `presets/` | 内置主流配置（当前 `mainstream-2026-12.config.yaml`，21 端点 / 40 家族 / 30 模型） |
 | `examples/` | 基础示例与网页参考实现；网页不是库本体 |
 | `tests/` | `node:test` 契约测试；`tests/helpers/mock.mjs` 提供本地 mock HTTP 上游；`tests/type-contracts.ts` 参与 `tsc` 编译期契约检查 |
 | `dist/` | `tsc` 构建产物，仓库跟踪并随源码提交 |
-| `README.md` / `CHANGELOG.md` | 使用文档、版本记录；`PLAN.md` 为本地设计记录，不提交 |
+| `README.md` / `docs/` / `CHANGELOG.md` | 首页入口、分册技术文档（配置/协议与多模态/API/Preset）、版本记录；`PLAN.md` 为本地设计记录，不提交 |
 
 ## 核心原则
 
@@ -115,13 +116,13 @@ pnpm verify:registry # 发布后核对 npm version / latest / deprecated
 - 不要手改 `dist/`。修改 `src/` 后运行 `pnpm build`，并把生成的 `dist/` 一起提交。
 - `src/` 内 TypeScript 使用 ESM、NodeNext 和 `.ts` 导入后缀；构建配置会重写到 `.js`。
 - 现有风格是 2 空格、单引号、分号；没有自动格式化脚本，跟随相邻代码。
-- 改公共 API/配置形状时同步更新 `types.ts`、README、CHANGELOG，并补测试；本地 `PLAN.md` 可按需同步，但不提交。
+- 改公共 API/配置形状时同步更新 `types.ts`、`README.md`、`docs/`、`CHANGELOG.md`，并补测试；本地 `PLAN.md` 可按需同步，但不提交。
 
 ### 测试
 
 - 使用 `node:test` + `node:assert/strict`；HTTP 测试使用 `startMock` / `sendJson` / `sendSse`，不依赖真实密钥或外网。
 - 每个新 wire 行为、能力校验、错误路径和配置映射都应有本地 mock 断言。
-- `tests/preset-mainstream.test.mjs` 会检查 preset 的数量和代表性解析；改 preset 后同步更新该测试与 README 计数。
+- `tests/preset-mainstream.test.mjs` 会检查 preset 的数量和代表性解析；改 preset 后同步更新该测试、`README.md`、`docs/presets.md` 与 `AGENTS.md` 中的计数。
 
 ### 明确不做
 

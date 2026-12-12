@@ -17,6 +17,7 @@
     "src",
     "presets",
     "examples",
+    "docs",
     "README.md",
     "CHANGELOG.md",
     "LICENSE"

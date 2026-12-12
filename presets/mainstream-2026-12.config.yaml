@@ -1,15 +1,16 @@
-# 主流模型配置（核对日期：2026-12-06）
+# 主流模型配置（核对日期：2026-12-12；21 端点 / 40 家族 / 30 模型）
 #
 # 覆盖：DeepSeek V4、Qwen3.8、GLM-5.3、Kimi K3、MiniMax M4 / M3.1、ERNIE 5.5 / Light DT、腾讯混元、
 #      豆包（Ark）、StepFun、OpenAI GPT-6.3 / 6.2 / 6 / 6.1、Anthropic Claude 5.5、Google Gemini 4/3.8、
 #      DeepSeek Chat + Responses + Anthropic Messages、MiniMax Chat + Responses + Anthropic Messages、
 #      xAI Grok 4.7、Mistral Large 4，以及 OpenRouter 聚合与本地 Ollama。
 #
-# 用法：
-#   const config = loadConfig('presets/mainstream-2026-12.config.yaml')
-#   const llm = createLLM(config, { source: ... })
-#   llm.chat({ model: 'claude-opus-5-5', messages: [...] })
-#   也可写 'anthropic/claude-opus-5-5' 指定端点。
+# 用法（npm 安装后推荐）：
+#   import { fileURLToPath } from 'node:url'
+#   const presetPath = fileURLToPath(import.meta.resolve('@snnh/llm-api/presets/mainstream-2026-12.config.yaml'))
+#   const llm = createLLM(loadConfig(presetPath))
+#   llm.chat({ model: 'claude-opus-5-5', messages: [...] }) // 也可写 'anthropic/claude-opus-5-5' 指定端点
+# 仓库本地可直接写：loadConfig('presets/mainstream-2026-12.config.yaml')
 #
 # 注意：
 # - 只声明已知事实；不确定的上下文/输出上限取保守值并在注释里标注。
