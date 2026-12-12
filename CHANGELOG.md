@@ -2,7 +2,8 @@
 
 ## 未发布
 
-- 内置 preset 的百度家族由 `ernie-5` 更新为 `ernie-5.5`；`ernie-5.0` 不再由 preset 匹配，需要旧模型的下游应自行声明 model 或保留旧配置。
+- 清理 preset 中已下线或即将下线的闭源模型：OpenAI 移除 `gpt-5` / `o3` / `o4` 宽前缀，仅保留现役 GPT-5.2/5.4/5.5/5.6；Anthropic 将 `claude-` 收窄为现役 5.x 与 4.6+（移除 Claude 4.5 及更早）；豆包只保留 Seed 2.1 与 2.0 LTS（移除 260215 旧版）。
+- 内置 preset 的百度家族适配 `ernie-5.5-flash-preview`（1M 上下文 / 1M 输出上限，默认 64K；纯文本，支持工具调用，`thinking:{type}` + `reasoning_effort` low/medium/high）并新增 `ernie-light-dt-1.0`（1M / 128K；`thinking:{type}` + `reasoning_effort` low/high/max）；`ernie-5.0` 不再由 preset 匹配。
 
 ## 0.3.1 — 2026-12-06
 

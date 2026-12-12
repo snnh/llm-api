@@ -1,6 +1,6 @@
-# 主流模型配置（核对日期：2026-12-05）
+# 主流模型配置（核对日期：2026-12-06）
 #
-# 覆盖：DeepSeek V4、Qwen3.8、GLM-5.3、Kimi K3、MiniMax M4 / M3.1、ERNIE 5.5、腾讯混元、
+# 覆盖：DeepSeek V4、Qwen3.8、GLM-5.3、Kimi K3、MiniMax M4 / M3.1、ERNIE 5.5 / Light DT、腾讯混元、
 #      豆包（Ark）、StepFun、OpenAI GPT-6.2 / 6 / 6.1、Anthropic Claude 5.5、Google Gemini 4/3.8、
 #      DeepSeek Chat + Responses + Anthropic Messages、MiniMax Chat + Responses + Anthropic Messages、
 #      xAI Grok 4.7、Mistral Large 4，以及 OpenRouter 聚合与本地 Ollama。
@@ -413,16 +413,35 @@ families:
       reasoningContent: true
 
   # ---------------------------------------------------------------- 百度
+  # ERNIE 5.5 Flash Preview：官方模型表 1M 上下文 / 1M 输出上限；默认输出 64K。
+  # 纯文本模型，支持 Agent/工具调用；thinking 可开可关，reasoning_effort 支持 low/medium/high。
   - id: ernie-5.5
-    match: ['ernie-5.5']
+    match: ['ernie-5.5-flash-preview', 'ernie-5.5']
     provider: baidu
-    contextWindow: 256000
-    maxOutput: 65536
+    contextWindow: 1000000
+    maxOutput: 1000000
     capabilities:
       tools: true
-      modalities: [text, image, video]
+      modalities: [text]
       thinking: [enabled, disabled]
+      effort: [low, medium, high]
       thinkingStyle: thinking
+      reasoningContent: true
+
+  # ERNIE Light DT 1.0：1M 上下文 / 128K 输出；thinking 可开可关。
+  # reasoning_effort 默认 max，支持 low/high/max。
+  - id: ernie-light-dt
+    match: ['ernie-light-dt']
+    provider: baidu
+    contextWindow: 1000000
+    maxOutput: 131072
+    capabilities:
+      tools: true
+      modalities: [text]
+      thinking: [enabled, disabled]
+      effort: [low, high, max]
+      thinkingStyle: thinking
+      reasoningContent: true
 
   - id: ernie-4.5-vl
     match: ['ernie-4.5']
@@ -439,8 +458,14 @@ families:
     maxOutput: 65536
     capabilities: { tools: true, modalities: [text, image] }
 
+  # 只保留现役文本模型：Seed 2.1 系列 + 2.0 LTS；260215 等已下线/待下线旧版不再命中。
   - id: doubao
-    match: ['doubao-']
+    match:
+      - 'doubao-seed-2-1'
+      - 'doubao-seed-2-0-lite-260428'
+      - 'doubao-seed-2-0-mini-260428'
+      - 'doubao-seed-character'
+      - 'doubao-seed-evolving'
     provider: bytedance
     contextWindow: 256000
     maxOutput: 65536
@@ -481,8 +506,14 @@ families:
       unsupportedParams: [temperature, topP, top_p, topLogprobs, top_logprobs, logprobs]  # 官方：reasoning effort 非 none 时移除；仅建议，不拦截
     # 最大输入 922K；工具调用只能走 Responses，family 已绑定 openai-responses
 
+  # 仅保留现役 GPT-5.2/5.4/5.5/5.6 及官方变体；gpt-5、o3、o4 等旧前缀已移除。
+  # 5.4+ 实际上下文 1.05M，这里保守取 400K；需要精确值时请显式声明 model。
   - id: gpt-5
-    match: ['gpt-5', 'o3', 'o4']
+    match:
+      - '^gpt-5\.2(?:-pro)?$'
+      - '^gpt-5\.4(?:-(?:mini|pro))?$'
+      - '^gpt-5\.5(?:-pro)?$'
+      - '^gpt-5\.6(?:-(?:luna|sol|terra))?$'
     provider: openai
     contextWindow: 400000
     maxOutput: 128000
@@ -494,8 +525,20 @@ families:
       responsesEncryptedReplay: true
 
   # ---------------------------------------------------------------- Anthropic
+  # 仅保留现役 Claude：5.x 全系 + 4.6/4.7/4.8 + Haiku 4.5。
+  # Claude 4.5 及更早（已退役或待退役）不再命中。
   - id: claude-5
-    match: ['claude-']
+    match:
+      - 'claude-opus-5'
+      - 'claude-sonnet-5'
+      - 'claude-haiku-5'
+      - 'claude-fable-5'
+      - 'claude-mythos-5'
+      - 'claude-opus-4-8'
+      - 'claude-opus-4-7'
+      - 'claude-opus-4-6'
+      - 'claude-sonnet-4-6'
+      - 'claude-haiku-4-5'
     provider: anthropic
     contextWindow: 1000000
     maxOutput: 128000

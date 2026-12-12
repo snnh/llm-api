@@ -11,7 +11,7 @@ test('mainstream preset loads clean and resolves every flagship', () => {
   const diagnostics = llm.validate();
   assert.deepEqual(diagnostics.filter((d) => d.severity === 'error'), []);
   assert.equal(config.providers.length, 21);
-  assert.equal(config.families?.length, 38);
+  assert.equal(config.families?.length, 39);
   assert.equal(config.models?.length, 29);
 
   const expectations = [
@@ -39,10 +39,11 @@ test('mainstream preset loads clean and resolves every flagship', () => {
     ['gemini-3.8-flash-native', 'google-native', 1000000, 65536],
     ['grok-4.7', 'xai', 500000, 65536],
     ['mistral-large-4', 'mistral', 1000000, 65536],
-    ['ernie-5.5', 'baidu', 256000, 65536],
+    ['ernie-5.5-flash-preview', 'baidu', 1000000, 1000000],
+    ['ernie-light-dt-1.0', 'baidu', 1000000, 131072],
     ['hy3', 'tencent', 256000, 65536],
     ['step-3.7-flash', 'stepfun', 256000, 65536],
-    ['doubao-seed-any', 'bytedance', 256000, 65536],
+    ['doubao-seed-2-1-lite-260915', 'bytedance', 256000, 65536],
   ];
   for (const [id, provider, contextWindow, maxOutput] of expectations) {
     const view = llm.model(id);
@@ -53,6 +54,16 @@ test('mainstream preset loads clean and resolves every flagship', () => {
     assert.equal(view.state, 'ok', `${id} state`);
   }
   assert.equal(llm.model('ernie-5.0'), undefined, 'ERNIE 5.0 should no longer resolve');
+  assert.equal(llm.model('gpt-5'), undefined, 'retired GPT-5 alias should not resolve');
+  assert.equal(llm.model('gpt-5.1'), undefined, 'deprecated GPT-5.1 should not resolve');
+  assert.equal(llm.model('o3'), undefined, 'retired o3 alias should not resolve');
+  assert.equal(llm.model('o4-mini'), undefined, 'retired o4-mini should not resolve');
+  assert.equal(llm.model('claude-sonnet-4-5'), undefined, 'retired Claude Sonnet 4.5 should not resolve');
+  assert.equal(llm.model('claude-opus-4-5'), undefined, 'deprecated Claude Opus 4.5 should not resolve');
+  assert.equal(llm.model('doubao-seed-2-0-lite-260215'), undefined, 'retired Doubao 260215 should not resolve');
+  assert.ok(llm.model('gpt-5.6'), 'active GPT-5.6 should resolve');
+  assert.ok(llm.model('claude-opus-4-8'), 'active Claude Opus 4.8 should resolve');
+  assert.ok(llm.model('doubao-seed-2-1-lite-260915'), 'active Doubao Seed 2.1 should resolve');
 });
 
 test('preset declares each vendor dialect exactly once', () => {
@@ -98,6 +109,15 @@ test('preset declares each vendor dialect exactly once', () => {
   assert.deepEqual(llm.model('gpt-6.2-astra').capabilities.unsupportedParams, [
     'temperature', 'topP', 'top_p', 'topLogprobs', 'top_logprobs', 'logprobs',
   ]);
+  assert.equal(llm.model('ernie-5.5').contextWindow, 1000000, '旧短名仍解析到 5.5');
+  assert.equal(llm.model('ernie-5.5-flash-preview').capabilities.thinkingStyle, 'thinking');
+  assert.deepEqual(llm.model('ernie-5.5-flash-preview').capabilities.effort, ['low', 'medium', 'high']);
+  assert.equal(llm.model('ernie-5.5-flash-preview').capabilities.reasoningContent, true);
+  assert.deepEqual(llm.model('ernie-5.5-flash-preview').capabilities.modalities, ['text']);
+  assert.equal(llm.model('ernie-light-dt-1.0').capabilities.thinkingStyle, 'thinking');
+  assert.deepEqual(llm.model('ernie-light-dt-1.0').capabilities.effort, ['low', 'high', 'max']);
+  assert.equal(llm.model('ernie-light-dt-1.0').capabilities.reasoningContent, true);
+  assert.deepEqual(llm.model('ernie-light-dt-1.0').capabilities.modalities, ['text']);
   assert.equal(llm.model('grok-4.7').capabilities.thinkingStyle, 'effort_only');
   // 同前缀家族按最长匹配取胜
   assert.equal(llm.model('glm-5.3').source, 'model');
@@ -155,6 +175,14 @@ test('preset requests hit the right wire shapes', async (t) => {
   // Qwen3.8：enable_thinking
   await ask('qwen3.8-max', { thinking: 'enabled' });
   assert.equal(lastBody().enable_thinking, true);
+
+  // ERNIE 5.5 / Light DT：thinking:{type} + reasoning_effort
+  await ask('ernie-5.5-flash-preview', { thinking: 'enabled', effort: 'medium' });
+  assert.deepEqual(lastBody().thinking, { type: 'enabled' });
+  assert.equal(lastBody().reasoning_effort, 'medium');
+  await ask('ernie-light-dt-1.0', { thinking: 'disabled', effort: 'max' });
+  assert.deepEqual(lastBody().thinking, { type: 'disabled' });
+  assert.equal(lastBody().reasoning_effort, 'max');
 
   // Kimi K3：reasoning_effort + 动态工具加载
   await ask('kimi-k3', { effort: 'high', tools: [{ name: 'slow', parameters: { type: 'object' } }], deferredTools: ['slow'] });
