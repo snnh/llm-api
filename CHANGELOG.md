@@ -1,6 +1,6 @@
 # Changelog
 
-## 未发布
+## 0.4.0 — 2026-12-12
 
 - 清理 preset 中已下线或即将下线的闭源模型：OpenAI 移除 `gpt-5` / `o3` / `o4` 宽前缀，仅保留现役 GPT-5.2/5.4/5.5/5.6；Anthropic 将 `claude-` 收窄为现役 5.x 与 4.6+（移除 Claude 4.5 及更早）；豆包只保留 Seed 2.1 与 2.0 LTS（移除 260215 旧版）。
 - 新增 GPT-6.3 Astra preset 适配：`gpt-6.3-astra`（1.05M 上下文 / 128K 输出，Responses，`low`–`max` effort，加密推理回放、音频输入与 Fast mode）；persistent reasoning 尚未建模。

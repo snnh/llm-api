@@ -1,6 +1,6 @@
 {
   "name": "@snnh/llm-api",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "description": "Config-defined, lightweight LLM API library: providers, model families and models described in data, not code.",
   "type": "module",
   "license": "MIT",
