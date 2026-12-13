@@ -1,5 +1,5 @@
 import { type Adapter, type AdapterContext } from './adapter.ts';
-import type { BackgroundOptions, ChatRequest, ConfigurationUpdate, NormalizedChatRequest, PersistentReasoning, ResponseContinuationState, ResponsesResponse } from './types.ts';
+import type { BackgroundOptions, ChatRequest, ConfigurationUpdate, NormalizedChatRequest, PersistentReasoning, ReasoningDeadline, ResponseContinuationState, ResponsesResponse } from './types.ts';
 /** OpenAI Responses rejects max_output_tokens values below 16. */
 export declare const MIN_OUTPUT_TOKENS = 16;
 export declare function convertTools(effective: AdapterContext['effective'], request: ChatRequest): Record<string, unknown>[] | undefined;
@@ -10,6 +10,9 @@ export interface ResponsesParseContext {
     model: string;
     history?: Record<string, unknown>[];
     continuation?: ResponseContinuationState;
+    /** Carry the last observed timing state when a later snapshot has no new item. */
+    reasoningDeadline?: ReasoningDeadline;
+    currentTime?: string;
 }
 /** Parse a complete Responses envelope (including queued/in_progress snapshots). */
 export declare function parseResponsesResponse(json: unknown, context: ResponsesParseContext): ResponsesResponse;

@@ -211,9 +211,9 @@ await llm.responses.continue(result, {
 });
 ```
 
-Stateless replay preserves timing items, encrypted reasoning, assistant `phase`, tool calls, and tool results. `continue({ renewDeadline: true })` appends a `configuration_update` after the new tool result to renew the 24-hour window.
+Stateless replay preserves timing items, encrypted reasoning, assistant `phase`, tool calls, and tool results. If a later response has no new timing items, `reasoningDeadline` / `currentTime` carry forward from the previous value. `store` may be switched explicitly; moving from stateless back to stored replay performs one full replay and does not send an unstored `previous_response_id`. `continue({ renewDeadline: true })` appends a `configuration_update` after the new tool result to renew the 24-hour window.
 
-> Stateless replay depends on the `history` captured by `create()` in this process. A response restored only through `retrieve()` in another process has no original-input history; retain the full input yourself or keep using stored mode.
+> `retrieve()` reconstructs continuation defaults such as store/model/tools/instructions/reasoning from the raw response, but not the original input history. Cross-process stateless replay still requires retaining the full input; stored mode can use `previous_response_id` directly.
 
 > **Boundaries**: `wait()` does not cancel the upstream job; `AbortSignal` stops only local waiting. The first release does not implement WebSocket `response.steer` mid-turn steering. Persistent reasoning is beta and can materially increase tokens and cost.
 

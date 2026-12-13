@@ -277,9 +277,6 @@ function buildBody(ctx: AdapterContext): Record<string, unknown> {
   }
   const tools = convertTools(effective, request);
   if (tools) core.tools = tools;
-  if (effective.capabilities.responsesEncryptedReplay || (request.persistentReasoning === '24h' && request.store === false)) {
-    core.include = ['reasoning.encrypted_content'];
-  }
   const reasoning: Record<string, unknown> = {};
   if (request.persistentReasoning === '24h') {
     reasoning.experimental = { persistent: { deadline: '24h' } };
@@ -308,7 +305,18 @@ function buildBody(ctx: AdapterContext): Record<string, unknown> {
   const topP = request.topP ?? (applyDefaults ? effective.defaults.topP : undefined);
   if (temperature !== undefined) core.temperature = temperature;
   if (topP !== undefined) core[effective.fieldMap.topP ?? 'top_p'] = topP;
-  return mergeBody(effective, request, core);
+  const body = mergeBody(effective, request, core);
+  const include = new Set<string>();
+  if (effective.capabilities.responsesEncryptedReplay || (request.persistentReasoning === '24h' && request.store === false)) {
+    include.add('reasoning.encrypted_content');
+  }
+  if (Array.isArray(body.include)) {
+    for (const item of body.include) {
+      if (typeof item === 'string') include.add(item);
+    }
+  }
+  if (include.size > 0) body.include = [...include];
+  return body;
 }
 
 interface UsageState {
@@ -740,6 +748,9 @@ export interface ResponsesParseContext {
   model: string;
   history?: Record<string, unknown>[];
   continuation?: ResponseContinuationState;
+  /** Carry the last observed timing state when a later snapshot has no new item. */
+  reasoningDeadline?: ReasoningDeadline;
+  currentTime?: string;
 }
 
 function responseStatus(value: unknown): ResponseStatus {
@@ -773,6 +784,50 @@ function responseStopReason(
   return 'end_turn';
 }
 
+function continuationFromResponse(
+  root: Record<string, unknown>,
+  context: ResponsesParseContext,
+): ResponseContinuationState {
+  const tools = Array.isArray(root.tools)
+    ? root.tools.map((item) => obj(item)).filter((item): item is Record<string, unknown> => item !== undefined)
+    : undefined;
+  const reasoning = obj(root.reasoning);
+  const persistent = str(obj(obj(reasoning?.experimental)?.persistent)?.deadline) === '24h'
+    ? '24h'
+    : undefined;
+  const background = obj(root.background_options);
+  const completionWindow = str(background?.completion_window);
+  const continuationId = str(background?.continuation_id);
+  const backgroundOptions: BackgroundOptions | undefined = background
+    ? {
+        ...(completionWindow === 'soonest' || completionWindow === '2h' || completionWindow === '8h'
+          ? { completionWindow }
+          : {}),
+        ...(continuationId ? { continuationId } : {}),
+      }
+    : undefined;
+  return {
+    store: root.store !== false,
+    model: context.model,
+    provider: context.provider,
+    ...(typeof root.instructions === 'string' ? { instructions: root.instructions } : {}),
+    ...(tools?.length ? { tools } : {}),
+    ...(persistent ? { persistentReasoning: persistent } : {}),
+    ...(backgroundOptions && Object.keys(backgroundOptions).length > 0 ? { backgroundOptions } : {}),
+    ...(str(root.service_tier) ? { serviceTier: str(root.service_tier)! } : {}),
+    ...(Array.isArray(root.include)
+      ? { include: root.include.filter((item): item is string => typeof item === 'string') }
+      : {}),
+    ...(reasoning ? { reasoning } : {}),
+    ...(obj(root.text) ? { text: obj(root.text)! } : {}),
+    ...(num(root.max_output_tokens) !== undefined ? { maxOutputTokens: num(root.max_output_tokens)! } : {}),
+    ...(num(root.temperature) !== undefined ? { temperature: num(root.temperature)! } : {}),
+    ...(num(root.top_p) !== undefined ? { topP: num(root.top_p)! } : {}),
+    ...(typeof root.prompt_cache_key === 'string' ? { promptCacheKey: root.prompt_cache_key } : {}),
+    ...(obj(root.prompt_cache_options) ? { promptCacheOptions: obj(root.prompt_cache_options)! } : {}),
+  };
+}
+
 /** Parse a complete Responses envelope (including queued/in_progress snapshots). */
 export function parseResponsesResponse(
   json: unknown,
@@ -801,8 +856,10 @@ export function parseResponsesResponse(
   const reasoningItems: Record<string, unknown>[] = [];
   const toolCalls: ToolCall[] = [];
   let sawRefusal = false;
-  let reasoningDeadline: ReasoningDeadline | undefined;
-  let currentTime: string | undefined;
+  // Official semantics: when a response has no new timing item, the previous
+  // absolute deadline remains authoritative for the conversation.
+  let reasoningDeadline = context.reasoningDeadline;
+  let currentTime = context.currentTime;
 
   for (const item of output) {
     const type = str(item.type);
@@ -885,6 +942,7 @@ export function parseResponsesResponse(
         ...(reasoningItems.length > 1 ? { item: reasoningItems[reasoningItems.length - 1], items: reasoningItems } : {}),
       }
     : undefined;
+  const continuation = context.continuation ?? continuationFromResponse(root, context);
 
   return {
     id,
@@ -904,7 +962,7 @@ export function parseResponsesResponse(
     ...(currentTime ? { currentTime } : {}),
     ...(responseError ? { error: responseError } : {}),
     history: context.history ?? [],
-    ...(context.continuation ? { continuation: context.continuation } : {}),
+    continuation,
     raw: root,
   };
 }
@@ -932,7 +990,10 @@ export function buildResponseContinuationBody(
   const continuation = previous.continuation;
   const persistent = options.persistentReasoning ?? continuation?.persistentReasoning;
   const store = options.store ?? continuation?.store ?? true;
-  const storedReplay = store && previous.id.length > 0;
+  // A response created with store:false is not available through
+  // previous_response_id. Switching back to stored mode must therefore replay
+  // the full history once without sending that id.
+  const storedReplay = store && continuation?.store !== false && previous.id.length > 0;
   const input = storedReplay
     ? [...newInput]
     : [...(previous.history ?? []), ...(previous.output ?? []), ...newInput];
@@ -967,6 +1028,9 @@ export function buildResponseContinuationBody(
       model: options.effective.id,
     });
   }
+  const include = new Set<string>();
+  if (!storedReplay && persistent) include.add('reasoning.encrypted_content');
+  for (const item of continuation?.include ?? []) include.add(item);
   const body: Record<string, unknown> = {
     model: options.effective.upstream,
     background: true,
@@ -1001,14 +1065,23 @@ export function buildResponseContinuationBody(
       : serviceTier
         ? { service_tier: serviceTier }
         : {}),
-    ...(!storedReplay && persistent ? { include: ['reasoning.encrypted_content'] } : {}),
-    ...(continuation?.include?.length ? { include: continuation.include } : {}),
   };
   for (const [key, value] of Object.entries(options.extra ?? {})) {
+    if (key === 'include') {
+      // Stateless persistent replay must never lose encrypted reasoning just
+      // because the caller passes an additional include value.
+      if (Array.isArray(value)) {
+        for (const item of value) {
+          if (typeof item === 'string') include.add(item);
+        }
+      }
+      continue;
+    }
     if (PROTECTED_BODY_KEYS.includes(key)) continue;
     if (!isPresent(value)) continue;
     body[key] = value;
   }
+  if (include.size > 0) body.include = [...include];
   return body;
 }
 

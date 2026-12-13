@@ -56,6 +56,7 @@ import type {
   ResponsesResponse,
   ResponseWaitOptions,
   ResponseContinuationState,
+  ReasoningDeadline,
 } from './types.ts';
 
 
@@ -1720,6 +1721,8 @@ export function createLLM(input: LLMConfig | unknown, opts: CreateOptions = {}):
   interface JobEntry {
     continuation: ResponseContinuationState;
     history: Record<string, unknown>[];
+    reasoningDeadline?: ReasoningDeadline;
+    currentTime?: string;
   }
   const jobEntries = new Map<string, JobEntry>();
   const MAX_JOB_ENTRIES = 1000;
@@ -1729,6 +1732,8 @@ export function createLLM(input: LLMConfig | unknown, opts: CreateOptions = {}):
     jobEntries.set(response.id, {
       continuation: response.continuation,
       history: response.history,
+      ...(response.reasoningDeadline ? { reasoningDeadline: response.reasoningDeadline } : {}),
+      ...(response.currentTime ? { currentTime: response.currentTime } : {}),
     });
     if (jobEntries.size > MAX_JOB_ENTRIES) {
       const oldest = jobEntries.keys().next().value;
@@ -1955,6 +1960,9 @@ export function createLLM(input: LLMConfig | unknown, opts: CreateOptions = {}):
     if (normalized.rawBody && normalized.persistentReasoning) {
       throw new LLMError('INVALID_REQUEST', 'persistentReasoning 不能与 rawBody 同时使用', context);
     }
+    if (normalized.rawBody?.stream !== undefined && normalized.rawBody.stream !== false) {
+      throw new LLMError('INVALID_REQUEST', 'responses.create() 的 rawBody 不能启用 stream', context);
+    }
     if (!normalized.rawBody) validateRequest(effective, normalized);
     const body = normalized.rawBody
       ? { ...normalized.rawBody, background: true }
@@ -1986,8 +1994,15 @@ export function createLLM(input: LLMConfig | unknown, opts: CreateOptions = {}):
     const json = await responseJson(effective, 'GET', responsesUrl(effective, id), undefined, options.signal);
     const response = parseResponsesResponse(json, {
       provider: effective.providerId,
-      model: known?.continuation.model ?? effective.id,
-      ...(known ? { history: known.history, continuation: known.continuation } : {}),
+      model: known?.continuation.model ?? str(obj(json)?.model) ?? effective.id,
+      ...(known
+        ? {
+            history: known.history,
+            continuation: known.continuation,
+            ...(known.reasoningDeadline ? { reasoningDeadline: known.reasoningDeadline } : {}),
+            ...(known.currentTime ? { currentTime: known.currentTime } : {}),
+          }
+        : {}),
     });
     if (known) rememberJob(response);
     return response;
@@ -2003,8 +2018,15 @@ export function createLLM(input: LLMConfig | unknown, opts: CreateOptions = {}):
     const json = await responseJson(effective, 'POST', responsesUrl(effective, id, 'cancel'), undefined, options.signal);
     const response = parseResponsesResponse(json, {
       provider: effective.providerId,
-      model: known?.continuation.model ?? effective.id,
-      ...(known ? { history: known.history, continuation: known.continuation } : {}),
+      model: known?.continuation.model ?? str(obj(json)?.model) ?? effective.id,
+      ...(known
+        ? {
+            history: known.history,
+            continuation: known.continuation,
+            ...(known.reasoningDeadline ? { reasoningDeadline: known.reasoningDeadline } : {}),
+            ...(known.currentTime ? { currentTime: known.currentTime } : {}),
+          }
+        : {}),
     });
     if (known) rememberJob(response);
     return response;
@@ -2075,6 +2097,9 @@ export function createLLM(input: LLMConfig | unknown, opts: CreateOptions = {}):
     }
     if (request.renewDeadline !== undefined && typeof request.renewDeadline !== 'boolean') {
       throw new LLMError('INVALID_REQUEST', 'renewDeadline 必须是布尔值', context);
+    }
+    if (request.signal !== undefined && !(request.signal instanceof AbortSignal)) {
+      throw new LLMError('INVALID_REQUEST', 'signal 必须是 AbortSignal', context);
     }
     if (request.tools !== undefined && !Array.isArray(request.tools)) {
       throw new LLMError('INVALID_REQUEST', 'tools 必须是数组', context);
@@ -2164,7 +2189,9 @@ export function createLLM(input: LLMConfig | unknown, opts: CreateOptions = {}):
       validateRequestShape({ ...validationRequest, rawBody: {} }, context);
     }
     const newInput = messages.length > 0 ? buildResponsesInput(effective, synthetic) : [];
-    const wireTools = request.tools ? convertTools(effective, synthetic) : undefined;
+    // An explicit empty tools array means "clear the previous toolset"; only
+    // undefined means reuse it.
+    const wireTools = request.tools !== undefined ? (convertTools(effective, synthetic) ?? []) : undefined;
     const body = buildResponseContinuationBody(previous, newInput, {
       effective,
       ...(wireTools ? { tools: wireTools } : {}),
@@ -2228,6 +2255,8 @@ export function createLLM(input: LLMConfig | unknown, opts: CreateOptions = {}):
       model: effective.id,
       history,
       continuation: nextContinuation,
+      ...(previous.reasoningDeadline ? { reasoningDeadline: previous.reasoningDeadline } : {}),
+      ...(previous.currentTime ? { currentTime: previous.currentTime } : {}),
     });
     rememberJob(response);
     return response;

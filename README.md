@@ -221,7 +221,7 @@ const next = await llm.responses.continue(done, {
 pnpm install
 pnpm build                              # 编译 tsc -> dist（含 source map 与 declaration map）
 pnpm typecheck                          # 仅类型检查
-pnpm test                               # 运行 239 个本地 mock 契约测试（node:test）
+pnpm test                               # 运行 245 个本地 mock 契约测试（node:test）
 node --test tests/dialects.test.mjs     # 仅运行国内模型方言矩阵测试
 
 # 启动本地 Web 参考控制台（默认 http://127.0.0.1:8788）

@@ -336,3 +336,203 @@ test('continuation repeats non-persistent reasoning and response defaults', asyn
   assert.equal(body.max_output_tokens, 100);
   assert.equal(body.temperature, 0.2);
 });
+
+test('timing items carry forward when later snapshots omit them', async (t) => {
+  let posts = 0;
+  const mock = await startMock(({ res, req }) => {
+    if (req.method === 'GET') {
+      sendJson(res, {
+        id: 'resp_1',
+        status: 'completed',
+        output: [{ type: 'message', content: [{ type: 'output_text', text: 'snapshot' }] }],
+      });
+      return;
+    }
+    posts += 1;
+    if (posts === 1) {
+      sendJson(res, completed);
+      return;
+    }
+    sendJson(res, {
+      id: 'resp_2',
+      status: 'completed',
+      output: [{ type: 'message', content: [{ type: 'output_text', text: 'next' }] }],
+    });
+  });
+  t.after(() => mock.close());
+  const llm = createLLM(config(mock.url));
+
+  const first = await llm.responses.create({
+    model: 'r-1',
+    messages: [{ role: 'user', content: 'first' }],
+    persistentReasoning: '24h',
+  });
+  assert.equal(first.reasoningDeadline.deadline, '2026-12-08T14:00:00Z');
+  assert.equal(first.currentTime, '2026-12-07T14:20:00Z');
+  await assert.rejects(
+    llm.responses.continue(first, { signal: 'not-an-abort-signal' }),
+    (error) => error.code === 'INVALID_REQUEST' && /signal/.test(error.message),
+  );
+
+  const snapshot = await llm.responses.retrieve(first.id);
+  assert.equal(snapshot.reasoningDeadline.deadline, '2026-12-08T14:00:00Z');
+  assert.equal(snapshot.currentTime, '2026-12-07T14:20:00Z');
+
+  const next = await llm.responses.continue(snapshot, {
+    messages: [{ role: 'user', content: 'next' }],
+  });
+  assert.equal(next.reasoningDeadline.deadline, '2026-12-08T14:00:00Z');
+  assert.equal(next.currentTime, '2026-12-07T14:20:00Z');
+});
+
+test('switching from stateless to stored replays history once without previous_response_id', async (t) => {
+  let posts = 0;
+  const mock = await startMock(({ res }) => {
+    posts += 1;
+    sendJson(res, {
+      id: `resp_${posts}`,
+      status: 'completed',
+      output: [{ type: 'message', content: [{ type: 'output_text', text: `turn-${posts}` }] }],
+    });
+  });
+  t.after(() => mock.close());
+  const llm = createLLM(config(mock.url));
+
+  const first = await llm.responses.create({
+    model: 'r-1',
+    messages: [{ role: 'user', content: 'first' }],
+    persistentReasoning: '24h',
+    store: false,
+  });
+  const second = await llm.responses.continue(first, {
+    messages: [{ role: 'user', content: 'second' }],
+    store: true,
+  });
+  const switchBody = mock.captured.at(-1).body;
+  assert.equal(switchBody.store, true);
+  assert.equal(switchBody.previous_response_id, undefined);
+  assert.equal(switchBody.input[0].role, 'user');
+  assert.equal(switchBody.input[0].content[0].text, 'first');
+  assert.equal(switchBody.input[1].type, 'message');
+  assert.equal(switchBody.input[2].content[0].text, 'second');
+
+  await llm.responses.continue(second, {
+    messages: [{ role: 'user', content: 'third' }],
+  });
+  const storedBody = mock.captured.at(-1).body;
+  assert.equal(storedBody.previous_response_id, 'resp_2');
+  assert.equal(storedBody.input.length, 1);
+});
+
+test('stateless continuation merges include values instead of dropping encrypted reasoning', async (t) => {
+  let posts = 0;
+  const mock = await startMock(({ res }) => {
+    posts += 1;
+    sendJson(res, {
+      id: `resp_${posts}`,
+      status: 'completed',
+      output: [{ type: 'message', content: [{ type: 'output_text', text: 'ok' }] }],
+    });
+  });
+  t.after(() => mock.close());
+  const llm = createLLM(config(mock.url));
+
+  const first = await llm.responses.create({
+    model: 'r-1',
+    messages: [{ role: 'user', content: 'first' }],
+    persistentReasoning: '24h',
+    extra: { include: ['custom.include'] },
+  });
+  assert.deepEqual([...mock.captured[0].body.include].sort(), ['custom.include', 'reasoning.encrypted_content']);
+  await llm.responses.continue(first, {
+    messages: [{ role: 'user', content: 'second' }],
+    store: false,
+  });
+  const body = mock.captured.at(-1).body;
+  assert.deepEqual([...body.include].sort(), ['custom.include', 'reasoning.encrypted_content']);
+});
+
+test('an explicit empty tools array clears inherited tools', async (t) => {
+  let posts = 0;
+  const mock = await startMock(({ res }) => {
+    posts += 1;
+    sendJson(res, {
+      id: `resp_${posts}`,
+      status: 'completed',
+      output: [{ type: 'message', content: [{ type: 'output_text', text: 'ok' }] }],
+    });
+  });
+  t.after(() => mock.close());
+  const llm = createLLM(config(mock.url));
+
+  const first = await llm.responses.create({
+    model: 'r-1',
+    messages: [{ role: 'user', content: 'first' }],
+    persistentReasoning: '24h',
+    tools: [{ name: 'lookup', description: 'lookup', parameters: { type: 'object' } }],
+  });
+  await llm.responses.continue(first, {
+    messages: [{ role: 'user', content: 'second' }],
+    tools: [],
+  });
+  assert.deepEqual(mock.captured.at(-1).body.tools, [{ type: 'clock' }]);
+});
+
+test('responses.create rejects a streaming rawBody before transport', async (t) => {
+  const mock = await startMock(({ res }) => sendJson(res, queued));
+  t.after(() => mock.close());
+  const llm = createLLM(config(mock.url));
+  await assert.rejects(
+    llm.responses.create({
+      model: 'r-1',
+      messages: [],
+      rawBody: { stream: true, input: 'x' },
+    }),
+    (error) => error.code === 'INVALID_REQUEST' && /rawBody/.test(error.message),
+  );
+  assert.equal(mock.captured.length, 0);
+});
+
+test('retrieved responses reconstruct continuation defaults for another client', async (t) => {
+  let posts = 0;
+  const external = {
+    id: 'resp_external',
+    model: 'r-1',
+    status: 'completed',
+    store: true,
+    instructions: 'system from the first process',
+    service_tier: 'default',
+    reasoning: { experimental: { persistent: { deadline: '24h' } } },
+    tools: [
+      { type: 'function', name: 'lookup', parameters: { type: 'object' } },
+      { type: 'clock' },
+    ],
+    output: [{ type: 'message', content: [{ type: 'output_text', text: 'ready' }] }],
+  };
+  const mock = await startMock(({ res, req }) => {
+    if (req.method === 'GET') {
+      sendJson(res, external);
+      return;
+    }
+    posts += 1;
+    sendJson(res, {
+      id: `resp_${posts}`,
+      status: 'completed',
+      output: [{ type: 'message', content: [{ type: 'output_text', text: 'continued' }] }],
+    });
+  });
+  t.after(() => mock.close());
+  const llm = createLLM(config(mock.url));
+
+  const retrieved = await llm.responses.retrieve('resp_external');
+  assert.equal(retrieved.continuation.store, true);
+  assert.equal(retrieved.continuation.persistentReasoning, '24h');
+  await llm.responses.continue(retrieved, {
+    messages: [{ role: 'user', content: 'continue' }],
+  });
+  const body = mock.captured.at(-1).body;
+  assert.equal(body.previous_response_id, 'resp_external');
+  assert.equal(body.instructions, 'system from the first process');
+  assert.deepEqual(body.reasoning, { experimental: { persistent: { deadline: '24h' } } });
+  assert.deepEqual(body.tools, external.tools);
+});

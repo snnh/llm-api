@@ -213,9 +213,9 @@ await llm.responses.continue(result, {
 });
 ```
 
-无状态回放保留 timing item、encrypted reasoning、assistant `phase`、工具调用与工具结果。`continue({ renewDeadline: true })` 会在新工具结果之后追加 `configuration_update`，把 deadline 续到新的 24 小时窗口。
+无状态回放保留 timing item、encrypted reasoning、assistant `phase`、工具调用与工具结果。后续响应若没有新的 timing item，`reasoningDeadline` / `currentTime` 会沿用上一个值。续跑时可显式切换 `store`；从 stateless 切回 stored 会先完整回放一次，不发送尚未存储的 `previous_response_id`。`continue({ renewDeadline: true })` 会在新工具结果之后追加 `configuration_update`，把 deadline 续到新的 24 小时窗口。
 
-> 无状态回放依赖本进程 `create()` 保存的 `history`；仅通过 `retrieve()` 从另一个进程恢复的响应没有原始输入历史，需自行保留完整输入，或继续使用 stored 模式。
+> `retrieve()` 会从响应 raw 重建 continuation 的 store/model/tools/instructions/reasoning 等默认值，但不会重建原始输入历史。跨进程的无状态全量回放仍需自行保留完整输入；stored 模式可直接使用 `previous_response_id`。
 
 > **边界**：`wait()` 不会自动取消上游任务；`AbortSignal` 只停止本地等待。第一版不支持 WebSocket `response.steer` 中途干预。持续思考是 beta 能力，可能增加 token 与费用。
 
