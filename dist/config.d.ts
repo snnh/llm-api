@@ -160,6 +160,8 @@ export declare const llmConfigSchema: z.ZodObject<{
             reasoningContent: z.ZodOptional<z.ZodNullable<z.ZodBoolean>>;
             outputConfigEffort: z.ZodOptional<z.ZodNullable<z.ZodBoolean>>;
             responsesEncryptedReplay: z.ZodOptional<z.ZodNullable<z.ZodBoolean>>;
+            persistentReasoning: z.ZodOptional<z.ZodNullable<z.ZodBoolean>>;
+            background: z.ZodOptional<z.ZodNullable<z.ZodBoolean>>;
             deferLoading: z.ZodOptional<z.ZodNullable<z.ZodBoolean>>;
             parallelToolCalls: z.ZodOptional<z.ZodNullable<z.ZodBoolean>>;
         }, z.core.$loose>>;
@@ -245,6 +247,8 @@ export declare const llmConfigSchema: z.ZodObject<{
             reasoningContent: z.ZodOptional<z.ZodNullable<z.ZodBoolean>>;
             outputConfigEffort: z.ZodOptional<z.ZodNullable<z.ZodBoolean>>;
             responsesEncryptedReplay: z.ZodOptional<z.ZodNullable<z.ZodBoolean>>;
+            persistentReasoning: z.ZodOptional<z.ZodNullable<z.ZodBoolean>>;
+            background: z.ZodOptional<z.ZodNullable<z.ZodBoolean>>;
             deferLoading: z.ZodOptional<z.ZodNullable<z.ZodBoolean>>;
             parallelToolCalls: z.ZodOptional<z.ZodNullable<z.ZodBoolean>>;
         }, z.core.$loose>>;

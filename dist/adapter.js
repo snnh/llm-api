@@ -1,9 +1,9 @@
 import { classifyStatus, readResponseText } from "./transport.js";
-/** Shared POST spec construction for the four wire adapters. */
-export function transportSpec(effective, ctx, url, headers, body) {
+/** Shared request-spec construction for the four wire adapters (POST by default). */
+export function transportSpec(effective, ctx, url, headers, body, method = 'POST') {
     return {
         url,
-        method: 'POST',
+        method,
         headers,
         body,
         streamIdleTimeoutMs: effective.streamIdleTimeoutMs,

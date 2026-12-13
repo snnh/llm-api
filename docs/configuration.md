@@ -146,6 +146,8 @@ providers:
 | `reasoningContent` | `boolean` | Chat Completions 回放 `reasoning_content`；Responses 回放纯文本 reasoning item |
 | `outputConfigEffort` | `boolean` | Anthropic Messages 在 `thinking` 风格下允许通过 `output_config.effort` 发送顶层 `effort` |
 | `responsesEncryptedReplay` | `boolean` | Responses 启用 `include: ['reasoning.encrypted_content']` 加密推理回放 |
+| `persistentReasoning` | `boolean` | Responses beta：允许 `persistentReasoning: '24h'`（自动 clock + background） |
+| `background` | `boolean` | Responses：允许 `llm.responses.create()` 后台任务 |
 | `deferLoading` | `boolean` | 支持 `deferredTools` / 工具级 `deferLoading` |
 | `parallelToolCalls` | `boolean` | 支持并行工具调用能力声明 |
 

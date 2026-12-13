@@ -1,6 +1,6 @@
 import { LLMError } from "./errors.js";
 import { EMPTY_USAGE, errorEnvelope, imageData, transportSpec, joinUrl, num, obj, str, videoDetailOptions, videoUrl, readNonSseJson, systemText, } from "./adapter.js";
-import { buildHeaders, isPresent, maxTokensValue, mergeBody, mergeMessageFields, mergeToolFields, reasoningModeValue, resolveApiKey, serviceTierValue } from "./params.js";
+import { buildHeaders, isPresent, maxTokensValue, mergeBody, mergeMessageFields, mergeToolFields, reasoningModeValue, resolveApiKey, serviceTierValue, PROTECTED_BODY_KEYS } from "./params.js";
 import { openStream, readSse, requestJson } from "./transport.js";
 /** OpenAI Responses rejects max_output_tokens values below 16. */
 export const MIN_OUTPUT_TOKENS = 16;
@@ -156,8 +156,9 @@ function convertInput(effective, request) {
     }
     return items;
 }
-function convertTools(effective, request) {
-    const hasTools = (request.tools?.length ?? 0) > 0 || request.serverWebSearch === true;
+export function convertTools(effective, request) {
+    const persistent = request.persistentReasoning === '24h';
+    const hasTools = (request.tools?.length ?? 0) > 0 || request.serverWebSearch === true || persistent;
     if (!hasTools)
         return undefined;
     if (!effective.force && effective.capabilities.tools === false) {
@@ -181,7 +182,12 @@ function convertTools(effective, request) {
     }));
     if (request.serverWebSearch === true)
         tools.push({ type: 'web_search' });
+    if (persistent && !tools.some((tool) => tool.type === 'clock'))
+        tools.push({ type: 'clock' });
     return tools.length > 0 ? tools : undefined;
+}
+export function buildResponsesBody(effective, request, stream) {
+    return buildBody({ effective, request, stream });
 }
 function buildBody(ctx) {
     const { effective, request, stream } = ctx;
@@ -199,10 +205,45 @@ function buildBody(ctx) {
         unsupported('topK');
     if (request.thinking !== undefined)
         unsupported('thinking');
+    if (request.backgroundOptions) {
+        const window = request.backgroundOptions.completionWindow;
+        if (window !== undefined && window !== 'soonest' && window !== '2h' && window !== '8h') {
+            throw new LLMError('INVALID_REQUEST', `backgroundOptions.completionWindow 不支持 ${String(window)}`, { provider: effective.providerId, model: effective.id });
+        }
+        if (request.backgroundOptions.continuationId !== undefined &&
+            (typeof request.backgroundOptions.continuationId !== 'string' || request.backgroundOptions.continuationId.length === 0)) {
+            throw new LLMError('INVALID_REQUEST', 'backgroundOptions.continuationId 必须是非空字符串', { provider: effective.providerId, model: effective.id });
+        }
+        if (window === '2h' || window === '8h') {
+            if (stream)
+                throw new LLMError('INVALID_REQUEST', 'background 2h/8h 窗口不支持 stream', { provider: effective.providerId, model: effective.id });
+            if (request.serviceTier && request.serviceTier !== 'default') {
+                throw new LLMError('INVALID_REQUEST', 'background 2h/8h 窗口要求 serviceTier=default', { provider: effective.providerId, model: effective.id });
+            }
+        }
+    }
+    if (request.persistentReasoning === '24h' && request.effort !== undefined) {
+        throw new LLMError('INVALID_REQUEST', 'persistentReasoning 不能与 effort 同时使用', { provider: effective.providerId, model: effective.id });
+    }
     const core = {
         model: effective.upstream,
         input: convertInput(effective, request),
     };
+    if (request.background === true || request.persistentReasoning === '24h')
+        core.background = true;
+    if (request.backgroundOptions) {
+        const options = {};
+        if (request.backgroundOptions.completionWindow)
+            options.completion_window = request.backgroundOptions.completionWindow;
+        if (request.backgroundOptions.continuationId)
+            options.continuation_id = request.backgroundOptions.continuationId;
+        if (Object.keys(options).length > 0)
+            core.background_options = options;
+    }
+    if (request.previousResponseId)
+        core.previous_response_id = request.previousResponseId;
+    if (request.store !== undefined)
+        core.store = request.store;
     const system = systemText(request);
     if (system && effective.compat.systemPrompt !== 'message')
         core.instructions = system;
@@ -222,18 +263,28 @@ function buildBody(ctx) {
     const tools = convertTools(effective, request);
     if (tools)
         core.tools = tools;
-    if (effective.capabilities.responsesEncryptedReplay)
+    if (effective.capabilities.responsesEncryptedReplay || (request.persistentReasoning === '24h' && request.store === false)) {
         core.include = ['reasoning.encrypted_content'];
+    }
     const reasoning = {};
-    const mode = reasoningModeValue(effective, request);
-    if (mode)
-        reasoning.mode = mode;
-    if (request.effort && effective.capabilities.thinkingStyle)
-        reasoning.effort = request.effort;
+    if (request.persistentReasoning === '24h') {
+        reasoning.experimental = { persistent: { deadline: '24h' } };
+    }
+    else {
+        const mode = reasoningModeValue(effective, request);
+        if (mode)
+            reasoning.mode = mode;
+        if (request.effort && effective.capabilities.thinkingStyle)
+            reasoning.effort = request.effort;
+    }
     if (Object.keys(reasoning).length > 0)
         core.reasoning = reasoning;
     const tier = serviceTierValue(effective, request);
-    if (tier)
+    const slowBackground = request.backgroundOptions?.completionWindow === '2h' ||
+        request.backgroundOptions?.completionWindow === '8h';
+    if (slowBackground)
+        core.service_tier = 'default';
+    else if (tier)
         core.service_tier = tier;
     if (request.jsonMode === true)
         core.text = { format: { type: 'json_object' } };
@@ -288,6 +339,58 @@ function argumentsText(value) {
     if (value !== null && typeof value === 'object')
         return JSON.stringify(value);
     return undefined;
+}
+function rememberOutputItem(state, item, outputIndex) {
+    const id = str(item.id);
+    const key = id
+        ? `id:${id}`
+        : outputIndex !== undefined
+            ? `idx:${outputIndex}`
+            : undefined;
+    if (key) {
+        const existing = state.outputKeys.get(key);
+        if (existing !== undefined) {
+            state.outputItems[existing] = item;
+            return;
+        }
+        state.outputKeys.set(key, state.outputItems.length);
+    }
+    state.outputItems.push(item);
+}
+function captureTiming(emit, state, item) {
+    const type = str(item.type);
+    if (type === 'reasoning_deadline') {
+        const deadline = str(item.deadline);
+        if (!deadline)
+            return;
+        const id = str(item.id);
+        const reason = str(item.reason);
+        const previous = state.reasoningDeadline;
+        state.reasoningDeadline = {
+            ...(id ? { id } : {}),
+            deadline,
+            ...(reason ? { reason } : {}),
+        };
+        if (previous?.deadline === deadline && previous.reason === reason && previous.id === id)
+            return;
+        emit({
+            type: 'reasoning_deadline',
+            ...(id ? { id } : {}),
+            deadline,
+            ...(reason ? { reason } : {}),
+        });
+    }
+    else if (type === 'current_time_reminder') {
+        const currentTime = str(item.current_time);
+        if (!currentTime)
+            return;
+        const id = str(item.id);
+        const previous = state.currentTime;
+        state.currentTime = currentTime;
+        if (previous === currentTime)
+            return;
+        emit({ type: 'current_time', ...(id ? { id } : {}), currentTime });
+    }
 }
 function rememberCall(calls, callIds, itemId, item, outputIndex) {
     let key = itemId ?? item?.id ?? item?.call_id ?? (outputIndex !== undefined ? `idx-${outputIndex}` : `unknown-${calls.size}`);
@@ -377,6 +480,10 @@ function finishText(emit, state, acc, authoritative) {
 }
 function handleOutputItem(emit, state, item, done, outputIndex) {
     const type = str(item.type);
+    if (done) {
+        rememberOutputItem(state, item, outputIndex);
+        captureTiming(emit, state, item);
+    }
     if (type === 'reasoning') {
         if (done) {
             const index = outputIndex ?? 0;
@@ -446,14 +553,17 @@ function handleCompleted(emit, state, response, context) {
     state.finalStatus = str(response.status) ?? state.finalStatus;
     state.incompleteReason = str(obj(response.incomplete_details)?.reason) ?? state.incompleteReason;
     state.serviceTier = str(response.service_tier) ?? state.serviceTier;
+    state.responseId = str(response.id) ?? state.responseId;
     const usage = usageFrom(response.usage, context);
     if (usage.seen)
         state.usage = usage;
     const output = Array.isArray(response.output) ? response.output : [];
-    for (const raw of output) {
+    for (const [index, raw] of output.entries()) {
         const item = obj(raw);
         if (!item)
             continue;
+        rememberOutputItem(state, item, index);
+        captureTiming(emit, state, item);
         const type = str(item.type);
         if (type === 'function_call') {
             const call = rememberCall(state.calls, state.callIds, str(item.id), item);
@@ -494,8 +604,8 @@ function handleCompleted(emit, state, response, context) {
                 : undefined;
             if (existing?.[1].ended)
                 continue;
-            const index = existing?.[0] ?? state.texts.size;
-            handleOutputItem(emit, state, item, true, index);
+            const textIndex = existing?.[0] ?? index;
+            handleOutputItem(emit, state, item, true, textIndex);
         }
     }
 }
@@ -554,6 +664,9 @@ function emitNonStream(ctx, emit, json) {
         sawStreamEnd: true,
         finalStatus: str(root.status),
         endedTextIds: new Set(),
+        outputItems: [],
+        outputKeys: new Map(),
+        ...(str(root.id) ? { responseId: str(root.id) } : {}),
     };
     const context = { provider: ctx.effective.providerId, model: ctx.effective.id };
     handleCompleted(emit, state, root, context);
@@ -563,7 +676,266 @@ function emitNonStream(ctx, emit, json) {
         emit({ type: 'usage', ...state.usage });
     else
         emit({ type: 'usage', ...EMPTY_USAGE });
-    emit({ type: 'done', stopReason: doneReason(state), ...(state.serviceTier ? { serviceTier: state.serviceTier } : {}) });
+    emit({
+        type: 'done',
+        stopReason: doneReason(state),
+        ...(state.serviceTier ? { serviceTier: state.serviceTier } : {}),
+        ...(state.responseId ? { responseId: state.responseId } : {}),
+        ...(state.outputItems.length > 0 ? { outputItems: state.outputItems } : {}),
+        ...(state.reasoningDeadline ? { reasoningDeadline: state.reasoningDeadline } : {}),
+        ...(state.currentTime ? { currentTime: state.currentTime } : {}),
+    });
+}
+export function buildResponsesInput(effective, request) {
+    return convertInput(effective, request);
+}
+function responseStatus(value) {
+    switch (value) {
+        case 'queued':
+        case 'in_progress':
+        case 'completed':
+        case 'incomplete':
+        case 'failed':
+        case 'cancelled':
+            return value;
+        default:
+            return value === undefined ? 'completed' : 'failed';
+    }
+}
+function responseStopReason(status, reason, toolCalls, sawRefusal) {
+    if (status === 'incomplete') {
+        if (reason === 'max_output_tokens')
+            return 'max_tokens';
+        if (reason === 'content_filter')
+            return 'refusal';
+        return 'error';
+    }
+    if (status === 'failed' || status === 'cancelled')
+        return 'error';
+    if (sawRefusal)
+        return 'refusal';
+    if (toolCalls.length > 0)
+        return 'tool_use';
+    return 'end_turn';
+}
+/** Parse a complete Responses envelope (including queued/in_progress snapshots). */
+export function parseResponsesResponse(json, context) {
+    const root = obj(json);
+    if (!root) {
+        throw new LLMError('TRANSPORT', '响应不是对象', { provider: context.provider, model: context.model });
+    }
+    const id = str(root.id);
+    if (!id) {
+        // A valid Responses object always has an id. Envelope-style gateway errors
+        // (for example `{ "error": "..." }`) do not, so only use the envelope
+        // fallback when this is not a response snapshot.
+        const envelope = errorEnvelope(root);
+        if (envelope) {
+            throw new LLMError('TRANSPORT', envelope, { provider: context.provider, model: context.model });
+        }
+        throw new LLMError('TRANSPORT', 'Responses 响应缺少 id', { provider: context.provider, model: context.model });
+    }
+    const status = responseStatus(root.status);
+    const output = (Array.isArray(root.output) ? root.output : [])
+        .map((item) => obj(item))
+        .filter((item) => item !== undefined);
+    const outputTexts = [];
+    const reasoningItems = [];
+    const toolCalls = [];
+    let sawRefusal = false;
+    let reasoningDeadline;
+    let currentTime;
+    for (const item of output) {
+        const type = str(item.type);
+        if (type === 'reasoning') {
+            reasoningItems.push(item);
+        }
+        else if (type === 'function_call') {
+            const callId = str(item.call_id) ?? str(item.id);
+            if (callId) {
+                const args = argumentsText(item.arguments) ?? '{}';
+                let input = {};
+                try {
+                    input = obj(JSON.parse(args)) ?? {};
+                }
+                catch {
+                    // A terminal-but-unsuccessful snapshot can contain a truncated
+                    // function call. Preserve it in `output`, but do not surface an
+                    // executable `toolCalls` entry; callers should inspect `status`.
+                    if (status !== 'queued' && status !== 'in_progress' && status !== 'completed') {
+                        continue;
+                    }
+                    throw new LLMError('INVALID_TOOL_ARGUMENTS', `工具 ${str(item.name) ?? callId} 的参数不是合法 JSON`, {
+                        provider: context.provider,
+                        model: context.model,
+                        reason: 'tool-arguments-truncated',
+                    });
+                }
+                toolCalls.push({
+                    id: callId,
+                    name: str(item.name) ?? '',
+                    input,
+                    ...(str(item.id) ? { itemId: str(item.id) } : {}),
+                    ...(item.async === true ? { async: true } : {}),
+                });
+            }
+        }
+        else if (type === 'message') {
+            for (const rawPart of Array.isArray(item.content) ? item.content : []) {
+                const part = obj(rawPart);
+                if (!part)
+                    continue;
+                if (str(part.type) === 'output_text')
+                    outputTexts.push(str(part.text) ?? '');
+                else if (str(part.type) === 'refusal') {
+                    sawRefusal = true;
+                    outputTexts.push(str(part.refusal) ?? '');
+                }
+            }
+        }
+        else if (type === 'reasoning_deadline') {
+            const deadline = str(item.deadline);
+            if (deadline) {
+                const deadlineId = str(item.id);
+                const reason = str(item.reason);
+                reasoningDeadline = {
+                    ...(deadlineId ? { id: deadlineId } : {}),
+                    deadline,
+                    ...(reason ? { reason } : {}),
+                };
+            }
+        }
+        else if (type === 'current_time_reminder') {
+            currentTime = str(item.current_time) ?? currentTime;
+        }
+    }
+    const usage = usageFrom(root.usage, { provider: context.provider, model: context.model });
+    const error = obj(root.error);
+    const incompleteReason = str(obj(root.incomplete_details)?.reason);
+    const errorMessage = str(error?.message) ??
+        (typeof root.error === 'string' ? root.error : undefined) ??
+        (status === 'failed' ? incompleteReason ?? '上游响应失败（status=failed）' : undefined);
+    const responseError = errorMessage
+        ? {
+            ...(str(error?.code) ?? str(error?.type) ? { code: str(error?.code) ?? str(error?.type) } : {}),
+            message: errorMessage,
+        }
+        : undefined;
+    const thinkingText = reasoningItems.map((item) => reasoningTextOf(item)).filter(Boolean).join('\n\n');
+    const encrypted = [...reasoningItems].reverse().map((item) => str(item.encrypted_content)).find(Boolean);
+    const thinking = reasoningItems.length > 0
+        ? {
+            text: thinkingText,
+            ...(encrypted ? { encrypted } : {}),
+            ...(reasoningItems.length === 1 ? { item: reasoningItems[0] } : {}),
+            ...(reasoningItems.length > 1 ? { item: reasoningItems[reasoningItems.length - 1], items: reasoningItems } : {}),
+        }
+        : undefined;
+    return {
+        id,
+        provider: context.provider,
+        model: context.model,
+        status,
+        outputText: outputTexts.join(''),
+        output,
+        ...(thinking ? { thinking } : {}),
+        toolCalls,
+        usage: { inputTokens: usage.inputTokens, outputTokens: usage.outputTokens, cacheRead: usage.cacheRead, cacheWrite: usage.cacheWrite },
+        ...(status === 'queued' || status === 'in_progress'
+            ? {}
+            : { stopReason: responseStopReason(status, incompleteReason, toolCalls, sawRefusal) }),
+        ...(str(root.service_tier) ? { serviceTier: str(root.service_tier) } : {}),
+        ...(reasoningDeadline ? { reasoningDeadline } : {}),
+        ...(currentTime ? { currentTime } : {}),
+        ...(responseError ? { error: responseError } : {}),
+        history: context.history ?? [],
+        ...(context.continuation ? { continuation: context.continuation } : {}),
+        raw: root,
+    };
+}
+/** Build a Responses continuation using stored ids or stateless replay. */
+export function buildResponseContinuationBody(previous, newInput, options) {
+    const continuation = previous.continuation;
+    const persistent = options.persistentReasoning ?? continuation?.persistentReasoning;
+    const store = options.store ?? continuation?.store ?? true;
+    const storedReplay = store && previous.id.length > 0;
+    const input = storedReplay
+        ? [...newInput]
+        : [...(previous.history ?? []), ...(previous.output ?? []), ...newInput];
+    const updates = [
+        ...(options.configurationUpdates ?? []).map((update) => ({
+            type: 'configuration_update',
+            ...(update.reasoning ? { reasoning: update.reasoning } : {}),
+            ...(update.text ? { text: update.text } : {}),
+        })),
+        ...(options.renewDeadline && persistent
+            ? [{
+                    type: 'configuration_update',
+                    reasoning: { experimental: { persistent: { deadline: persistent } } },
+                }]
+            : []),
+    ];
+    input.push(...updates);
+    const inheritedTools = options.tools ?? continuation?.tools;
+    const tools = inheritedTools ? [...inheritedTools] : persistent ? [] : undefined;
+    if (persistent && tools && !tools.some((tool) => tool.type === 'clock')) {
+        tools.push({ type: 'clock' });
+    }
+    const backgroundOptions = options.backgroundOptions ?? continuation?.backgroundOptions;
+    const serviceTier = options.serviceTier ?? continuation?.serviceTier;
+    const slowBackground = backgroundOptions?.completionWindow === '2h' ||
+        backgroundOptions?.completionWindow === '8h';
+    if (slowBackground && serviceTier && serviceTier !== 'default') {
+        throw new LLMError('INVALID_REQUEST', 'background 2h/8h 窗口要求 serviceTier=default', {
+            provider: options.effective.providerId,
+            model: options.effective.id,
+        });
+    }
+    const body = {
+        model: options.effective.upstream,
+        background: true,
+        store,
+        input,
+        ...(storedReplay ? { previous_response_id: previous.id } : {}),
+        ...(options.instructions ?? continuation?.instructions
+            ? { instructions: options.instructions ?? continuation?.instructions }
+            : {}),
+        ...(tools?.length ? { tools } : {}),
+        ...(persistent
+            ? { reasoning: { experimental: { persistent: { deadline: persistent } } } }
+            : continuation?.reasoning
+                ? { reasoning: continuation.reasoning }
+                : {}),
+        ...(continuation?.text ? { text: continuation.text } : {}),
+        ...(continuation?.maxOutputTokens !== undefined ? { max_output_tokens: continuation.maxOutputTokens } : {}),
+        ...(continuation?.temperature !== undefined ? { temperature: continuation.temperature } : {}),
+        ...(continuation?.topP !== undefined ? { top_p: continuation.topP } : {}),
+        ...(continuation?.promptCacheKey ? { prompt_cache_key: continuation.promptCacheKey } : {}),
+        ...(continuation?.promptCacheOptions ? { prompt_cache_options: continuation.promptCacheOptions } : {}),
+        ...(backgroundOptions && (backgroundOptions.completionWindow || backgroundOptions.continuationId)
+            ? {
+                background_options: {
+                    ...(backgroundOptions.completionWindow ? { completion_window: backgroundOptions.completionWindow } : {}),
+                    ...(backgroundOptions.continuationId ? { continuation_id: backgroundOptions.continuationId } : {}),
+                },
+            }
+            : {}),
+        ...(slowBackground
+            ? { service_tier: 'default' }
+            : serviceTier
+                ? { service_tier: serviceTier }
+                : {}),
+        ...(!storedReplay && persistent ? { include: ['reasoning.encrypted_content'] } : {}),
+        ...(continuation?.include?.length ? { include: continuation.include } : {}),
+    };
+    for (const [key, value] of Object.entries(options.extra ?? {})) {
+        if (PROTECTED_BODY_KEYS.includes(key))
+            continue;
+        if (!isPresent(value))
+            continue;
+        body[key] = value;
+    }
+    return body;
 }
 export const responsesAdapter = {
     async run(ctx, emit) {
@@ -601,6 +973,8 @@ export const responsesAdapter = {
             sawText: false,
             sawStreamEnd: false,
             endedTextIds: new Set(),
+            outputItems: [],
+            outputKeys: new Map(),
         };
         const onEvent = (event) => {
             ctx.onRawEvent?.(event.data);
@@ -680,6 +1054,14 @@ export const responsesAdapter = {
             }
             if (type === 'response.web_search_call.completed') {
                 emit({ type: 'server_tool', tool: 'web_search', phase: 'end' });
+                return true;
+            }
+            if (type === 'response.created' || type === 'response.in_progress') {
+                const response = obj(json?.response);
+                if (str(response?.id))
+                    state.responseId = str(response?.id);
+                if (str(response?.service_tier))
+                    state.serviceTier = str(response?.service_tier);
                 return true;
             }
             if (type === 'response.output_item.added' || type === 'response.output_item.done') {
@@ -789,6 +1171,10 @@ export const responsesAdapter = {
             stopReason,
             ...(truncated ? { truncated: true } : {}),
             ...(state.serviceTier ? { serviceTier: state.serviceTier } : {}),
+            ...(state.responseId ? { responseId: state.responseId } : {}),
+            ...(state.outputItems.length > 0 ? { outputItems: state.outputItems } : {}),
+            ...(state.reasoningDeadline ? { reasoningDeadline: state.reasoningDeadline } : {}),
+            ...(state.currentTime ? { currentTime: state.currentTime } : {}),
         });
     },
 };

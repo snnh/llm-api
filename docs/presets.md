@@ -73,7 +73,7 @@ const result = await llm.chat({
 | **MiniMax** | `M4`（Anthropic / OpenAI / Responses）、`M3.1-Flash` / `M3` / `M2` | 1M / 256K（M4 Anthropic 默认 128K） | M4 三线适配：Anthropic 用 `thinking: adaptive` + `output_config.effort`；OpenAI 用 `reasoning_effort` + `reasoning_content`；Responses 用 `reasoning.effort`；三线均支持视频输入 |
 | **百度** | `ernie-5.5-flash-preview` / `ernie-light-dt-1.0` / `4.5-vl` | 1M / 1M（默认 64K）；1M / 128K；256K / 64K | `thinking:{type}` + `reasoning_effort`（5.5：low/medium/high，Light DT：low/high/max）；5.5 与 Light DT 为纯文本，4.5-vl 支持视频输入 |
 | **腾讯 / 豆包 / 阶跃** | `hy3` / `hy4`、`doubao-seed-2-1*` / 2.0 LTS、`step-*` | 256K / 64K | family 前缀匹配；豆包只保留现役 Seed 2.1 与 2.0 LTS |
-| **OpenAI** | `gpt-6.3-astra`、`6.2-astra` / `6.2-sol`、`6-astra` / `6.1-sol` / `6-luna` | 1.05M / 128K | Responses；6.3 支持音频输入与 Fast；6/6.2 支持 Pro 与 Ultrafast；`reasoning.effort` + `prompt_cache_options` + 加密推理回放 + 异步工具 |
+| **OpenAI** | `gpt-6.3-astra`、`6.2-astra` / `6.2-sol`、`6-astra` / `6.1-sol` / `6-luna` | 1.05M / 128K | Responses；6.3 支持音频输入、Fast、24h persistent reasoning 与 background；6/6.2 支持 Pro 与 Ultrafast；`reasoning.effort` + `prompt_cache_options` + 加密推理回放 + 异步工具 |
 | **Anthropic** | `opus` / `sonnet` / `haiku 5.5`、`fable 5.2`（含现役 4.6–4.8 / Haiku 4.5） | 1M / 128K | adaptive 思考 + `output_config.effort`，显式缓存断点；4.5 及更早不再匹配 |
 | **Google** | `gemini-4-argon` / `gemini-3.8-flash`（兼容层）；`*-native`（原生） | 1M / 64K | 兼容层用 `extra: { thinking_level }`；原生线 `effort` → `thinkingLevel`，支持签名回放与音频/视频输入 |
 | **xAI** | `grok-4.7` | 500K / 64K | `reasoning_effort` |
@@ -86,7 +86,7 @@ const result = await llm.chat({
 
 - **数据核对**：上下文/输出为核对日官方值，生产前建议用 `llm.model(id)` 查看生效配置；preset 不含任何价格字段。
 - **OpenAI GPT-6.2 / 6.3**：工具调用须走 Responses；不接受 `none` / `minimal` effort；官方建议 effort 非 `none` 时移除 `temperature` / `top_p` / `top_logprobs`（本地仅记入 `unsupportedParams` 不拦截）。推理项会因前缀编辑、`safety_identifier` 变化或跨家族被丢弃，多轮请保持前缀并原样回放输出项；WebSocket mid-turn steering 尚未封装。
-- **OpenAI GPT-6.3**：preset 走 Responses，支持 `low` / `medium` / `high` / `xhigh` / `max`、音频输入与 Fast；不支持 `pro` / `ultrafast`。视频理解工具和 persistent reasoning 仍未建模，需要时用 `rawBody`。
+- **OpenAI GPT-6.3**：preset 走 Responses，支持 `low` / `medium` / `high` / `xhigh` / `max`、音频输入与 Fast；不支持 `pro` / `ultrafast`。persistent reasoning（24h）通过 `llm.responses.*` 与 `persistentReasoning: '24h'` 使用；视频理解工具仍未建模，需要时用 `rawBody`。
 - **MiniMax M4**：裸名 `MiniMax-M4` 默认走官方推荐的 Anthropic Messages（Bearer 鉴权），另提供 `MiniMax-M4-openai` 与 `MiniMax-M4-responses`。Anthropic 线仅接受 `enabled` / `adaptive`；OpenAI/Responses 线为 `effort_only`，用 `effort`（`low`–`max`）调深度。
 - **DeepSeek**：Responses API 为无状态，不支持 `configuration_update`，直接通过请求级 `effort`（`none` / `low` / `high` / `max`）调节；Anthropic Messages 线则支持末尾 `role: 'system'` 更新工具与逐消息 effort。`deepseek-flash` 支持图片，`deepseek-v4-pro` 不支持。
 - **Google Gemini**：OpenAI 兼容端点不声明音频输入；需要原生思考签名回放、音频输入或视频画质映射时请使用 `*-native`（`google-native`）。

@@ -3,11 +3,11 @@ import { ConfigState, configJsonSchema, loadConfig, parseConfig, saveConfigFile,
 import { anthropicAdapter } from "./anthropic.js";
 import { geminiAdapter } from "./gemini.js";
 import { openaiChatAdapter } from "./openai-chat.js";
-import { responsesAdapter } from "./responses.js";
+import { buildResponseContinuationBody, buildResponsesBody, buildResponsesInput, convertTools, parseResponsesResponse, responsesAdapter, } from "./responses.js";
 import { selectArray, selectPath } from "./paths.js";
 import { buildHeaders, PROTECTED_BODY_KEYS, resolveApiKey, isPresent } from "./params.js";
 import { requestJson } from "./transport.js";
-import { EMPTY_USAGE, audioFormat, joinUrl, num, obj, errorEnvelope, parseBase64DataUrl, str } from "./adapter.js";
+import { EMPTY_USAGE, audioFormat, joinUrl, num, obj, errorEnvelope, parseBase64DataUrl, str, transportSpec } from "./adapter.js";
 const ENDPOINT_CORE_KEYS = {
     embed: new Set(['model', 'input', 'dimensions']),
     rerank: new Set(['model', 'query', 'documents', 'top_n']),
@@ -462,6 +462,26 @@ function validateRequestShape(request, context) {
     if (request.serviceTier !== undefined && (typeof request.serviceTier !== 'string' || request.serviceTier.length === 0)) {
         fail('serviceTier 必须是非空字符串');
     }
+    if (request.persistentReasoning !== undefined && request.persistentReasoning !== '24h') {
+        fail('persistentReasoning 只支持 "24h"');
+    }
+    optionalBoolean(request.background, 'background');
+    optionalBoolean(request.store, 'store');
+    if (request.previousResponseId !== undefined &&
+        (typeof request.previousResponseId !== 'string' || request.previousResponseId.length === 0)) {
+        fail('previousResponseId 必须是非空字符串');
+    }
+    if (request.backgroundOptions !== undefined) {
+        requireRecord(request.backgroundOptions, 'backgroundOptions 必须是对象');
+        const window = request.backgroundOptions.completionWindow;
+        if (window !== undefined && window !== 'soonest' && window !== '2h' && window !== '8h') {
+            fail(`backgroundOptions.completionWindow 不支持 ${String(window)}`);
+        }
+        if (request.backgroundOptions.continuationId !== undefined &&
+            (typeof request.backgroundOptions.continuationId !== 'string' || request.backgroundOptions.continuationId.length === 0)) {
+            fail('backgroundOptions.continuationId 必须是非空字符串');
+        }
+    }
     if (request.thinkingBudgetTokens !== undefined &&
         (typeof request.thinkingBudgetTokens !== 'number' || !Number.isSafeInteger(request.thinkingBudgetTokens) || request.thinkingBudgetTokens <= 0)) {
         fail('thinkingBudgetTokens 必须是正整数');
@@ -481,6 +501,15 @@ function validateRequestShape(request, context) {
             if (update.reasoning !== undefined) {
                 requireRecord(update.reasoning, `configurationUpdates[${index}].reasoning 必须是对象`);
                 optionalString(update.reasoning.effort, `configurationUpdates[${index}].reasoning.effort`);
+                if (update.reasoning.experimental !== undefined) {
+                    requireRecord(update.reasoning.experimental, `configurationUpdates[${index}].reasoning.experimental 必须是对象`);
+                    if (update.reasoning.experimental.persistent !== undefined) {
+                        requireRecord(update.reasoning.experimental.persistent, `configurationUpdates[${index}].reasoning.experimental.persistent 必须是对象`);
+                        if (update.reasoning.experimental.persistent.deadline !== '24h') {
+                            fail(`configurationUpdates[${index}].reasoning.experimental.persistent.deadline 只支持 "24h"`);
+                        }
+                    }
+                }
             }
             if (update.text !== undefined) {
                 requireRecord(update.text, `configurationUpdates[${index}].text 必须是对象`);
@@ -590,6 +619,10 @@ function aggregate(events, opts = {}) {
         let stopReason = 'end_turn';
         let truncated = false;
         let serviceTier;
+        let responseId;
+        let outputItems;
+        let reasoningDeadline;
+        let currentTime;
         for await (const event of events) {
             switch (event.type) {
                 case 'text_delta':
@@ -637,11 +670,29 @@ function aggregate(events, opts = {}) {
                 case 'usage':
                     usage = { inputTokens: event.inputTokens, outputTokens: event.outputTokens, cacheRead: event.cacheRead, cacheWrite: event.cacheWrite };
                     break;
+                case 'reasoning_deadline':
+                    reasoningDeadline = {
+                        ...(event.id ? { id: event.id } : {}),
+                        deadline: event.deadline,
+                        ...(event.reason ? { reason: event.reason } : {}),
+                    };
+                    break;
+                case 'current_time':
+                    currentTime = event.currentTime;
+                    break;
                 case 'done':
                     stopReason = event.stopReason;
                     truncated = event.truncated === true;
                     if (event.serviceTier)
                         serviceTier = event.serviceTier;
+                    if (event.responseId)
+                        responseId = event.responseId;
+                    if (event.outputItems)
+                        outputItems = event.outputItems;
+                    if (event.reasoningDeadline)
+                        reasoningDeadline = event.reasoningDeadline;
+                    if (event.currentTime)
+                        currentTime = event.currentTime;
                     break;
                 case 'error':
                     throw event.error;
@@ -689,6 +740,10 @@ function aggregate(events, opts = {}) {
             stopReason,
             ...(truncated ? { truncated: true } : {}),
             ...(serviceTier ? { serviceTier } : {}),
+            ...(responseId ? { responseId } : {}),
+            ...(outputItems ? { outputItems } : {}),
+            ...(reasoningDeadline ? { reasoningDeadline } : {}),
+            ...(currentTime ? { currentTime } : {}),
         };
     })();
 }
@@ -1063,6 +1118,77 @@ export function createLLM(input, opts = {}) {
         }
         if (!effective.force && hasAudio && effective.capabilities.modalities && !effective.capabilities.modalities.includes('audio')) {
             throw new LLMError('UNSUPPORTED_FEATURE', `模型 ${effective.id} 未声明音频输入`, {
+                provider: effective.providerId,
+                model: effective.id,
+            });
+        }
+        const responsesOnly = effective.interfaceType === 'openai-responses';
+        if (request.persistentReasoning !== undefined) {
+            if (!responsesOnly) {
+                throw new LLMError('UNSUPPORTED_FEATURE', 'persistentReasoning 只在 openai-responses 上可用', {
+                    provider: effective.providerId,
+                    model: effective.id,
+                });
+            }
+            if (request.effort !== undefined) {
+                throw new LLMError('INVALID_REQUEST', 'persistentReasoning 不能与 effort 同时使用', {
+                    provider: effective.providerId,
+                    model: effective.id,
+                });
+            }
+            if (request.reasoningMode === 'pro') {
+                throw new LLMError('INVALID_REQUEST', 'persistentReasoning 不能与 reasoningMode=pro 同时使用', {
+                    provider: effective.providerId,
+                    model: effective.id,
+                });
+            }
+            if (request.configurationUpdates?.some((update) => update.reasoning?.effort !== undefined)) {
+                throw new LLMError('INVALID_REQUEST', 'persistentReasoning 不能与 configurationUpdates.reasoning.effort 同时使用', {
+                    provider: effective.providerId,
+                    model: effective.id,
+                });
+            }
+            if (!effective.force && effective.capabilities.persistentReasoning !== true) {
+                throw new LLMError('UNSUPPORTED_FEATURE', `模型 ${effective.id} 未声明 persistentReasoning 能力`, {
+                    provider: effective.providerId,
+                    model: effective.id,
+                });
+            }
+            if (request.store === false && !effective.force && effective.capabilities.responsesEncryptedReplay !== true) {
+                throw new LLMError('UNSUPPORTED_FEATURE', `模型 ${effective.id} 未声明无状态加密推理回放能力`, {
+                    provider: effective.providerId,
+                    model: effective.id,
+                });
+            }
+        }
+        if ((request.background === true || request.backgroundOptions !== undefined) && !responsesOnly) {
+            throw new LLMError('UNSUPPORTED_FEATURE', 'background 只在 openai-responses 上可用', {
+                provider: effective.providerId,
+                model: effective.id,
+            });
+        }
+        if (request.backgroundOptions !== undefined && request.background !== true && request.persistentReasoning === undefined) {
+            throw new LLMError('INVALID_REQUEST', 'backgroundOptions 需要 background=true 或 persistentReasoning', {
+                provider: effective.providerId,
+                model: effective.id,
+            });
+        }
+        if (request.previousResponseId !== undefined) {
+            if (!responsesOnly) {
+                throw new LLMError('UNSUPPORTED_FEATURE', 'previousResponseId 只在 openai-responses 上可用', {
+                    provider: effective.providerId,
+                    model: effective.id,
+                });
+            }
+            if (request.rawBody) {
+                throw new LLMError('INVALID_REQUEST', 'previousResponseId 不能与 rawBody 同时使用', {
+                    provider: effective.providerId,
+                    model: effective.id,
+                });
+            }
+        }
+        if (request.store !== undefined && !responsesOnly) {
+            throw new LLMError('UNSUPPORTED_FEATURE', 'store 只在 openai-responses 上可用', {
                 provider: effective.providerId,
                 model: effective.id,
             });
@@ -1589,12 +1715,489 @@ export function createLLM(input, opts = {}) {
             },
         };
     }
+    const jobEntries = new Map();
+    const MAX_JOB_ENTRIES = 1000;
+    function rememberJob(response) {
+        if (!response.continuation)
+            return;
+        jobEntries.set(response.id, {
+            continuation: response.continuation,
+            history: response.history,
+        });
+        if (jobEntries.size > MAX_JOB_ENTRIES) {
+            const oldest = jobEntries.keys().next().value;
+            if (oldest !== undefined)
+                jobEntries.delete(oldest);
+        }
+    }
+    function endpointPathWithSuffix(path, fallback, suffix) {
+        const raw = path ?? fallback;
+        const hashIndex = raw.indexOf('#');
+        const beforeHash = hashIndex >= 0 ? raw.slice(0, hashIndex) : raw;
+        const hash = hashIndex >= 0 ? raw.slice(hashIndex) : '';
+        const queryIndex = beforeHash.indexOf('?');
+        const pathname = queryIndex >= 0 ? beforeHash.slice(0, queryIndex) : beforeHash;
+        const query = queryIndex >= 0 ? beforeHash.slice(queryIndex) : '';
+        const base = pathname.replace(/\/+$/, '');
+        return `${base}${suffix}${query}${hash}`;
+    }
+    function responsesUrl(effective, id, action) {
+        const suffix = id
+            ? `/${encodeURIComponent(id)}${action ? `/${action}` : ''}`
+            : '';
+        return joinUrl(effective.baseUrl, endpointPathWithSuffix(effective.path, '/responses', suffix), '/responses', effective.query);
+    }
+    function responsesSpec(effective, method, url, body, signal, extraHeaders) {
+        const apiKey = resolveApiKey(effective, opts.env);
+        return transportSpec(effective, { fetch: opts.fetch, signal }, url, buildHeaders(effective, apiKey, extraHeaders), body, method);
+    }
+    async function responseJson(effective, method, url, body, signal, extraHeaders) {
+        const spec = responsesSpec(effective, method, url, body, signal, extraHeaders);
+        await acquire(effective.providerId, effective.maxConcurrent, signal);
+        try {
+            const { json } = await requestJson(spec);
+            const root = obj(json);
+            // `response.error` is a valid field on a failed Responses snapshot. Only
+            // treat `error` as an envelope when the payload has no response id.
+            if (root && !str(root.id)) {
+                const envelope = errorEnvelope(root);
+                if (envelope) {
+                    throw new LLMError('TRANSPORT', envelope, {
+                        provider: effective.providerId,
+                        model: effective.id,
+                    });
+                }
+            }
+            return json;
+        }
+        finally {
+            release(effective.providerId);
+        }
+    }
+    function resolveJobProvider(id, rawOptions = {}) {
+        if (rawOptions === null || typeof rawOptions !== 'object' || Array.isArray(rawOptions)) {
+            throw new LLMError('INVALID_REQUEST', 'options 必须是对象');
+        }
+        const options = rawOptions;
+        if (options.signal !== undefined && !(options.signal instanceof AbortSignal)) {
+            throw new LLMError('INVALID_REQUEST', 'signal 必须是 AbortSignal');
+        }
+        if (options.provider !== undefined && (typeof options.provider !== 'string' || options.provider.length === 0)) {
+            throw new LLMError('INVALID_REQUEST', 'provider 必须是非空字符串');
+        }
+        const known = id ? jobEntries.get(id) : undefined;
+        const providerId = options.provider ?? known?.continuation.provider;
+        // Re-resolve the declared model when possible so model-level baseUrl/path/auth
+        // overrides are honored by retrieve/cancel/wait, not just by create.
+        if (known?.continuation.model && (!options.provider || options.provider === known.continuation.provider)) {
+            const modelEffective = resolveRequested(state, known.continuation.model, known.continuation.provider);
+            if (modelEffective.state !== 'error' && modelEffective.interfaceType === 'openai-responses') {
+                return modelEffective;
+            }
+        }
+        if (providerId) {
+            const provider = state.providers().find((item) => item.id === providerId);
+            if (!provider)
+                throw new LLMError('INVALID_CONFIG', `provider 不存在：${providerId}`);
+            if (provider.enabled === false)
+                throw new LLMError('INVALID_CONFIG', `provider 已停用：${providerId}`);
+            const effective = state.providerEffective(providerId);
+            if (effective.state === 'error') {
+                throw new LLMError('INVALID_CONFIG', effective.diagnostics.map((d) => `${d.path}: ${d.message}`).join('; '), {
+                    provider: effective.providerId,
+                    model: effective.id,
+                });
+            }
+            if (effective.interfaceType !== 'openai-responses') {
+                throw new LLMError('UNSUPPORTED_FEATURE', 'Responses 后台任务只在 openai-responses 上可用', {
+                    provider: effective.providerId,
+                    model: effective.id,
+                });
+            }
+            return effective;
+        }
+        const candidates = state.providers().filter((provider) => provider.enabled !== false && provider.interfaceType === 'openai-responses');
+        if (candidates.length === 1) {
+            const effective = state.providerEffective(candidates[0].id);
+            if (effective.state === 'error') {
+                throw new LLMError('INVALID_CONFIG', effective.diagnostics.map((d) => `${d.path}: ${d.message}`).join('; '), {
+                    provider: effective.providerId,
+                    model: effective.id,
+                });
+            }
+            return effective;
+        }
+        throw new LLMError('INVALID_REQUEST', '存在多个 openai-responses provider，请显式传入 provider');
+    }
+    function responseHistory(body) {
+        if (!Array.isArray(body.input))
+            return [];
+        return body.input
+            .map((item) => obj(item))
+            .filter((item) => item !== undefined);
+    }
+    function responseContinuation(effective, request, body) {
+        const tools = Array.isArray(body.tools)
+            ? body.tools.map((item) => obj(item)).filter((item) => item !== undefined)
+            : undefined;
+        return {
+            store: body.store !== false,
+            model: effective.id,
+            provider: effective.providerId,
+            ...(typeof body.instructions === 'string' ? { instructions: body.instructions } : {}),
+            ...(tools?.length ? { tools } : {}),
+            ...(request.persistentReasoning ? { persistentReasoning: request.persistentReasoning } : {}),
+            ...(request.backgroundOptions ? { backgroundOptions: request.backgroundOptions } : {}),
+            ...(typeof body.service_tier === 'string' ? { serviceTier: body.service_tier } : {}),
+            ...(Array.isArray(body.include)
+                ? { include: body.include.filter((item) => typeof item === 'string') }
+                : {}),
+            ...(obj(body.reasoning) ? { reasoning: obj(body.reasoning) } : {}),
+            ...(obj(body.text) ? { text: obj(body.text) } : {}),
+            ...(num(body.max_output_tokens) !== undefined ? { maxOutputTokens: num(body.max_output_tokens) } : {}),
+            ...(num(body.temperature) !== undefined ? { temperature: num(body.temperature) } : {}),
+            ...(num(body.top_p) !== undefined ? { topP: num(body.top_p) } : {}),
+            ...(typeof body.prompt_cache_key === 'string' ? { promptCacheKey: body.prompt_cache_key } : {}),
+            ...(obj(body.prompt_cache_options) ? { promptCacheOptions: obj(body.prompt_cache_options) } : {}),
+        };
+    }
+    function responseContext(effective, body, request) {
+        return {
+            history: responseHistory(body),
+            continuation: responseContinuation(effective, request, body),
+        };
+    }
+    function waitDelay(ms, signal) {
+        return new Promise((resolve, reject) => {
+            if (signal?.aborted) {
+                reject(new LLMError('ABORTED', signal.reason instanceof Error ? signal.reason.message : '请求已取消'));
+                return;
+            }
+            const timer = setTimeout(() => {
+                signal?.removeEventListener('abort', onAbort);
+                resolve();
+            }, ms);
+            const onAbort = () => {
+                clearTimeout(timer);
+                reject(new LLMError('ABORTED', signal?.reason instanceof Error ? signal.reason.message : '请求已取消'));
+            };
+            signal?.addEventListener('abort', onAbort, { once: true });
+        });
+    }
+    async function createResponse(request) {
+        if (request === null || typeof request !== 'object' || Array.isArray(request)) {
+            throw new LLMError('INVALID_REQUEST', '请求必须是对象');
+        }
+        if (typeof request.model !== 'string' || request.model.trim().length === 0) {
+            throw new LLMError('INVALID_REQUEST', 'model 必须是非空字符串');
+        }
+        const normalized = {
+            ...request,
+            messages: request.messages ?? [],
+            background: true,
+        };
+        const effective = effectiveFor(request.model, request.provider);
+        const context = { provider: effective.providerId, model: effective.id };
+        validateRequestShape(normalized, context);
+        if (effective.interfaceType !== 'openai-responses') {
+            throw new LLMError('UNSUPPORTED_FEATURE', 'llm.responses.create() 只在 openai-responses 上可用', context);
+        }
+        if (!effective.force && effective.capabilities.background !== true) {
+            throw new LLMError('UNSUPPORTED_FEATURE', `模型 ${effective.id} 未声明 background 能力`, context);
+        }
+        if (normalized.rawBody && normalized.persistentReasoning) {
+            throw new LLMError('INVALID_REQUEST', 'persistentReasoning 不能与 rawBody 同时使用', context);
+        }
+        if (!normalized.rawBody)
+            validateRequest(effective, normalized);
+        const body = normalized.rawBody
+            ? { ...normalized.rawBody, background: true }
+            : buildResponsesBody(effective, normalized, false);
+        const json = await responseJson(effective, 'POST', responsesUrl(effective), body, normalized.signal, normalized.headers);
+        const response = parseResponsesResponse(json, {
+            provider: effective.providerId,
+            model: effective.id,
+            ...responseContext(effective, body, normalized),
+        });
+        rememberJob(response);
+        return response;
+    }
+    async function retrieveResponse(id, options = {}) {
+        if (options === null || typeof options !== 'object' || Array.isArray(options)) {
+            throw new LLMError('INVALID_REQUEST', 'options 必须是对象');
+        }
+        if (typeof id !== 'string' || id.length === 0)
+            throw new LLMError('INVALID_REQUEST', 'response id 必须是非空字符串');
+        const effective = resolveJobProvider(id, options);
+        const known = jobEntries.get(id);
+        const json = await responseJson(effective, 'GET', responsesUrl(effective, id), undefined, options.signal);
+        const response = parseResponsesResponse(json, {
+            provider: effective.providerId,
+            model: known?.continuation.model ?? effective.id,
+            ...(known ? { history: known.history, continuation: known.continuation } : {}),
+        });
+        if (known)
+            rememberJob(response);
+        return response;
+    }
+    async function cancelResponse(id, options = {}) {
+        if (options === null || typeof options !== 'object' || Array.isArray(options)) {
+            throw new LLMError('INVALID_REQUEST', 'options 必须是对象');
+        }
+        if (typeof id !== 'string' || id.length === 0)
+            throw new LLMError('INVALID_REQUEST', 'response id 必须是非空字符串');
+        const effective = resolveJobProvider(id, options);
+        const known = jobEntries.get(id);
+        const json = await responseJson(effective, 'POST', responsesUrl(effective, id, 'cancel'), undefined, options.signal);
+        const response = parseResponsesResponse(json, {
+            provider: effective.providerId,
+            model: known?.continuation.model ?? effective.id,
+            ...(known ? { history: known.history, continuation: known.continuation } : {}),
+        });
+        if (known)
+            rememberJob(response);
+        return response;
+    }
+    async function waitForResponse(id, options = {}) {
+        if (options === null || typeof options !== 'object' || Array.isArray(options)) {
+            throw new LLMError('INVALID_REQUEST', 'options 必须是对象');
+        }
+        if (options.onUpdate !== undefined && typeof options.onUpdate !== 'function') {
+            throw new LLMError('INVALID_REQUEST', 'onUpdate 必须是函数');
+        }
+        const intervalMs = options.intervalMs ?? 2_000;
+        const timeoutMs = options.timeoutMs ?? 25 * 60 * 60 * 1000;
+        if (typeof intervalMs !== 'number' || !Number.isFinite(intervalMs) || intervalMs <= 0) {
+            throw new LLMError('INVALID_REQUEST', 'intervalMs 必须是大于 0 的有限数字');
+        }
+        if (typeof timeoutMs !== 'number' || !Number.isFinite(timeoutMs) || timeoutMs < 0) {
+            throw new LLMError('INVALID_REQUEST', 'timeoutMs 必须是大于等于 0 的有限数字');
+        }
+        const started = Date.now();
+        let last;
+        for (;;) {
+            last = await retrieveResponse(id, options);
+            options.onUpdate?.(last);
+            if (last.status !== 'queued' && last.status !== 'in_progress')
+                return last;
+            const remaining = timeoutMs - (Date.now() - started);
+            if (remaining <= 0) {
+                throw new LLMError('TRANSPORT', `等待 Responses 任务超时（${timeoutMs}ms）`, {
+                    provider: last.provider,
+                    model: last.model,
+                    reason: 'background-timeout',
+                });
+            }
+            await waitDelay(Math.min(intervalMs, remaining), options.signal);
+        }
+    }
+    async function continueResponse(previous, request = {}) {
+        if (request === null || typeof request !== 'object' || Array.isArray(request)) {
+            throw new LLMError('INVALID_REQUEST', '续跑请求必须是对象');
+        }
+        if (previous === null || typeof previous !== 'object' || typeof previous.id !== 'string' || previous.id.length === 0) {
+            throw new LLMError('INVALID_REQUEST', 'previous 必须是 ResponsesResponse');
+        }
+        if (previous.status !== 'completed' && previous.status !== 'incomplete') {
+            throw new LLMError('INVALID_REQUEST', `只有 completed/incomplete 响应可以续跑，当前为 ${previous.status}`);
+        }
+        const continuation = previous.continuation;
+        const model = continuation?.model ?? previous.model;
+        const provider = continuation?.provider ?? previous.provider;
+        const effective = effectiveFor(model, provider);
+        const context = { provider: effective.providerId, model: effective.id };
+        if (effective.interfaceType !== 'openai-responses') {
+            throw new LLMError('UNSUPPORTED_FEATURE', 'Responses 续跑只在 openai-responses 上可用', context);
+        }
+        if (!effective.force && effective.capabilities.background !== true) {
+            throw new LLMError('UNSUPPORTED_FEATURE', `模型 ${effective.id} 未声明 background 能力`, context);
+        }
+        if (request.messages !== undefined && !Array.isArray(request.messages)) {
+            throw new LLMError('INVALID_REQUEST', 'messages 必须是数组', context);
+        }
+        if (request.system !== undefined && typeof request.system !== 'string') {
+            throw new LLMError('INVALID_REQUEST', 'system 必须是字符串', context);
+        }
+        if (request.renewDeadline !== undefined && typeof request.renewDeadline !== 'boolean') {
+            throw new LLMError('INVALID_REQUEST', 'renewDeadline 必须是布尔值', context);
+        }
+        if (request.tools !== undefined && !Array.isArray(request.tools)) {
+            throw new LLMError('INVALID_REQUEST', 'tools 必须是数组', context);
+        }
+        if (request.configurationUpdates !== undefined && !Array.isArray(request.configurationUpdates)) {
+            throw new LLMError('INVALID_REQUEST', 'configurationUpdates 必须是数组', context);
+        }
+        if (request.extra !== undefined &&
+            (request.extra === null || typeof request.extra !== 'object' || Array.isArray(request.extra))) {
+            throw new LLMError('INVALID_REQUEST', 'extra 必须是对象', context);
+        }
+        if (request.persistentReasoning !== undefined && request.persistentReasoning !== '24h') {
+            throw new LLMError('INVALID_REQUEST', 'persistentReasoning 只支持 "24h"', context);
+        }
+        if (request.store !== undefined && typeof request.store !== 'boolean') {
+            throw new LLMError('INVALID_REQUEST', 'store 必须是布尔值', context);
+        }
+        if (request.backgroundOptions !== undefined) {
+            if (request.backgroundOptions === null || typeof request.backgroundOptions !== 'object' ||
+                Array.isArray(request.backgroundOptions)) {
+                throw new LLMError('INVALID_REQUEST', 'backgroundOptions 必须是对象', context);
+            }
+            const window = request.backgroundOptions.completionWindow;
+            if (window !== undefined && window !== 'soonest' && window !== '2h' && window !== '8h') {
+                throw new LLMError('INVALID_REQUEST', `backgroundOptions.completionWindow 不支持 ${String(window)}`, context);
+            }
+            if (request.backgroundOptions.continuationId !== undefined &&
+                (typeof request.backgroundOptions.continuationId !== 'string' || request.backgroundOptions.continuationId.length === 0)) {
+                throw new LLMError('INVALID_REQUEST', 'backgroundOptions.continuationId 必须是非空字符串', context);
+            }
+        }
+        if (request.serviceTier !== undefined &&
+            (typeof request.serviceTier !== 'string' || request.serviceTier.length === 0)) {
+            throw new LLMError('INVALID_REQUEST', 'serviceTier 必须是非空字符串', context);
+        }
+        if (request.headers !== undefined) {
+            if (request.headers === null || typeof request.headers !== 'object' || Array.isArray(request.headers)) {
+                throw new LLMError('INVALID_REQUEST', 'headers 必须是对象', context);
+            }
+            for (const [key, value] of Object.entries(request.headers)) {
+                if (typeof value !== 'string')
+                    throw new LLMError('INVALID_REQUEST', `headers.${key} 必须是字符串`, context);
+            }
+        }
+        if (request.persistentReasoning !== undefined && !effective.force &&
+            effective.capabilities.persistentReasoning !== true) {
+            throw new LLMError('UNSUPPORTED_FEATURE', `模型 ${effective.id} 未声明 persistentReasoning 能力`, context);
+        }
+        const messages = request.messages ?? [];
+        const persistent = request.persistentReasoning ?? continuation?.persistentReasoning;
+        if (persistent && !effective.force && effective.capabilities.persistentReasoning !== true) {
+            throw new LLMError('UNSUPPORTED_FEATURE', `模型 ${effective.id} 未声明 persistentReasoning 能力`, context);
+        }
+        if (messages.length === 0 && request.renewDeadline !== true) {
+            throw new LLMError('INVALID_REQUEST', '续跑至少需要一条新消息，或设置 renewDeadline=true');
+        }
+        if (request.renewDeadline === true && !persistent) {
+            throw new LLMError('INVALID_REQUEST', 'renewDeadline 只适用于持续思考响应', context);
+        }
+        if (persistent && request.configurationUpdates?.some((update) => update.reasoning?.effort !== undefined)) {
+            throw new LLMError('INVALID_REQUEST', 'persistentReasoning 不能与 configurationUpdates.reasoning.effort 同时使用', context);
+        }
+        if (previous.continuation?.store !== false && request.store === false && persistent &&
+            !effective.force && effective.capabilities.responsesEncryptedReplay !== true) {
+            throw new LLMError('UNSUPPORTED_FEATURE', `模型 ${effective.id} 未声明无状态加密推理回放能力`, context);
+        }
+        const synthetic = {
+            model,
+            messages,
+            background: true,
+            ...(request.tools ? { tools: request.tools } : {}),
+            ...(request.persistentReasoning ? { persistentReasoning: request.persistentReasoning } : {}),
+            ...(request.store !== undefined ? { store: request.store } : {}),
+            ...(request.backgroundOptions ? { backgroundOptions: request.backgroundOptions } : {}),
+            ...(request.serviceTier ? { serviceTier: request.serviceTier } : {}),
+        };
+        const validationRequest = {
+            ...synthetic,
+            ...(request.configurationUpdates ? { configurationUpdates: request.configurationUpdates } : {}),
+        };
+        if (messages.length > 0) {
+            validateRequestShape(validationRequest, context);
+            validateRequest(effective, validationRequest);
+        }
+        else {
+            // Renew-only continuations still need shape validation for tools,
+            // configuration updates, headers, etc. rawBody is used only as a marker
+            // to skip the non-empty-messages rule.
+            validateRequestShape({ ...validationRequest, rawBody: {} }, context);
+        }
+        const newInput = messages.length > 0 ? buildResponsesInput(effective, synthetic) : [];
+        const wireTools = request.tools ? convertTools(effective, synthetic) : undefined;
+        const body = buildResponseContinuationBody(previous, newInput, {
+            effective,
+            ...(wireTools ? { tools: wireTools } : {}),
+            ...(request.system !== undefined ? { instructions: request.system } : {}),
+            ...(request.persistentReasoning ? { persistentReasoning: request.persistentReasoning } : {}),
+            ...(request.renewDeadline === true ? { renewDeadline: true } : {}),
+            ...(request.configurationUpdates ? { configurationUpdates: request.configurationUpdates } : {}),
+            ...(request.store !== undefined ? { store: request.store } : {}),
+            ...(request.backgroundOptions ? { backgroundOptions: request.backgroundOptions } : {}),
+            ...(request.serviceTier ? { serviceTier: request.serviceTier } : {}),
+            ...(request.extra ? { extra: request.extra } : {}),
+        });
+        const json = await responseJson(effective, 'POST', responsesUrl(effective), body, request.signal, request.headers);
+        const nextContinuation = {
+            store: body.store !== false,
+            model: effective.id,
+            provider: effective.providerId,
+            ...(typeof body.instructions === 'string' ? { instructions: body.instructions } : {}),
+            ...(Array.isArray(body.tools)
+                ? { tools: body.tools.map((item) => obj(item)).filter((item) => item !== undefined) }
+                : {}),
+            ...(persistent ? { persistentReasoning: persistent } : {}),
+            ...(request.backgroundOptions ?? continuation?.backgroundOptions
+                ? { backgroundOptions: request.backgroundOptions ?? continuation?.backgroundOptions }
+                : {}),
+            ...(typeof body.service_tier === 'string' ? { serviceTier: body.service_tier } : {}),
+            ...(Array.isArray(body.include)
+                ? { include: body.include.filter((item) => typeof item === 'string') }
+                : {}),
+            ...(obj(body.reasoning) ? { reasoning: obj(body.reasoning) } : {}),
+            ...(obj(body.text) ? { text: obj(body.text) } : {}),
+            ...(num(body.max_output_tokens) !== undefined ? { maxOutputTokens: num(body.max_output_tokens) } : {}),
+            ...(num(body.temperature) !== undefined ? { temperature: num(body.temperature) } : {}),
+            ...(num(body.top_p) !== undefined ? { topP: num(body.top_p) } : {}),
+            ...(typeof body.prompt_cache_key === 'string' ? { promptCacheKey: body.prompt_cache_key } : {}),
+            ...(obj(body.prompt_cache_options) ? { promptCacheOptions: obj(body.prompt_cache_options) } : {}),
+        };
+        const controlUpdates = [
+            ...(request.configurationUpdates ?? []).map((update) => ({
+                type: 'configuration_update',
+                ...(update.reasoning ? { reasoning: update.reasoning } : {}),
+                ...(update.text ? { text: update.text } : {}),
+            })),
+            ...(request.renewDeadline === true && persistent
+                ? [{
+                        type: 'configuration_update',
+                        reasoning: { experimental: { persistent: { deadline: persistent } } },
+                    }]
+                : []),
+        ];
+        const history = [...(previous.history ?? []), ...(previous.output ?? []), ...newInput, ...controlUpdates];
+        const response = parseResponsesResponse(json, {
+            provider: effective.providerId,
+            model: effective.id,
+            history,
+            continuation: nextContinuation,
+        });
+        rememberJob(response);
+        return response;
+    }
+    function assertChatRequest(request) {
+        if (request === null || typeof request !== 'object')
+            return;
+        if (request.persistentReasoning !== undefined || request.background === true ||
+            request.backgroundOptions !== undefined || request.previousResponseId !== undefined) {
+            throw new LLMError('INVALID_REQUEST', '持续思考/后台任务请使用 llm.responses.create() 与 llm.responses.wait()', {
+                ...(typeof request.model === 'string' ? { model: request.model } : {}),
+                ...(typeof request.provider === 'string' ? { provider: request.provider } : {}),
+            });
+        }
+    }
     let schemaCache;
     const llm = {
+        responses: {
+            create: createResponse,
+            retrieve: retrieveResponse,
+            cancel: cancelResponse,
+            wait: waitForResponse,
+            continue: continueResponse,
+        },
         async chat(request) {
+            assertChatRequest(request);
             return aggregate(eventsFor(request, {}, false), { allowEmpty: request?.promptCacheOptions?.prewarm === true });
         },
         chatStream(request, streamOpts = {}) {
+            assertChatRequest(request);
             return eventsFor(request, streamOpts, true);
         },
         models() {

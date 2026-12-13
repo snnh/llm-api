@@ -1,4 +1,4 @@
-import type { ChatRequest } from '../src/index.ts';
+import type { ChatRequest, ResponseCreateRequest, ResponsesResponse } from '../src/index.ts';
 
 // rawBody is a pre-built protocol payload; messages are optional in that mode.
 const rawBodyRequest: ChatRequest = {
@@ -36,3 +36,28 @@ const audioRequest: ChatRequest = {
   }],
 };
 void audioRequest;
+
+
+// Responses background jobs are part of the public API.
+const responseRequest: ResponseCreateRequest = {
+  model: 'provider/model',
+  messages: [{ role: 'user', content: 'work' }],
+  persistentReasoning: '24h',
+  backgroundOptions: { completionWindow: 'soonest', continuationId: 'task-1' },
+  store: false,
+};
+void responseRequest;
+
+const response: ResponsesResponse = {
+  id: 'resp_1',
+  provider: 'provider',
+  model: 'model',
+  status: 'completed',
+  outputText: 'done',
+  output: [{ type: 'reasoning_deadline', deadline: '2026-12-08T14:00:00Z' }],
+  toolCalls: [],
+  usage: { inputTokens: 1, outputTokens: 1, cacheRead: 0, cacheWrite: 0 },
+  history: [],
+  raw: {},
+};
+void response;

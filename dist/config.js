@@ -34,6 +34,8 @@ const capabilities = z
     reasoningContent: z.boolean().nullable().optional(),
     outputConfigEffort: z.boolean().nullable().optional(),
     responsesEncryptedReplay: z.boolean().nullable().optional(),
+    persistentReasoning: z.boolean().nullable().optional(),
+    background: z.boolean().nullable().optional(),
     deferLoading: z.boolean().nullable().optional(),
     parallelToolCalls: z.boolean().nullable().optional(),
 })
@@ -199,7 +201,7 @@ const KNOWN = {
     ]),
     capabilities: new Set([
         'modalities', 'videoQuality', 'tools', 'effort', 'reasoningModes', 'serviceTiers', 'unsupportedParams', 'thinking',
-        'thinkingStyle', 'reasoningContent', 'outputConfigEffort', 'responsesEncryptedReplay', 'deferLoading', 'parallelToolCalls',
+        'thinkingStyle', 'reasoningContent', 'outputConfigEffort', 'responsesEncryptedReplay', 'persistentReasoning', 'background', 'deferLoading', 'parallelToolCalls',
     ]),
     defaults: new Set(['apply', 'temperature', 'topP', 'topK', 'maxTokens']),
     compat: new Set(['systemPrompt', 'maxTokensField', 'omitMaxTokens', 'toolPairing', 'terminalEvent']),
@@ -1057,6 +1059,12 @@ export class ConfigState {
         }
         if (capabilities.responsesEncryptedReplay && interfaceType !== 'openai-responses') {
             diagnostics.push({ path: `${entryPath}.capabilities.responsesEncryptedReplay`, code: 'UNSUPPORTED_FEATURE', severity: 'error', message: 'responsesEncryptedReplay 只属于 openai-responses' });
+        }
+        if (capabilities.persistentReasoning && interfaceType !== 'openai-responses') {
+            diagnostics.push({ path: `${entryPath}.capabilities.persistentReasoning`, code: 'UNSUPPORTED_FEATURE', severity: 'error', message: 'persistentReasoning 只属于 openai-responses' });
+        }
+        if (capabilities.background && interfaceType !== 'openai-responses') {
+            diagnostics.push({ path: `${entryPath}.capabilities.background`, code: 'UNSUPPORTED_FEATURE', severity: 'error', message: 'background 只属于 openai-responses' });
         }
         if (capabilities.reasoningModes?.length && interfaceType !== 'openai-responses') {
             diagnostics.push({ path: `${entryPath}.capabilities.reasoningModes`, code: 'UNSUPPORTED_FEATURE', severity: 'error', message: 'reasoningModes 只在 openai-responses 上可用' });

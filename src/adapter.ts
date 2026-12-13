@@ -18,17 +18,18 @@ export interface Adapter {
   run(ctx: AdapterContext, emit: Emit): Promise<void>;
 }
 
-/** Shared POST spec construction for the four wire adapters. */
+/** Shared request-spec construction for the four wire adapters (POST by default). */
 export function transportSpec(
   effective: EffectiveModel,
   ctx: Pick<AdapterContext, 'fetch' | 'signal'>,
   url: string,
   headers: Record<string, string>,
   body: unknown,
+  method: 'POST' | 'GET' = 'POST',
 ) {
   return {
     url,
-    method: 'POST' as const,
+    method,
     headers,
     body,
     streamIdleTimeoutMs: effective.streamIdleTimeoutMs,

@@ -14,7 +14,7 @@ JSON/YAML 配置
   -> validateRequest（能力/位置/wire 结构校验）
   -> adapterFor（四类协议之一）
   -> transport（fetch、超时、取消、有限重试、SSE）
-  -> ChatResult / 统一事件流
+  -> ChatResult / ResponsesResponse / 统一事件流
 ```
 
 四类 wire：
@@ -39,7 +39,7 @@ JSON/YAML 配置
 pnpm install
 pnpm build       # tsc -p tsconfig.build.json -> dist/
 pnpm typecheck   # tsc --noEmit
-pnpm test        # 先 build，再 node --test tests/*.test.mjs（当前 228 个测试）
+pnpm test        # 先 build，再 node --test tests/*.test.mjs（当前 239 个测试）
 node --test tests/dialects.test.mjs   # 单个测试文件；需已有最新 dist
 pnpm example     # examples/basic.mjs
 pnpm web         # examples/web/server.mjs，默认 http://127.0.0.1:8788
@@ -56,12 +56,12 @@ pnpm verify:registry # 发布后核对 npm version / latest / deprecated
 
 | 路径 | 职责 |
 |---|---|
-| `src/index.ts` | `createLLM()`、请求校验、adapter 分发、模型解析/发现、并发队列、配置生命周期 |
+| `src/index.ts` | `createLLM()`、请求校验、adapter 分发、模型解析/发现、并发队列、配置生命周期、`llm.responses` 后台生命周期 |
 | `src/config.ts` | zod 配置 schema、三层合并、诊断、JSON Schema、`loadConfig` / `saveConfigFile` |
 | `src/types.ts` | 公共类型：配置、消息、内容块、事件、结果、能力、错误相关类型 |
 | `src/openai-chat.ts` | OpenAI Chat Completions 适配器 |
 | `src/anthropic.ts` | Anthropic Messages 适配器（含尾部 system 更新、thinking 回放） |
-| `src/responses.ts` | OpenAI Responses 适配器（含 reasoning、配置更新、缓存、异步工具） |
+| `src/responses.ts` | OpenAI Responses 适配器（含 reasoning、配置更新、缓存、异步工具、后台响应解析/续跑构造） |
 | `src/gemini.ts` | Gemini 原生 `generateContent` / `streamGenerateContent` 适配器 |
 | `src/adapter.ts` | 适配器公共 helper（URL 拼接、多模态归一化、usage/stopReason 映射、非 SSE JSON 读取） |
 | `src/params.ts` | 认证 header、body 合并、采样参数、thinking / `reasoningMode` / `serviceTier` 字段映射 |

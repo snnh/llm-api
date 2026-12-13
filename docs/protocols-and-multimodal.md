@@ -65,6 +65,34 @@ const res = await llm.chat({
 console.log(res.serviceTier); // 上游实际执行的 tier（可识别 Fast 被降级为 default）
 ```
 
+### 持续思考与后台任务（GPT-6.3+）
+
+持久思考使用 Responses beta 字段，必须通过 `llm.responses.*` 使用，不能走同步 `chat()`：
+
+```ts
+const job = await llm.responses.create({
+  model: 'gpt-6.3-astra',
+  messages: [{ role: 'user', content: '规划并验证 11 周赛程。' }],
+  persistentReasoning: '24h',
+});
+const done = await llm.responses.wait(job.id, { intervalMs: 2_000 });
+```
+
+wire 形状：
+
+```json
+{
+  "background": true,
+  "tools": [{ "type": "clock" }],
+  "reasoning": { "experimental": { "persistent": { "deadline": "24h" } } }
+}
+```
+
+- 不发送 `reasoning.effort`；两者不能同时使用。
+- `reasoning_deadline`、`current_time_reminder`、`clock_call`、`clock_call_output` 会保留在 `ResponsesResponse.output`，并分别暴露为 `reasoningDeadline` / `currentTime` 或流事件。
+- 托管续跑使用 `previous_response_id`；无状态续跑使用 `store: false`，按顺序回放 `history + output + 新输入`，并保留 encrypted reasoning、`phase` 和 timing item。
+- 任务排队时间计入 24h deadline；`wait()` 只是本地轮询，不自动取消上游任务。WebSocket `response.steer` 中途干预尚未实现。
+
 ### Prompt 缓存控制（GPT-5.6+）
 
 通过 `promptCacheOptions`、`promptCacheKey` 与文本/音频块级 `promptCacheBreakpoint` 控制缓存生命周期（`ttl` 仅接受 `'30m'` / `'12h'`；`prewarm: true` 只写缓存不生成输出）：
@@ -284,6 +312,9 @@ await llm.chat({
 | `promptCacheBreakpoint` | `openai-responses` | 文本 / 音频块显式缓存断点 → `prompt_cache_breakpoint` |
 | `async: true` 工具 | `openai-responses` | 异步工具声明与回放 |
 | `serverWebSearch` | `openai-responses` | 在 `tools` 末尾附加内置 `{"type":"web_search"}` |
+| `persistentReasoning` | `openai-responses` + `llm.responses.*` | 自动 `background` + `clock` + `reasoning.experimental.persistent`；需模型声明 |
+| `background` / `backgroundOptions` | `openai-responses` + `llm.responses.*` | 后台任务与 `soonest` / `2h` / `8h` 窗口 |
+| `store` / `previousResponseId` | `openai-responses` | stored / stateless 续跑控制；`continue()` 会自动选择 |
 | `cacheBreakpoints` | `anthropic-messages` + `caching: explicit` | 按消息 `id` 设置 `cache_control` 断点（超过 4 个报错，不静默截断） |
 | `role: 'system'` 的 `toolChanges` / `outputConfig` | `anthropic-messages` | 会话末尾动态增删工具与调整逐消息 effort |
 | `deferredTools` / 工具级 `deferLoading` | `openai-chat-completions` / `anthropic-messages` | 需声明 `capabilities.deferLoading`，不会静默忽略 |

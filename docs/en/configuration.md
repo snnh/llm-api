@@ -146,6 +146,8 @@ The library follows **minimal requests** and **caller intent first** when buildi
 | `reasoningContent` | `boolean` | Chat Completions replays `reasoning_content`; Responses replays plain-text reasoning items |
 | `outputConfigEffort` | `boolean` | Anthropic Messages may send top-level `effort` through `output_config.effort` in the `thinking` style |
 | `responsesEncryptedReplay` | `boolean` | Responses enables encrypted reasoning replay via `include: ['reasoning.encrypted_content']` |
+| `persistentReasoning` | `boolean` | Responses beta: allows `persistentReasoning: '24h'` (auto clock + background) |
+| `background` | `boolean` | Responses: allows `llm.responses.create()` background jobs |
 | `deferLoading` | `boolean` | Supports `deferredTools` / per-tool `deferLoading` |
 | `parallelToolCalls` | `boolean` | Declares support for parallel tool calls |
 

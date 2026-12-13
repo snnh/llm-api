@@ -13,6 +13,7 @@
 - **三层配置**：`providers`（端点/协议/凭据）→ `families`（模型家族回退）→ `models`（单模型差异补丁）
 - **四类原生 Wire**：OpenAI Chat Completions、Anthropic Messages、OpenAI Responses、Google Gemini `generateContent`
 - **统一接口与多模态**：`chat()` / `chatStream()`（流式工具调用、thinking 回放、图片/音频/视频输入、usage 归一），以及可配置映射的 `embed()` / `rerank()` / `image()`
+- **Responses 后台任务**：`llm.responses.create/retrieve/cancel/wait/continue`，支持 GPT-6.3 持续思考（`persistentReasoning: '24h'`）、托管/无状态续跑与 deadline 续期
 - **热更新与配置治理**：内置 `schema` / `describe` / `validate` / `apply` / `save` / `onConfigChange` / `discover` / `refresh` / `concurrency`
 - **参数克制**：未提供、未声明、非必需的字段一律不发送，绝不替上游臆造默认值
 
@@ -27,7 +28,7 @@
 |---|---|
 | [配置指南与能力校验](./docs/configuration.md) | 三层配置合并与寻址、鉴权与 `compat`、全局 `defaults`、参数克制原则、`capabilities` 与 `force` |
 | [协议特性与多模态](./docs/protocols-and-multimodal.md) | 四类协议专有能力（Responses `reasoningMode` / `serviceTier` / 缓存、Anthropic 动态工具、Gemini 签名回放）、音频/视频/图片输入、请求字段归属矩阵 |
-| [API 参考](./docs/api-reference.md) | 实例化选项、对话与多轮工具调用、11 种统一流式事件、结构化错误码与截断、动态配置/发现/并发、`embed`/`rerank`/`image`、Web 控制台 |
+| [API 参考](./docs/api-reference.md) | 实例化选项、对话与多轮工具调用、Responses 后台任务、13 种统一流式事件、结构化错误码与截断、动态配置/发现/并发、`embed`/`rerank`/`image`、Web 控制台 |
 | [内置 Preset 与方言矩阵](./docs/presets.md) | 主流 Preset（21 端点 / 40 家族 / 30 模型）加载方式、国内模型方言矩阵与厂商注意事项 |
 
 ---
@@ -160,13 +161,50 @@ await llm.chat({
 
 ---
 
+## 持续思考与 Responses 后台任务
+
+GPT-6.3 Astra 的 persistent reasoning 是 Responses 的后台长任务，不应通过 `chat()` 同步等待。使用独立的 `llm.responses` 生命周期：
+
+```ts
+const job = await llm.responses.create({
+  model: 'gpt-6.3-astra',
+  messages: [{ role: 'user', content: '完成并验证这次数据库迁移。' }],
+  persistentReasoning: '24h', // 自动 background=true、clock 工具，且禁止同时设置 effort
+});
+
+const done = await llm.responses.wait(job.id, {
+  intervalMs: 2_000,
+  timeoutMs: 25 * 60 * 60 * 1000,
+  onUpdate: (response) => console.log(response.status),
+});
+
+if (done.status === 'completed') {
+  console.log(done.outputText);
+  console.log(done.reasoningDeadline); // { deadline, reason, ... }
+}
+
+// 托管续跑：发送上一轮 output 后新增的 tool result / user 消息
+const next = await llm.responses.continue(done, {
+  messages: [{ role: 'user', content: '继续，但不要锁表。' }],
+});
+```
+
+- `create()` 总是发送 `background: true`；`retrieve()` / `cancel()` / `wait()` 使用 response id。
+- `persistentReasoning: '24h'` 只适用于 `openai-responses`，需要模型声明 `capabilities.persistentReasoning` 与 `background`。
+- `store: false` 时使用无状态续跑：库会回放 `history + output + 新输入`，保留 timing item、encrypted reasoning、`phase` 与工具项，并发送 `include: ['reasoning.encrypted_content']`。跨进程仅用 `retrieve()` 恢复时没有原始输入历史，需自行保留或改用 stored 模式。
+- `continue({ renewDeadline: true })` 会在新工具结果之后追加 `configuration_update`，续期 24 小时。
+- `wait()` 只是显式轮询，不会在 `chat()` 内自动阻塞；任务排队时间也计入 deadline。持续思考可能显著增加 token 和费用。
+- 第一版不支持 Responses WebSocket 的 `response.steer` 中途干预；`llm.chat()` / `chatStream()` 遇到后台字段会提示改用 `llm.responses.*`。
+
+---
+
 ## 支持范围
 
 | 能力 / 接口 | 状态 | 核心特性 |
 |---|---|---|
 | `openai-chat-completions` | ✅ | 流式/非流式、tools、usage、thinking、`reasoning_content`、`includeUsage`、音频/视频输入、`service_tier`、`deferLoading` |
 | `anthropic-messages` | ✅ | 流式/非流式、tools、thinking 签名与多块 `redacted_thinking` 回放、末尾 system/tool/effort 更新、explicit/auto 缓存、视频输入（MiniMax）、`deferLoading` |
-| `openai-responses` | ✅ | 非流式 + SSE、`function_call`、异步工具、`configurationUpdates`、`promptCacheOptions` / `promptCacheKey` / 显式断点、加密与纯文本推理回放、Pro mode、`service_tier`、音频/视频输入、`serverWebSearch` |
+| `openai-responses` | ✅ | 非流式 + SSE、`function_call`、异步工具、`configurationUpdates`、`promptCacheOptions` / `promptCacheKey` / 显式断点、加密与纯文本推理回放、Pro mode、`service_tier`、音频/视频输入、`serverWebSearch`、后台任务与持续思考 |
 | `gemini-generate-content` | ✅ | 原生流式/非流式、`contents/parts`、`systemInstruction`、function calling、`thinkingConfig`、usage、thought signature 回放、音频/视频输入、`discover()` |
 | 音频输入 | ✅ | Responses `input_audio`（fileId / audio_url / PCM）、Chat `input_audio`（wav/mp3 内联）、Gemini `inlineData` / `fileData`；Anthropic 明确拒绝 |
 | 视频与图片输入 | ✅ | 视频：Chat `video_url`、Responses `input_video`、Anthropic `video`、Gemini `inlineData`/`fileData`（仅 user 消息）；图片支持 base64 / `data:` URL |
@@ -183,7 +221,7 @@ await llm.chat({
 pnpm install
 pnpm build                              # 编译 tsc -> dist（含 source map 与 declaration map）
 pnpm typecheck                          # 仅类型检查
-pnpm test                               # 运行 228 个本地 mock 契约测试（node:test）
+pnpm test                               # 运行 239 个本地 mock 契约测试（node:test）
 node --test tests/dialects.test.mjs     # 仅运行国内模型方言矩阵测试
 
 # 启动本地 Web 参考控制台（默认 http://127.0.0.1:8788）

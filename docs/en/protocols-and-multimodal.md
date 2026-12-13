@@ -67,6 +67,34 @@ const res = await llm.chat({
 console.log(res.serviceTier); // actual upstream tier (reveals Fast downgraded to default)
 ```
 
+### Persistent reasoning and background jobs (GPT-6.3+)
+
+Persistent reasoning uses Responses beta fields and must go through `llm.responses.*`; do not use synchronous `chat()`:
+
+```ts
+const job = await llm.responses.create({
+  model: 'gpt-6.3-astra',
+  messages: [{ role: 'user', content: 'Plan and verify an 11-week schedule.' }],
+  persistentReasoning: '24h',
+});
+const done = await llm.responses.wait(job.id, { intervalMs: 2_000 });
+```
+
+Wire shape:
+
+```json
+{
+  "background": true,
+  "tools": [{ "type": "clock" }],
+  "reasoning": { "experimental": { "persistent": { "deadline": "24h" } } }
+}
+```
+
+- `reasoning.effort` is never sent; the two modes cannot be combined.
+- `reasoning_deadline`, `current_time_reminder`, `clock_call`, and `clock_call_output` are preserved in `ResponsesResponse.output` and exposed as `reasoningDeadline` / `currentTime` or stream events.
+- Stored continuation uses `previous_response_id`; stateless continuation uses `store: false` and replays `history + output + new input` in order, preserving encrypted reasoning, `phase`, and timing items.
+- Queue time counts toward the 24h deadline. `wait()` is local polling and does not cancel the upstream job. WebSocket `response.steer` mid-turn steering is not implemented.
+
 ### Prompt cache control (GPT-5.6+)
 
 `promptCacheOptions`, `promptCacheKey`, and text/audio block-level `promptCacheBreakpoint` control cache lifetime (`ttl` accepts only `'30m'` / `'12h'`; `prewarm: true` writes the cache without generating output):
@@ -290,6 +318,9 @@ Using a wire-specific structure on an unsupported protocol throws `UNSUPPORTED_F
 | `promptCacheBreakpoint` | `openai-responses` | Text / audio block explicit cache breakpoint → `prompt_cache_breakpoint` |
 | `async: true` tools | `openai-responses` | Async tool declaration and replay |
 | `serverWebSearch` | `openai-responses` | Appends the built-in `{"type":"web_search"}` to `tools` |
+| `persistentReasoning` | `openai-responses` + `llm.responses.*` | Automatically adds `background`, `clock`, and `reasoning.experimental.persistent`; requires model declaration |
+| `background` / `backgroundOptions` | `openai-responses` + `llm.responses.*` | Background jobs and `soonest` / `2h` / `8h` windows |
+| `store` / `previousResponseId` | `openai-responses` | Stored / stateless continuation controls; `continue()` selects the mode |
 | `cacheBreakpoints` | `anthropic-messages` + `caching: explicit` | Sets `cache_control` breakpoints by message `id` (more than 4 is an error, not a silent truncation) |
 | `role: 'system'` with `toolChanges` / `outputConfig` | `anthropic-messages` | Dynamically adds/removes tools and adjusts per-message effort at the end of the conversation |
 | `deferredTools` / per-tool `deferLoading` | `openai-chat-completions` / `anthropic-messages` | Requires `capabilities.deferLoading`; never silently ignored |

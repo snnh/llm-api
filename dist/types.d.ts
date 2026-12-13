@@ -5,6 +5,9 @@ export type Modality = 'text' | 'image' | 'video' | 'audio';
 export type ReasoningMode = 'standard' | 'pro';
 /** Known OpenAI tiers plus provider-specific custom strings. */
 export type ServiceTier = 'fast' | 'priority' | 'ultrafast' | (string & {});
+/** OpenAI Responses beta: persistent reasoning supports only a 24h deadline. */
+export type PersistentReasoning = '24h';
+export type ResponseStatus = 'queued' | 'in_progress' | 'completed' | 'incomplete' | 'failed' | 'cancelled';
 export type ThinkingMode = 'enabled' | 'disabled' | 'adaptive';
 export type ThinkingStyle = 'thinking' | 'enable_thinking' | 'effort_only' | 'fixed' | 'extended' | 'adaptive';
 export interface Capabilities {
@@ -27,6 +30,10 @@ export interface Capabilities {
     /** Anthropic messages: allow top-level effort for `thinking` style via output_config. */
     outputConfigEffort?: boolean;
     responsesEncryptedReplay?: boolean;
+    /** Responses beta: GPT-6.3 persistent reasoning (24h deadline + hosted clock). */
+    persistentReasoning?: boolean;
+    /** Responses: background jobs (create/retrieve/cancel). */
+    background?: boolean;
     deferLoading?: boolean;
     parallelToolCalls?: boolean;
 }
@@ -316,6 +323,11 @@ export interface ToolDef {
 export interface ConfigurationUpdate {
     reasoning?: {
         effort?: string;
+        experimental?: {
+            persistent?: {
+                deadline: PersistentReasoning;
+            };
+        };
     };
     text?: {
         format?: Record<string, unknown>;
@@ -354,6 +366,17 @@ export interface ChatRequestBase {
     promptCacheKey?: string;
     /** Responses API only: append the built-in `web_search` tool. */
     serverWebSearch?: boolean;
+    /** Responses beta: use persistent reasoning for this request. Auto-adds hosted clock,
+     * forces background mode and rejects `effort`. */
+    persistentReasoning?: PersistentReasoning;
+    /** Responses API only: run as a background job. `llm.responses.create()` forces this. */
+    background?: boolean;
+    /** Responses API only: background job scheduling options. */
+    backgroundOptions?: BackgroundOptions;
+    /** Responses API only: continue a stored response by id. */
+    previousResponseId?: string;
+    /** Responses API only: persist the response for `previous_response_id` continuation. */
+    store?: boolean;
     /** Anthropic tool_use/tool_result pairing policy for this call. */
     toolPairing?: 'error' | 'drop';
     /** Extra request headers for this call (e.g. a dynamic User-Agent). */
@@ -432,6 +455,15 @@ export type LLMEvent = {
 } | {
     type: 'web_search_call';
     item: Record<string, unknown>;
+} | {
+    type: 'reasoning_deadline';
+    id?: string;
+    deadline: string;
+    reason?: string;
+} | {
+    type: 'current_time';
+    id?: string;
+    currentTime: string;
 } | ({
     type: 'usage';
 } & Usage) | {
@@ -439,6 +471,10 @@ export type LLMEvent = {
     stopReason: StopReason;
     truncated?: boolean;
     serviceTier?: string;
+    responseId?: string;
+    outputItems?: Record<string, unknown>[];
+    reasoningDeadline?: ReasoningDeadline;
+    currentTime?: string;
 } | {
     type: 'error';
     error: import('./errors.ts').LLMError;
@@ -455,6 +491,14 @@ export interface ChatResult {
     truncated?: boolean;
     /** Actual service tier reported by the upstream (OpenAI protocols). */
     serviceTier?: string;
+    /** Responses API: upstream response id, when present. */
+    responseId?: string;
+    /** Responses API: complete ordered output items, including timing/tool items. */
+    outputItems?: Record<string, unknown>[];
+    /** Responses API: latest persistent reasoning deadline item. */
+    reasoningDeadline?: ReasoningDeadline;
+    /** Responses API: latest hosted-clock reminder. */
+    currentTime?: string;
 }
 export type DiagnosticCode = 'INVALID_TYPE' | 'INVALID_URL' | 'UNKNOWN_FIELD' | 'UNRESOLVED_REF' | 'DUPLICATE_ID' | 'NO_MATCH' | 'AMBIGUOUS_MATCH' | 'UNSUPPORTED_FEATURE' | 'INVALID_VALUE' | 'INVALID_CONFIG' | 'UNKNOWN_MODEL';
 export interface Diagnostic {
@@ -525,9 +569,116 @@ export interface ChangeEvent {
     /** Root-level changes such as `version`, `force` or `defaults`. */
     global?: string[];
 }
+export interface BackgroundOptions {
+    /** Responses background scheduling hint. 2h/8h require standard service tier. */
+    completionWindow?: 'soonest' | '2h' | '8h';
+    /** Opaque caller-provided id used to prioritize related background requests.
+     * It does not add prior history. */
+    continuationId?: string;
+}
+export interface ReasoningDeadline {
+    id?: string;
+    deadline: string;
+    /** activated | turn_start | updated | provider-specific */
+    reason?: string;
+}
+export interface ResponseError {
+    code?: string;
+    message: string;
+}
+/** Core continuation defaults captured from the request; custom extras can be passed via `extra`. */
+export interface ResponseContinuationState {
+    store: boolean;
+    model: string;
+    provider: string;
+    instructions?: string;
+    /** Wire-level tools, including the hosted clock when persistent reasoning is active. */
+    tools?: Record<string, unknown>[];
+    persistentReasoning?: PersistentReasoning;
+    backgroundOptions?: BackgroundOptions;
+    serviceTier?: string;
+    include?: string[];
+    /** Wire-level reasoning config to repeat for non-persistent Responses. */
+    reasoning?: Record<string, unknown>;
+    /** Wire-level text config (for example JSON mode) to repeat. */
+    text?: Record<string, unknown>;
+    maxOutputTokens?: number;
+    temperature?: number;
+    topP?: number;
+    promptCacheKey?: string;
+    promptCacheOptions?: Record<string, unknown>;
+}
+export interface ResponsesResponse {
+    id: string;
+    provider: string;
+    model: string;
+    status: ResponseStatus;
+    outputText: string;
+    /** Complete ordered Responses output items, including timing and hosted-tool items. */
+    output: Record<string, unknown>[];
+    thinking?: Thinking;
+    toolCalls: ToolCall[];
+    usage: Usage;
+    stopReason?: StopReason;
+    serviceTier?: string;
+    reasoningDeadline?: ReasoningDeadline;
+    currentTime?: string;
+    error?: ResponseError;
+    /** Replayable input items accumulated for stateless continuation. */
+    history: Record<string, unknown>[];
+    /** Continuation defaults captured when the response was created. */
+    continuation?: ResponseContinuationState;
+    raw: Record<string, unknown>;
+}
+export interface ResponseCreateRequest extends NormalizedChatRequest {
+    /** llm.responses.create() always sends background=true; accepted for compatibility. */
+    background?: boolean;
+    backgroundOptions?: BackgroundOptions;
+    persistentReasoning?: PersistentReasoning;
+    previousResponseId?: string;
+    store?: boolean;
+}
+export interface ResponseContinueRequest {
+    /** Only new messages/tool results; prior output is supplied by the library. */
+    messages?: Message[];
+    /** Override the previous wire tools; otherwise the previous toolset is reused. */
+    tools?: ToolDef[];
+    system?: string;
+    persistentReasoning?: PersistentReasoning;
+    /** Append a configuration_update after the new tool result to renew the 24h deadline. */
+    renewDeadline?: boolean;
+    configurationUpdates?: ConfigurationUpdate[];
+    store?: boolean;
+    backgroundOptions?: BackgroundOptions;
+    serviceTier?: ServiceTier;
+    headers?: Record<string, string>;
+    extra?: Record<string, unknown>;
+    signal?: AbortSignal;
+}
+export interface ResponseLookupOptions {
+    /** Required when more than one openai-responses provider is configured. */
+    provider?: string;
+    signal?: AbortSignal;
+}
+export interface ResponseWaitOptions extends ResponseLookupOptions {
+    /** Poll interval. Defaults to 2 seconds. */
+    intervalMs?: number;
+    /** Total wait budget. Defaults to 25 hours. */
+    timeoutMs?: number;
+    onUpdate?: (response: ResponsesResponse) => void;
+}
+export interface ResponsesClient {
+    create(request: ResponseCreateRequest): Promise<ResponsesResponse>;
+    retrieve(id: string, options?: ResponseLookupOptions): Promise<ResponsesResponse>;
+    cancel(id: string, options?: ResponseLookupOptions): Promise<ResponsesResponse>;
+    wait(id: string, options?: ResponseWaitOptions): Promise<ResponsesResponse>;
+    continue(previous: ResponsesResponse, request?: ResponseContinueRequest): Promise<ResponsesResponse>;
+}
 export interface LLM {
     chat(req: ChatRequest): Promise<ChatResult>;
     chatStream(req: ChatRequest, opts?: ChatStreamOptions): AsyncIterable<LLMEvent>;
+    /** OpenAI Responses background lifecycle and persistent reasoning. */
+    responses: ResponsesClient;
     models(): ModelView[];
     model(id: string, provider?: string): ModelView | undefined;
     providers(): ProviderView[];

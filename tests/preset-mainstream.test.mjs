@@ -113,6 +113,8 @@ test('preset declares each vendor dialect exactly once', () => {
   assert.deepEqual(llm.model('gpt-6.3-astra').capabilities.reasoningModes, ['standard']);
   assert.deepEqual(llm.model('gpt-6.3-astra').capabilities.serviceTiers, ['fast', 'priority']);
   assert.equal(llm.model('gpt-6.3-astra').capabilities.responsesEncryptedReplay, true);
+  assert.equal(llm.model('gpt-6.3-astra').capabilities.persistentReasoning, true);
+  assert.equal(llm.model('gpt-6.3-astra').capabilities.background, true);
   assert.deepEqual(llm.model('gpt-6.3-astra').capabilities.unsupportedParams, [
     'temperature', 'topP', 'top_p', 'topLogprobs', 'top_logprobs', 'logprobs',
   ]);

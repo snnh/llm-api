@@ -5,7 +5,7 @@ import type { ChatRequest, ReasoningMode, ServiceTier } from './types.ts';
 export const PROTECTED_BODY_KEYS = [
   'model', 'messages', 'stream', 'tools', 'system', 'input', 'contents', 'systemInstruction',
   // Adapter-owned mode fields: typed request values must not be injected/overridden by extraBody or extra.
-  'reasoning', 'service_tier',
+  'reasoning', 'service_tier', 'background', 'background_options', 'previous_response_id', 'store',
 ];
 export const CORE_BODY_KEYS = [...PROTECTED_BODY_KEYS, 'generationConfig'];
 
@@ -112,6 +112,7 @@ const NORMALIZED_KEYS = new Set([
   'model', 'provider', 'system', 'systemSuffix', 'messages', 'tools', 'deferredTools', 'thinking', 'effort',
   'reasoningMode', 'serviceTier', 'thinkingBudgetTokens', 'configurationUpdates', 'maxTokens', 'temperature', 'topP', 'topK', 'stop', 'seed', 'jsonMode',
   'cacheBreakpoints', 'promptCacheOptions', 'promptCacheKey', 'serverWebSearch', 'toolPairing', 'headers', 'rawBody', 'extra', 'signal',
+  'persistentReasoning', 'background', 'backgroundOptions', 'previousResponseId', 'store',
 ]);
 
 export function isPresent(value: unknown): boolean {

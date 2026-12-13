@@ -482,7 +482,7 @@ families:
 
   # ---------------------------------------------------------------- OpenAI
   # GPT-6.3 Astra（2026-12）：1.05M 上下文 / 128K 输出；effort low–max。
-  # 官方另有 persistent reasoning，当前库未建模，需用 rawBody 显式透传。
+  # 支持 persistent reasoning（24h）与 Responses background 任务。
   - id: gpt-6.3
     match: ['gpt-6.3']
     provider: openai
@@ -496,6 +496,8 @@ families:
       serviceTiers: [fast, priority]
       thinkingStyle: effort_only
       responsesEncryptedReplay: true
+      persistentReasoning: true
+      background: true
       unsupportedParams: [temperature, topP, top_p, topLogprobs, top_logprobs, logprobs]
 
   - id: gpt-6

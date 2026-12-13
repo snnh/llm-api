@@ -14,12 +14,12 @@ export type Emit = (event: LLMEvent) => void;
 export interface Adapter {
     run(ctx: AdapterContext, emit: Emit): Promise<void>;
 }
-/** Shared POST spec construction for the four wire adapters. */
-export declare function transportSpec(effective: EffectiveModel, ctx: Pick<AdapterContext, 'fetch' | 'signal'>, url: string, headers: Record<string, string>, body: unknown): {
+/** Shared request-spec construction for the four wire adapters (POST by default). */
+export declare function transportSpec(effective: EffectiveModel, ctx: Pick<AdapterContext, 'fetch' | 'signal'>, url: string, headers: Record<string, string>, body: unknown, method?: 'POST' | 'GET'): {
     signal?: AbortSignal | undefined;
     fetch?: typeof fetch | undefined;
     url: string;
-    method: "POST";
+    method: "POST" | "GET";
     headers: Record<string, string>;
     body: unknown;
     streamIdleTimeoutMs: number;

@@ -11,6 +11,7 @@ This page covers the main public exports, call interfaces, stream events, error 
 
 - [Entry point and instantiation options](#entry-point-and-instantiation-options)
 - [Chat and tool calls](#chat-and-tool-calls)
+- [Responses background jobs and persistent reasoning](#responses-background-jobs-and-persistent-reasoning)
 - [Unified stream events](#unified-stream-events)
 - [Error codes and stream truncation](#error-codes-and-stream-truncation)
 - [Dynamic config, discovery, and concurrency](#dynamic-config-discovery-and-concurrency)
@@ -126,6 +127,95 @@ if (first.toolCalls.length > 0) {
 | `stopReason` | `'end_turn' \| 'tool_use' \| 'max_tokens' \| 'refusal' \| 'error'` | Normalized stop reason |
 | `truncated` | `boolean?` | `true` when the upstream stream lacked a terminal event |
 | `serviceTier` | `string?` | The actual service tier reported by the upstream (OpenAI protocols) |
+| `responseId` | `string?` | Responses upstream response id |
+| `outputItems` | `Record<string, unknown>[]?` | Complete ordered Responses output items (including timing/tool items) |
+| `reasoningDeadline` | `ReasoningDeadline?` | Latest persistent-reasoning deadline |
+| `currentTime` | `string?` | Latest hosted-clock time |
+
+---
+
+## Responses background jobs and persistent reasoning
+
+`llm.responses` is the `openai-responses` background lifecycle. It does not replace `chat()`; use `chat()` for ordinary one-shot requests.
+
+```ts
+interface ResponsesClient {
+  create(request: ResponseCreateRequest): Promise<ResponsesResponse>;
+  retrieve(id: string, options?: ResponseLookupOptions): Promise<ResponsesResponse>;
+  cancel(id: string, options?: ResponseLookupOptions): Promise<ResponsesResponse>;
+  wait(id: string, options?: ResponseWaitOptions): Promise<ResponsesResponse>;
+  continue(previous: ResponsesResponse, request?: ResponseContinueRequest): Promise<ResponsesResponse>;
+}
+```
+
+### Persistent request
+
+```ts
+const job = await llm.responses.create({
+  model: 'gpt-6.3-astra',
+  messages: [{ role: 'user', content: 'Complete the migration and verify every constraint.' }],
+  persistentReasoning: '24h',
+  backgroundOptions: {
+    completionWindow: 'soonest', // 'soonest' | '2h' | '8h'
+    continuationId: 'migration-42',
+  },
+});
+```
+
+- `persistentReasoning` accepts only `'24h'`. The library sends `background: true`, `tools: [{ type: 'clock' }]`, and `reasoning.experimental.persistent.deadline`.
+- It cannot be combined with `effort` or `reasoningMode: 'pro'`.
+- The model must declare `capabilities.persistentReasoning` and `capabilities.background` (`force` skips only capability declarations, not wire constraints).
+- `backgroundOptions.completionWindow` of `'2h'` / `'8h'` forces `service_tier: 'default'` and cannot be used with `stream`.
+
+### Lifecycle and status
+
+| Method | Behavior |
+|---|---|
+| `create` | Creates a background job and returns `queued` / `in_progress` immediately; always `background: true` |
+| `retrieve` | GET `/responses/{id}`; returns a snapshot without throwing for `failed` |
+| `cancel` | POST `/responses/{id}/cancel`, idempotent |
+| `wait` | Explicit polling until `completed` / `incomplete` / `failed` / `cancelled`; defaults to 2s interval and a 25h budget |
+| `continue` | Appends new input after a `completed` / `incomplete` response; selects stored or stateless replay automatically |
+
+Key `ResponsesResponse` fields:
+
+| Field | Description |
+|---|---|
+| `id` / `status` | Upstream response id and `queued` / `in_progress` / `completed` / `incomplete` / `failed` / `cancelled` |
+| `output` | Complete ordered output items, including `reasoning_deadline`, `current_time_reminder`, `clock_call`, tool items, and reasoning items |
+| `outputText` / `thinking` / `toolCalls` | Normalized text, thinking, and tool calls |
+| `reasoningDeadline` | Latest `{ id?, deadline, reason? }`; the previous item still applies when no new item appears |
+| `currentTime` | Latest `current_time_reminder.current_time` |
+| `history` | Replayable input history for this response |
+| `continuation` | Model/provider, tools, instructions, and persistent settings needed to continue |
+| `raw` | Upstream raw response for debugging |
+
+### Stored and stateless continuation
+
+```ts
+// Stored by default: only previous_response_id + new input.
+const next = await llm.responses.continue(done, {
+  messages: [{ role: 'tool', toolCallId: call.id, name: call.name, content: '{"ok":true}' }],
+});
+
+// Stateless: create with store: false; the library replays history + output + new input.
+const stateless = await llm.responses.create({
+  model: 'gpt-6.3-astra',
+  messages,
+  persistentReasoning: '24h',
+  store: false,
+});
+const result = await llm.responses.wait(stateless.id, { intervalMs: 2_000 });
+await llm.responses.continue(result, {
+  messages: [{ role: 'user', content: 'Continue.' }],
+});
+```
+
+Stateless replay preserves timing items, encrypted reasoning, assistant `phase`, tool calls, and tool results. `continue({ renewDeadline: true })` appends a `configuration_update` after the new tool result to renew the 24-hour window.
+
+> Stateless replay depends on the `history` captured by `create()` in this process. A response restored only through `retrieve()` in another process has no original-input history; retain the full input yourself or keep using stored mode.
+
+> **Boundaries**: `wait()` does not cancel the upstream job; `AbortSignal` stops only local waiting. The first release does not implement WebSocket `response.steer` mid-turn steering. Persistent reasoning is beta and can materially increase tokens and cost.
 
 ---
 
@@ -141,8 +231,10 @@ if (first.toolCalls.length > 0) {
 | `tool_call` | `id`, `name`, `input`, `itemId?`, `async?`, `signature?`, `providerId?` | Fully parsed tool call |
 | `server_tool` | `tool`, `phase` (`'start' \| 'update' \| 'end'`) | Live activity state of a server-side built-in tool |
 | `web_search_call` | `item` | Complete Responses built-in search item, replayable verbatim |
+| `reasoning_deadline` | `id?`, `deadline`, `reason?` | Persistent-reasoning deadline update |
+| `current_time` | `id?`, `currentTime` | Hosted-clock reminder |
 | `usage` | `inputTokens`, `outputTokens`, `cacheRead`, `cacheWrite` | Token usage |
-| `done` | `stopReason`, `truncated?`, `serviceTier?` | Stream completion event |
+| `done` | `stopReason`, `truncated?`, `serviceTier?`, `responseId?`, `outputItems?`, `reasoningDeadline?`, `currentTime?` | Stream completion event |
 | `error` | `error: LLMError` | In-stream error event |
 
 ---

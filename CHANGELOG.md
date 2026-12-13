@@ -1,9 +1,21 @@
 # Changelog
 
+## 0.5.0 — 2026-12-13
+
+- 新增 `llm.responses` 后台生命周期：`create()` / `retrieve()` / `cancel()` / `wait()` / `continue()`，用于 OpenAI Responses 的长任务与 GPT-6.3 Astra persistent reasoning。`create()` 总是发送 `background: true`；`wait()` 显式轮询，默认 2 秒间隔、25 小时预算。
+- 新增 `persistentReasoning: '24h'`：自动注入 `reasoning.experimental.persistent.deadline` 与 hosted `clock` 工具，强制后台模式，并拒绝与 `effort` / `reasoningMode: 'pro'` 同时使用。模型需声明 `capabilities.persistentReasoning` 与 `capabilities.background`。
+- 新增 `ResponsesResponse`：保留完整 ordered `output`（含 `reasoning_deadline`、`current_time_reminder`、clock 与工具项）、`history`、`continuation`、`reasoningDeadline`、`currentTime` 与归一化文本/思考/工具调用。
+- 支持 stored 与 stateless 两种续跑：默认使用 `previous_response_id`；`store: false` 时按顺序回放 `history + output + 新输入`，保留 encrypted reasoning、`phase` 与 timing item，并发送 `include: ['reasoning.encrypted_content']`。`continue({ renewDeadline: true })` 会追加 `configuration_update` 续期 24 小时；非持久续跑会重复 `reasoning`、`text`、max tokens、temperature、top_p 与 prompt cache 设置。
+- 后台失败/未完成快照按 `status` 返回，不因顶层 `error` 或截断的 function call arguments 抛普通传输错误；截断工具调用只保留在 `output`，不进入可执行的 `toolCalls`。
+- 新增 `backgroundOptions`（`soonest` / `2h` / `8h`）；慢窗口强制 `service_tier: 'default'` 且拒绝流式。`llm.chat()` / `chatStream()` 遇到后台字段会提示改用 `llm.responses.*`。
+- `ChatResult` 与统一事件补齐 Responses `responseId`、`outputItems`、`reasoningDeadline`、`currentTime`；新增 `reasoning_deadline` / `current_time` 流事件。
+- GPT-6.3 preset 标记 `persistentReasoning` 与 `background` 能力。当前仍不实现 Responses WebSocket `response.steer` 中途干预；persistent reasoning 为 beta，可能显著增加 token 与费用。
+- 测试扩展至 239 个本地 mock 契约测试；README、API 参考与协议文档同步更新。
+
 ## 0.4.0 — 2026-12-12
 
 - 清理 preset 中已下线或即将下线的闭源模型：OpenAI 移除 `gpt-5` / `o3` / `o4` 宽前缀，仅保留现役 GPT-5.2/5.4/5.5/5.6；Anthropic 将 `claude-` 收窄为现役 5.x 与 4.6+（移除 Claude 4.5 及更早）；豆包只保留 Seed 2.1 与 2.0 LTS（移除 260215 旧版）。
-- 新增 GPT-6.3 Astra preset 适配：`gpt-6.3-astra`（1.05M 上下文 / 128K 输出，Responses，`low`–`max` effort，加密推理回放、音频输入与 Fast mode）；persistent reasoning 尚未建模。
+- 新增 GPT-6.3 Astra preset 适配：`gpt-6.3-astra`（1.05M 上下文 / 128K 输出，Responses，`low`–`max` effort，加密推理回放、音频输入与 Fast mode）；persistent reasoning 尚未建模（0.5.0 已支持）。
 - 新增跨协议音频输入：Responses 支持 `input_audio` 文件 ID / `audio_url` / PCM `format`，Chat Completions 支持 wav/mp3 内联 `input_audio`，Gemini native 支持 `inlineData` / `fileData`；Anthropic Messages 明确拒绝。音频仅允许 `user` 消息，并受 `modalities: ['audio']` 能力声明约束；Responses 的 `audio/pcm` 必须提供 `sampleRate`。
 - 新增 Responses `reasoningMode: 'standard' | 'pro'` 与 OpenAI 协议 `serviceTier`：请求和模型声明同时满足才下发，支持自定义 tier；`ChatResult` / `done` 事件返回上游实际 `serviceTier`。`service_tier` / `reasoning` 为 adapter-owned，`extraBody` / `extra` / 顶层未知字段不能注入或覆盖。
 - 内置 preset 的百度家族适配 `ernie-5.5-flash-preview`（1M 上下文 / 1M 输出上限，默认 64K；纯文本，支持工具调用，`thinking:{type}` + `reasoning_effort` low/medium/high）并新增 `ernie-light-dt-1.0`（1M / 128K；`thinking:{type}` + `reasoning_effort` low/high/max）；`ernie-5.0` 不再由 preset 匹配。

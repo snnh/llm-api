@@ -13,6 +13,7 @@
 
 - [入口与实例化选项](#入口与实例化选项)
 - [对话与工具调用](#对话与工具调用)
+- [Responses 后台任务与持续思考](#responses-后台任务与持续思考)
 - [统一流式事件（LLMEvent）](#统一流式事件llmevent)
 - [错误码与流截断](#错误码与流截断)
 - [动态配置、服务发现与并发](#动态配置服务发现与并发)
@@ -128,6 +129,95 @@ if (first.toolCalls.length > 0) {
 | `stopReason` | `'end_turn' \| 'tool_use' \| 'max_tokens' \| 'refusal' \| 'error'` | 归一化结束原因 |
 | `truncated` | `boolean?` | 上游流缺少终端事件时为 `true` |
 | `serviceTier` | `string?` | 上游实际执行的 service tier（OpenAI 协议） |
+| `responseId` | `string?` | Responses 上游 response id |
+| `outputItems` | `Record<string, unknown>[]?` | Responses 完整 ordered output item（含 timing/tool 项） |
+| `reasoningDeadline` | `ReasoningDeadline?` | 最新持续思考 deadline |
+| `currentTime` | `string?` | 最新 hosted clock 时间 |
+
+---
+
+## Responses 后台任务与持续思考
+
+`llm.responses` 是 `openai-responses` 专用的后台生命周期接口。它不替代 `chat()`；普通一次性请求仍使用 `chat()`。
+
+```ts
+interface ResponsesClient {
+  create(request: ResponseCreateRequest): Promise<ResponsesResponse>;
+  retrieve(id: string, options?: ResponseLookupOptions): Promise<ResponsesResponse>;
+  cancel(id: string, options?: ResponseLookupOptions): Promise<ResponsesResponse>;
+  wait(id: string, options?: ResponseWaitOptions): Promise<ResponsesResponse>;
+  continue(previous: ResponsesResponse, request?: ResponseContinueRequest): Promise<ResponsesResponse>;
+}
+```
+
+### 持续思考请求
+
+```ts
+const job = await llm.responses.create({
+  model: 'gpt-6.3-astra',
+  messages: [{ role: 'user', content: '完成这次迁移并验证所有约束。' }],
+  persistentReasoning: '24h',
+  backgroundOptions: {
+    completionWindow: 'soonest', // 'soonest' | '2h' | '8h'
+    continuationId: 'migration-42',
+  },
+});
+```
+
+- `persistentReasoning` 只接受 `'24h'`；库自动发送 `background: true`、`tools: [{ type: 'clock' }]` 与 `reasoning.experimental.persistent.deadline`。
+- 不能同时设置 `effort` 或 `reasoningMode: 'pro'`。
+- 模型必须声明 `capabilities.persistentReasoning` 与 `capabilities.background`（`force` 只跳过能力声明，不跳过 wire 结构校验）。
+- `backgroundOptions.completionWindow` 为 `'2h'` / `'8h'` 时强制 `service_tier: 'default'`，且不能与 `stream` 同时使用。
+
+### 生命周期与状态
+
+| 方法 | 行为 |
+|---|---|
+| `create` | 创建后台任务，立即返回 `queued` / `in_progress`；总是 `background: true` |
+| `retrieve` | GET `/responses/{id}`；返回当前快照，不因 `failed` 自动抛错 |
+| `cancel` | POST `/responses/{id}/cancel`，幂等 |
+| `wait` | 显式轮询至 `completed` / `incomplete` / `failed` / `cancelled`，默认间隔 2s、总预算 25h |
+| `continue` | 在上一轮 `completed` / `incomplete` 后追加新输入；自动选择 stored 或无状态回放 |
+
+`ResponsesResponse` 的关键字段：
+
+| 字段 | 说明 |
+|---|---|
+| `id` / `status` | 上游 response id 与 `queued` / `in_progress` / `completed` / `incomplete` / `failed` / `cancelled` |
+| `output` | 完整 ordered output item，含 `reasoning_deadline`、`current_time_reminder`、`clock_call`、工具项与 reasoning item |
+| `outputText` / `thinking` / `toolCalls` | 归一化后的文本、思考与工具调用 |
+| `reasoningDeadline` | 最新 `{ id?, deadline, reason? }`；没有新 item 时沿用上一轮 |
+| `currentTime` | 最新 `current_time_reminder.current_time` |
+| `history` | 本轮可回放的 input item 历史 |
+| `continuation` | 续跑所需的 model/provider、tools、instructions、persistent 设置等元数据 |
+| `raw` | 上游原始响应，便于调试 |
+
+### 托管与无状态续跑
+
+```ts
+// 默认 stored：只发送 previous_response_id + 新输入
+const next = await llm.responses.continue(done, {
+  messages: [{ role: 'tool', toolCallId: call.id, name: call.name, content: '{"ok":true}' }],
+});
+
+// 无状态：创建时 store: false，库会回放 history + output + 新输入
+const stateless = await llm.responses.create({
+  model: 'gpt-6.3-astra',
+  messages,
+  persistentReasoning: '24h',
+  store: false,
+});
+const result = await llm.responses.wait(stateless.id, { intervalMs: 2_000 });
+await llm.responses.continue(result, {
+  messages: [{ role: 'user', content: '继续。' }],
+});
+```
+
+无状态回放保留 timing item、encrypted reasoning、assistant `phase`、工具调用与工具结果。`continue({ renewDeadline: true })` 会在新工具结果之后追加 `configuration_update`，把 deadline 续到新的 24 小时窗口。
+
+> 无状态回放依赖本进程 `create()` 保存的 `history`；仅通过 `retrieve()` 从另一个进程恢复的响应没有原始输入历史，需自行保留完整输入，或继续使用 stored 模式。
+
+> **边界**：`wait()` 不会自动取消上游任务；`AbortSignal` 只停止本地等待。第一版不支持 WebSocket `response.steer` 中途干预。持续思考是 beta 能力，可能增加 token 与费用。
 
 ---
 
@@ -143,8 +233,10 @@ if (first.toolCalls.length > 0) {
 | `tool_call` | `id`, `name`, `input`, `itemId?`, `async?`, `signature?`, `providerId?` | 完整解析后的工具调用 |
 | `server_tool` | `tool`, `phase` (`'start' \| 'update' \| 'end'`) | 服务端内置工具实时活动状态 |
 | `web_search_call` | `item` | Responses 内置搜索完整 item，可原样回放 |
+| `reasoning_deadline` | `id?`, `deadline`, `reason?` | 持续思考 deadline 更新 |
+| `current_time` | `id?`, `currentTime` | hosted clock 当前时间提醒 |
 | `usage` | `inputTokens`, `outputTokens`, `cacheRead`, `cacheWrite` | Token 用量统计 |
-| `done` | `stopReason`, `truncated?`, `serviceTier?` | 流结束事件 |
+| `done` | `stopReason`, `truncated?`, `serviceTier?`, `responseId?`, `outputItems?`, `reasoningDeadline?`, `currentTime?` | 流结束事件 |
 | `error` | `error: LLMError` | 流内错误事件 |
 
 ---

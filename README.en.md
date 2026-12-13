@@ -13,6 +13,7 @@ It is designed as a **calling layer** to replace LiteLLM / pi-ai, not a proxy ga
 - **Three configuration layers**: `providers` (endpoint/protocol/credentials) → `families` (model-family fallback) → `models` (per-model patches)
 - **Four native wires**: OpenAI Chat Completions, Anthropic Messages, OpenAI Responses, Google Gemini `generateContent`
 - **Unified interface and multimodality**: `chat()` / `chatStream()` (streaming tool calls, thinking replay, image/audio/video input, normalized usage), plus configurable `embed()` / `rerank()` / `image()`
+- **Responses background jobs**: `llm.responses.create/retrieve/cancel/wait/continue`, including GPT-6.3 persistent reasoning (`persistentReasoning: '24h'`), stored/stateless continuation, and deadline renewal
 - **Hot reload and config governance**: built-in `schema` / `describe` / `validate` / `apply` / `save` / `onConfigChange` / `discover` / `refresh` / `concurrency`
 - **Parameter restraint**: fields that are not supplied, not declared, or not required are never sent; the library never invents upstream defaults
 
@@ -27,7 +28,7 @@ It is designed as a **calling layer** to replace LiteLLM / pi-ai, not a proxy ga
 |---|---|
 | [Configuration & capability validation](./docs/en/configuration.md) | Three-layer merge and addressing, auth and `compat`, global `defaults`, parameter restraint, `capabilities` and `force` |
 | [Protocols & multimodality](./docs/en/protocols-and-multimodal.md) | Protocol-specific features (Responses `reasoningMode` / `serviceTier` / caching, Anthropic dynamic tools, Gemini signature replay), audio/video/image input, request-field ownership matrix |
-| [API reference](./docs/en/api-reference.md) | Instantiation options, chat and multi-turn tool calls, 11 unified stream events, structured error codes and truncation, dynamic config/discovery/concurrency, `embed`/`rerank`/`image`, Web console |
+| [API reference](./docs/en/api-reference.md) | Instantiation options, chat and multi-turn tool calls, Responses background jobs, 13 unified stream events, structured error codes and truncation, dynamic config/discovery/concurrency, `embed`/`rerank`/`image`, Web console |
 | [Built-in presets & dialect matrix](./docs/en/presets.md) | How to load the mainstream preset (21 endpoints / 40 families / 30 models), Chinese-vendor dialect matrix, vendor notes |
 
 ---
@@ -160,13 +161,50 @@ await llm.chat({
 
 ---
 
+## Persistent reasoning and Responses background jobs
+
+GPT-6.3 Astra persistent reasoning is a long-running Responses background job; do not block `chat()` on it. Use the dedicated `llm.responses` lifecycle:
+
+```ts
+const job = await llm.responses.create({
+  model: 'gpt-6.3-astra',
+  messages: [{ role: 'user', content: 'Complete and verify this database migration.' }],
+  persistentReasoning: '24h', // forces background=true + hosted clock; effort is rejected
+});
+
+const done = await llm.responses.wait(job.id, {
+  intervalMs: 2_000,
+  timeoutMs: 25 * 60 * 60 * 1000,
+  onUpdate: (response) => console.log(response.status),
+});
+
+if (done.status === 'completed') {
+  console.log(done.outputText);
+  console.log(done.reasoningDeadline); // { deadline, reason, ... }
+}
+
+// Stored continuation: send only new tool results / user messages.
+const next = await llm.responses.continue(done, {
+  messages: [{ role: 'user', content: 'Continue, but do not lock the table.' }],
+});
+```
+
+- `create()` always sends `background: true`; `retrieve()` / `cancel()` / `wait()` operate on a response id.
+- `persistentReasoning: '24h'` is OpenAI Responses only and requires `capabilities.persistentReasoning` and `capabilities.background`.
+- With `store: false`, continuation is stateless: the library replays `history + output + new input`, preserving timing items, encrypted reasoning, `phase`, and tool items, and sends `include: ['reasoning.encrypted_content']`. A response restored only through `retrieve()` in another process has no original-input history; retain it yourself or use stored mode.
+- `continue({ renewDeadline: true })` appends a `configuration_update` after the new tool result to renew the 24-hour window.
+- `wait()` is explicit polling; it never blocks inside `chat()`. Queue time counts toward the deadline. Persistent reasoning can materially increase tokens and cost.
+- The first release does not implement Responses WebSocket `response.steer` mid-turn steering. `llm.chat()` / `chatStream()` reject background fields with a pointer to `llm.responses.*`.
+
+---
+
 ## Support matrix
 
 | Capability / interface | Status | Highlights |
 |---|---|---|
 | `openai-chat-completions` | ✅ | Streaming/non-streaming, tools, usage, thinking, `reasoning_content`, `includeUsage`, audio/video input, `service_tier`, `deferLoading` |
 | `anthropic-messages` | ✅ | Streaming/non-streaming, tools, thinking signatures and multi-block `redacted_thinking` replay, trailing system/tool/effort updates, explicit/auto caching, video input (MiniMax), `deferLoading` |
-| `openai-responses` | ✅ | Non-streaming + SSE, `function_call`, async tools, `configurationUpdates`, `promptCacheOptions` / `promptCacheKey` / explicit breakpoints, encrypted and plain-text reasoning replay, Pro mode, `service_tier`, audio/video input, `serverWebSearch` |
+| `openai-responses` | ✅ | Non-streaming + SSE, `function_call`, async tools, `configurationUpdates`, `promptCacheOptions` / `promptCacheKey` / explicit breakpoints, encrypted and plain-text reasoning replay, Pro mode, `service_tier`, audio/video input, `serverWebSearch`, background jobs and persistent reasoning |
 | `gemini-generate-content` | ✅ | Native streaming/non-streaming, `contents/parts`, `systemInstruction`, function calling, `thinkingConfig`, usage, thought-signature replay, audio/video input, `discover()` |
 | Audio input | ✅ | Responses `input_audio` (fileId / audio_url / PCM), Chat `input_audio` (inline wav/mp3), Gemini `inlineData` / `fileData`; Anthropic rejects explicitly |
 | Video and image input | ✅ | Video: Chat `video_url`, Responses `input_video`, Anthropic `video`, Gemini `inlineData`/`fileData` (user messages only); images accept base64 / `data:` URLs |
@@ -183,7 +221,7 @@ The repository includes a zero-build local Web console ([`examples/web/server.mj
 pnpm install
 pnpm build                              # tsc -> dist (with source and declaration maps)
 pnpm typecheck                          # type-check only
-pnpm test                               # run 228 local mock contract tests (node:test)
+pnpm test                               # run 239 local mock contract tests (node:test)
 node --test tests/dialects.test.mjs     # run only the Chinese-vendor dialect matrix tests
 
 # Start the local Web console (defaults to http://127.0.0.1:8788)
