@@ -6,9 +6,9 @@
 - `openai-chat-completions` 的 `enable_thinking` 思考方言支持同时发送 `effort` → `reasoning_effort`，用于 Qwen4 等同时提供开关与档位参数的模型。
 - 加固请求与配置校验：Responses POST 禁用自动重试以避免重复创建收费任务；校验 `apiKeyEnv` / `auth.env` 环境变量名并防止原型属性读取；拒绝空 `family.match`，对未锚点正则元字符和远程明文 `http://` 端点给出诊断；`compat.maxTokensField` 支持 `null` 清除继承值。
 - 修复边界行为：`selectPath()` 缺失字段返回空结果而不是 `[undefined]`；补全 `role: 'tool'` 空内容校验拦截；`data:` URL 支持 `;charset=...;base64` 参数；同名大小写 HTTP 头归一化覆盖；400 上下文/配额错误分类更准确；拒绝 `__proto__` 等原型链键。
-- 性能与内存：缓存 discovered 模型视图避免 `llm.model()` / `models()` 重复全量解析；Responses 任务快照增加 64 MiB 字节预算并复用 stateless 输入历史；移除 `estimateBytes` 深度截断；重试请求只序列化一次 body；`describe()` 掩码缩短可见密钥前后缀。
+- 性能与内存：缓存 discovered 模型视图避免 `llm.model()` / `models()` 重复全量解析；Responses 任务快照增加 64 MiB 字节预算并复用 stateless 输入历史；移除 `estimateBytes` 深度截断；重试请求只序列化一次 body；`describe()` 掩码缩短可见密钥前后缀；`ConfigState` 缓存模型声明地址、家族匹配与单端点探测；`validateRequest()` 合并消息/内容块扫描并跳过无缓存断点的遍历；YAML 保存直接遍历节点避免重复 `getIn`；SSE 事件与响应体字节上限对短文本跳过 UTF-8 精确扫描。
 - 脚本与文档：修复 Windows 下 `verify:registry` 的 `.cmd` 执行；`prepare` 在缺少 TypeScript 时跳过构建；`examples/basic.mjs` 参数缺值给出明确错误；同步配置文档与 MiniMax 端点说明。
-- 测试扩展至 259 个本地 mock 契约测试。
+- 测试扩展至 264 个本地 mock 契约测试。
 
 ## 0.4.1 — 2026-12-13
 

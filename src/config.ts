@@ -397,7 +397,7 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 }
 
 interface YamlNode {
-  items?: { key?: { value?: unknown } }[];
+  items?: { key?: { value?: unknown }; value?: unknown }[];
   toJSON?(): unknown;
   resolve?(doc: YamlDocument): unknown;
 }
@@ -441,31 +441,44 @@ function yamlPatch(path: string, value: unknown): string | undefined {
 
   const patch = (nodePath: (string | number)[], next: unknown, current: unknown): void => {
     // Keep anchors/aliases and comments when the semantic value is unchanged.
+    let currentValue: unknown;
+    let hasCurrentValue = false;
     try {
       const node = current as YamlNode | undefined;
       if (node && typeof node.resolve === 'function') {
         const resolved = node.resolve(doc) as YamlNode | undefined;
-        const plain = typeof resolved?.toJSON === 'function' ? resolved.toJSON() : resolved;
-        if (JSON.stringify(plain) === JSON.stringify(next)) return;
+        currentValue = typeof resolved?.toJSON === 'function' ? resolved.toJSON() : resolved;
+        hasCurrentValue = true;
+      } else if (current !== undefined) {
+        currentValue = doc.getIn(nodePath);
+        hasCurrentValue = true;
       }
-      if (current !== undefined && JSON.stringify(doc.getIn(nodePath)) === JSON.stringify(next)) return;
+      if (!hasCurrentValue && current !== undefined) {
+        currentValue = doc.getIn(nodePath);
+        hasCurrentValue = true;
+      }
+      if (hasCurrentValue && JSON.stringify(currentValue) === JSON.stringify(next)) return;
     } catch {
       // Fall through to the structural patch.
     }
     if (isPlainObject(next) && mod.isMap(current)) {
       const keys = new Set(Object.keys(next));
-      // Snapshot the keys first: deleteIn() mutates the YAML map items array,
-      // so deleting while iterating it would skip every other stale key.
-      const staleKeys = ((current as YamlNode).items ?? [])
-        .map((item) => item.key?.value)
-        .filter((key): key is string => typeof key === 'string' && !keys.has(key));
+      const children = new Map<string, unknown>();
+      // Snapshot stale keys first: deleteIn() mutates the YAML map items array.
+      const staleKeys: string[] = [];
+      for (const item of (current as YamlNode).items ?? []) {
+        const key = item.key?.value;
+        if (typeof key !== 'string') continue;
+        if (!children.has(key)) children.set(key, item.value);
+        if (!keys.has(key)) staleKeys.push(key);
+      }
       for (const key of staleKeys) doc.deleteIn([...nodePath, key]);
       for (const [key, child] of Object.entries(next)) {
         if (child === undefined) {
           doc.deleteIn([...nodePath, key]);
           continue;
         }
-        patch([...nodePath, key], child, doc.getIn([...nodePath, key], true));
+        patch([...nodePath, key], child, children.get(key));
       }
       return;
     }
@@ -482,12 +495,15 @@ function yamlPatch(path: string, value: unknown): string | undefined {
           removed += 1;
           continue;
         }
-        patch([...nodePath, target], child, doc.getIn([...nodePath, target], true));
+        // YAMLSeq.items holds item nodes directly and is updated in place by
+        // deleteIn(), so no root-relative getIn lookup is needed per element.
+        const childNode = ((current as YamlNode).items ?? [])[target];
+        patch([...nodePath, target], child, childNode);
       }
       return;
     }
     if (current === undefined) doc.setIn(nodePath, next);
-    else if (JSON.stringify(doc.getIn(nodePath)) !== JSON.stringify(next)) doc.setIn(nodePath, next);
+    else if (!hasCurrentValue || JSON.stringify(currentValue) !== JSON.stringify(next)) doc.setIn(nodePath, next);
   };
 
   try {
@@ -693,6 +709,9 @@ export class ConfigState {
   private readonly familyIndexById = new Map<string, number>();
   private readonly modelAddressIndex = new Map<string, ModelConfig[]>();
   private readonly modelIndexById = new Map<string, number>();
+  private readonly providerIdsByLength: string[];
+  private readonly familyMatchCache = new Map<string, { family?: FamilyConfig; ambiguous: FamilyConfig[] }>();
+  private singleProviderCache: ProviderConfig | null | undefined;
 
   constructor(raw: LLMConfig, opts: CreateOptions = {}) {
     this.raw = raw;
@@ -718,6 +737,9 @@ export class ConfigState {
         else this.modelAddressIndex.set(key, [model]);
       }
     });
+    this.providerIdsByLength = raw.providers
+      .map((provider) => provider.id)
+      .sort((left, right) => right.length - left.length);
     this.globalDiagnostics = this.inspectGlobal();
     this.diagnostics = this.globalDiagnostics;
   }
@@ -920,6 +942,25 @@ export class ConfigState {
     return family?.provider;
   }
 
+  /** Whether a model id or alias is declared without scanning the models list. */
+  hasDeclaredAddress(name: string): boolean {
+    return this.modelAddressIndex.has(name);
+  }
+
+  private bestFamilyFor(id: string): { family?: FamilyConfig; ambiguous: FamilyConfig[] } {
+    const cached = this.familyMatchCache.get(id);
+    if (cached) return cached;
+    const match = bestFamily(this.familyIndex(), id);
+    // Unknown ids can be attacker-controlled; bound the cache so a long-lived
+    // client cannot grow it without limit.
+    if (this.familyMatchCache.size >= 512) {
+      const oldest = this.familyMatchCache.keys().next().value;
+      if (oldest !== undefined) this.familyMatchCache.delete(oldest);
+    }
+    this.familyMatchCache.set(id, match);
+    return match;
+  }
+
   private declaredFor(name: string, hint?: string): {
     model?: ModelConfig;
     mismatch?: boolean;
@@ -943,19 +984,26 @@ export class ConfigState {
     }
     // Provider ids may themselves contain `/`; prefer the longest matching
     // prefix so `a/b/model` resolves provider `a/b`, not provider `a`.
-    let best: ProviderConfig | undefined;
-    for (const provider of this.raw.providers) {
-      if (!value.startsWith(`${provider.id}/`)) continue;
-      if (!best || provider.id.length > best.id.length) best = provider;
+    for (const providerId of this.providerIdsByLength) {
+      if (value.startsWith(`${providerId}/`)) {
+        return { name: value.slice(providerId.length + 1), provider: providerId };
+      }
     }
-    return best
-      ? { name: value.slice(best.id.length + 1), provider: best.id }
-      : { name: value };
+    return { name: value };
   }
 
   private singleProvider(): ProviderConfig | undefined {
-    const enabled = this.raw.providers.filter((p) => p.enabled !== false);
-    return enabled.length === 1 ? enabled[0] : undefined;
+    if (this.singleProviderCache !== undefined) return this.singleProviderCache ?? undefined;
+    let found: ProviderConfig | undefined;
+    let enabled = 0;
+    for (const provider of this.raw.providers) {
+      if (provider.enabled === false) continue;
+      enabled += 1;
+      found = provider;
+      if (enabled > 1) break;
+    }
+    this.singleProviderCache = enabled === 1 ? found ?? null : null;
+    return this.singleProviderCache ?? undefined;
   }
 
   /** Provider-level effective config for endpoint discovery, independent of any model entry. */
@@ -1074,11 +1122,11 @@ export class ConfigState {
       family = this.familyById.get(declared.family);
       if (!family) diagnostics.push({ path: `models[${declared.id}]`, code: 'NO_MATCH', severity: 'error', message: `family 不存在：${declared.family}` });
     } else {
-      let picked = bestFamily(this.familyIndex(), declared ? declared.id : name);
+      let picked = this.bestFamilyFor(declared ? declared.id : name);
       // Allow a family pattern to target the full `provider/model` address
       // (e.g. Ollama local models) without breaking the stripped name lookup.
       if (!declared && hint && !picked.family && idOrAddress !== name) {
-        const full = bestFamily(this.familyIndex(), idOrAddress);
+        const full = this.bestFamilyFor(idOrAddress);
         if (full.family) picked = full;
       }
       if (picked.ambiguous.length > 0) {

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createLLM } from '../dist/index.js';
+import { ConfigState, createLLM } from '../dist/index.js';
 import { baseConfig, sendJson, startMock } from './helpers/mock.mjs';
 
 test('tool messages reject empty string content before transport', async (t) => {
@@ -264,4 +264,80 @@ test('discovered model view cache invalidates on refresh', async (t) => {
   const ids = llm.models().map((model) => model.id);
   assert.equal(ids.includes('disc-1'), false);
   assert.equal(ids.includes('disc-2'), true);
+});
+
+test('family match cache resolves distinct model ids without cross-contamination', () => {
+  const state = new ConfigState({
+    version: 1,
+    providers: [{ id: 'p', interfaceType: 'openai-chat-completions', baseUrl: 'https://p.example/v1' }],
+    families: [
+      { id: 'short', match: ['m-'], provider: 'p', contextWindow: 100 },
+      { id: 'long', match: ['m-pro-'], provider: 'p', contextWindow: 200 },
+    ],
+  });
+  assert.equal(state.resolve('m-mini').family?.id, 'short');
+  assert.equal(state.resolve('m-pro-1').family?.id, 'long');
+  assert.equal(state.resolve('m-pro-1').contextWindow, 200);
+  assert.equal(state.resolve('m-mini').contextWindow, 100);
+});
+
+test('model lookup resolves declared aliases with or without provider prefix', () => {
+  const config = baseConfig('http://127.0.0.1:1');
+  config.models = [{ id: 'real-1', aliases: ['alias-1'], provider: 'mock-chat', family: 'chat' }];
+  const llm = createLLM(config);
+  assert.equal(llm.model('alias-1')?.id, 'real-1');
+  assert.equal(llm.model('mock-chat/alias-1')?.id, 'real-1');
+  assert.equal(llm.model('mock-chat/real-1')?.id, 'real-1');
+});
+
+test('discovered model lookup uses cached index and refreshes cleanly', async (t) => {
+  let version = 1;
+  const mock = await startMock(({ res, req }) => {
+    if (req.url.endsWith('/models')) {
+      sendJson(res, { data: [{ id: `pick-${version}`, context_window: 1000 }] });
+      return;
+    }
+    sendJson(res, { choices: [{ message: { content: 'ok' }, finish_reason: 'stop' }] });
+  });
+  t.after(() => mock.close());
+  const llm = createLLM({
+    version: 1,
+    providers: [{ id: 'p', interfaceType: 'openai-chat-completions', baseUrl: `${mock.url}/v1`, apiKey: 'k' }],
+  });
+  await llm.refresh('p');
+  assert.equal(llm.model('pick-1', 'p')?.source, 'discovered');
+  const result = await llm.chat({ model: 'pick-1', provider: 'p', messages: [{ role: 'user', content: 'x' }] });
+  assert.equal(result.text, 'ok');
+
+  version = 2;
+  await llm.refresh('p');
+  assert.notEqual(llm.model('pick-1', 'p')?.source, 'discovered');
+  assert.equal(llm.model('pick-2', 'p')?.source, 'discovered');
+  await assert.rejects(
+    llm.chat({ model: 'pick-1', provider: 'p', messages: [{ role: 'user', content: 'x' }] }),
+    (error) => error.code === 'INVALID_CONFIG' || error.code === 'UNKNOWN_MODEL',
+  );
+});
+
+test('maxEventBytes precheck does not reject short ASCII events', async (t) => {
+  const ascii = JSON.stringify({ choices: [{ delta: { content: 'ok' } }] });
+  const mock = await startMock(({ res }) => {
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    res.write(`data: ${ascii}\n\n`);
+    res.write('data: [DONE]\n\n');
+    res.end();
+  });
+  t.after(() => mock.close());
+  const config = baseConfig(mock.url);
+  // The 3x code-unit precheck triggers, but exact UTF-8 bytes stay under limit.
+  config.providers[0].maxEventBytes = ascii.length + 10;
+  const events = [];
+  for await (const event of createLLM(config).chatStream({
+    model: 'chat-1',
+    messages: [{ role: 'user', content: 'x' }],
+  })) {
+    events.push(event);
+  }
+  assert.equal(events.some((event) => event.type === 'error'), false);
+  assert.equal(events.filter((event) => event.type === 'text_delta').map((event) => event.text).join(''), 'ok');
 });

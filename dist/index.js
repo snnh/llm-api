@@ -803,6 +803,7 @@ export function createLLM(input, opts = {}) {
     const listeners = new Set();
     const discovered = new Map();
     let discoveredViewsCache;
+    let discoveredIndex;
     const active = new Map();
     const waiting = new Map();
     const limits = new Map();
@@ -895,18 +896,45 @@ export function createLLM(input, opts = {}) {
                 model: effective.id,
             });
         };
+        // Scan messages/content once to detect everything the later checks need;
+        // large text-only conversations otherwise walk the same parts 5-6 times.
+        let hasVideo = false;
+        let hasImage = false;
+        let hasAudio = false;
+        let hasCacheBreakpoint = false;
+        let midSystem;
         for (const message of request.messages) {
+            if (message.role === 'system' && !midSystem && (message.toolChanges || message.outputConfig)) {
+                midSystem = message;
+            }
             if (!Array.isArray(message.content))
                 continue;
-            const hasVideo = message.content.some((part) => part.type === 'video');
-            const hasImage = message.content.some((part) => part.type === 'image');
-            if (message.role !== 'user' && hasVideo) {
+            let messageHasVideo = false;
+            let messageHasImage = false;
+            for (const part of message.content) {
+                if (part.type === 'video') {
+                    messageHasVideo = true;
+                    if (message.role === 'user')
+                        hasVideo = true;
+                }
+                else if (part.type === 'image') {
+                    messageHasImage = true;
+                    hasImage = true;
+                }
+                else if (part.type === 'audio') {
+                    hasAudio = true;
+                }
+                if ((part.type === 'text' || part.type === 'audio') && part.promptCacheBreakpoint) {
+                    hasCacheBreakpoint = true;
+                }
+            }
+            if (message.role !== 'user' && messageHasVideo) {
                 throw new LLMError('UNSUPPORTED_FEATURE', '视频输入只支持 user 消息', {
                     provider: effective.providerId,
                     model: effective.id,
                 });
             }
-            if (message.role !== 'user' && hasImage) {
+            if (message.role !== 'user' && messageHasImage) {
                 const allowed = (message.role === 'assistant' && effective.interfaceType === 'gemini-generate-content') ||
                     (message.role === 'tool' &&
                         effective.interfaceType !== 'openai-chat-completions' &&
@@ -919,7 +947,6 @@ export function createLLM(input, opts = {}) {
                 }
             }
         }
-        const hasVideo = request.messages.some((message) => message.role === 'user' && Array.isArray(message.content) && message.content.some((part) => part.type === 'video'));
         if (hasVideo) {
             for (const message of request.messages) {
                 if (message.role !== 'user' || !Array.isArray(message.content))
@@ -996,14 +1023,12 @@ export function createLLM(input, opts = {}) {
                 model: effective.id,
             });
         }
-        const hasImage = request.messages.some((message) => Array.isArray(message.content) && message.content.some((part) => part.type === 'image'));
         if (!effective.force && hasImage && effective.capabilities.modalities && !effective.capabilities.modalities.includes('image')) {
             throw new LLMError('UNSUPPORTED_FEATURE', `模型 ${effective.id} 未声明图片输入`, {
                 provider: effective.providerId,
                 model: effective.id,
             });
         }
-        const hasAudio = request.messages.some((message) => Array.isArray(message.content) && message.content.some((part) => part.type === 'audio'));
         if (hasAudio) {
             for (const message of request.messages) {
                 if (!Array.isArray(message.content))
@@ -1242,7 +1267,6 @@ export function createLLM(input, opts = {}) {
                 model: effective.id,
             });
         }
-        const midSystem = request.messages.find((message) => message.role === 'system' && (message.toolChanges || message.outputConfig));
         if (midSystem && effective.interfaceType !== 'anthropic-messages') {
             throw new LLMError('UNSUPPORTED_FEATURE', '工具变更/逐消息 effort 只在 anthropic-messages 上可用', {
                 provider: effective.providerId,
@@ -1250,16 +1274,28 @@ export function createLLM(input, opts = {}) {
             });
         }
         if (midSystem && effective.interfaceType === 'anthropic-messages') {
-            const declared = new Set((request.tools ?? []).map((tool) => tool.name));
             for (const message of request.messages) {
                 if (message.role !== 'system' || !message.toolChanges)
                     continue;
-                for (const name of [...(message.toolChanges.add ?? []), ...(message.toolChanges.remove ?? [])]) {
-                    if (!declared.has(name)) {
-                        throw new LLMError('INVALID_REQUEST', `工具变更引用了未声明的工具 ${name}`, {
-                            provider: effective.providerId,
-                            model: effective.id,
-                        });
+                const { add, remove } = message.toolChanges;
+                if (add) {
+                    for (const name of add) {
+                        if (!toolNames.has(name)) {
+                            throw new LLMError('INVALID_REQUEST', `工具变更引用了未声明的工具 ${name}`, {
+                                provider: effective.providerId,
+                                model: effective.id,
+                            });
+                        }
+                    }
+                }
+                if (remove) {
+                    for (const name of remove) {
+                        if (!toolNames.has(name)) {
+                            throw new LLMError('INVALID_REQUEST', `工具变更引用了未声明的工具 ${name}`, {
+                                provider: effective.providerId,
+                                model: effective.id,
+                            });
+                        }
                     }
                 }
             }
@@ -1291,37 +1327,38 @@ export function createLLM(input, opts = {}) {
                 model: effective.id,
             });
         }
-        const hasCacheBreakpoint = request.messages.some((message) => Array.isArray(message.content) && message.content.some((part) => (part.type === 'text' || part.type === 'audio') && part.promptCacheBreakpoint));
         if (hasCacheBreakpoint && effective.interfaceType !== 'openai-responses') {
             throw new LLMError('UNSUPPORTED_FEATURE', 'promptCacheBreakpoint 只在 openai-responses 上可用', {
                 provider: effective.providerId,
                 model: effective.id,
             });
         }
-        for (const message of request.messages) {
-            if (!Array.isArray(message.content))
-                continue;
-            for (const part of message.content) {
-                if ((part.type !== 'text' && part.type !== 'audio') || !part.promptCacheBreakpoint)
+        if (hasCacheBreakpoint) {
+            for (const message of request.messages) {
+                if (!Array.isArray(message.content))
                     continue;
-                const breakpoint = part.promptCacheBreakpoint;
-                if (breakpoint === null || typeof breakpoint !== 'object') {
-                    throw new LLMError('INVALID_REQUEST', 'promptCacheBreakpoint 必须是对象', {
-                        provider: effective.providerId,
-                        model: effective.id,
-                    });
-                }
-                if (breakpoint.mode !== 'explicit') {
-                    throw new LLMError('INVALID_REQUEST', 'promptCacheBreakpoint.mode 只支持 explicit', {
-                        provider: effective.providerId,
-                        model: effective.id,
-                    });
-                }
-                if (breakpoint.ttl !== undefined && breakpoint.ttl !== '30m' && breakpoint.ttl !== '12h') {
-                    throw new LLMError('INVALID_REQUEST', `promptCacheBreakpoint.ttl 不支持 ${String(breakpoint.ttl)}`, {
-                        provider: effective.providerId,
-                        model: effective.id,
-                    });
+                for (const part of message.content) {
+                    if ((part.type !== 'text' && part.type !== 'audio') || !part.promptCacheBreakpoint)
+                        continue;
+                    const breakpoint = part.promptCacheBreakpoint;
+                    if (breakpoint === null || typeof breakpoint !== 'object') {
+                        throw new LLMError('INVALID_REQUEST', 'promptCacheBreakpoint 必须是对象', {
+                            provider: effective.providerId,
+                            model: effective.id,
+                        });
+                    }
+                    if (breakpoint.mode !== 'explicit') {
+                        throw new LLMError('INVALID_REQUEST', 'promptCacheBreakpoint.mode 只支持 explicit', {
+                            provider: effective.providerId,
+                            model: effective.id,
+                        });
+                    }
+                    if (breakpoint.ttl !== undefined && breakpoint.ttl !== '30m' && breakpoint.ttl !== '12h') {
+                        throw new LLMError('INVALID_REQUEST', `promptCacheBreakpoint.ttl 不支持 ${String(breakpoint.ttl)}`, {
+                            provider: effective.providerId,
+                            model: effective.id,
+                        });
+                    }
                 }
             }
         }
@@ -1445,9 +1482,8 @@ export function createLLM(input, opts = {}) {
         return errors.length > 0 && errors.every((diagnostic) => diagnostic.code === 'NO_MATCH');
     }
     function splitAddress(snapshot, model, provider) {
-        const isDeclared = (name) => (snapshot.raw.models ?? []).some((item) => item.id === name || (item.aliases ?? []).includes(name));
         // Exact declared ids/aliases and exact discovered ids win over slash parsing.
-        if (isDeclared(model))
+        if (snapshot.hasDeclaredAddress(model))
             return { name: model, ...(provider ? { provider } : {}) };
         const discovered = findDiscoveredCandidate(model, provider);
         if (discovered)
@@ -1469,19 +1505,34 @@ export function createLLM(input, opts = {}) {
             return { name: model.slice(best.id.length + 1), provider: best.id };
         return { name: model };
     }
-    function findDiscoveredCandidate(model, provider) {
-        let found;
-        let count = 0;
+    function discoveredByModel() {
+        if (discoveredIndex)
+            return discoveredIndex;
+        const index = new Map();
         for (const [providerId, candidates] of discovered) {
-            if (provider && providerId !== provider)
-                continue;
-            const candidate = candidates.find((item) => item.id === model);
-            if (!candidate)
-                continue;
-            found = { providerId, candidate };
-            count += 1;
+            for (const candidate of candidates) {
+                let entries = index.get(candidate.id);
+                if (!entries) {
+                    entries = [];
+                    index.set(candidate.id, entries);
+                }
+                // Match the previous provider scan: the first duplicate within one
+                // provider wins, while the same id across providers remains ambiguous.
+                if (!entries.some((entry) => entry.providerId === providerId)) {
+                    entries.push({ providerId, candidate });
+                }
+            }
         }
-        return count === 1 ? found : undefined;
+        discoveredIndex = index;
+        return index;
+    }
+    function findDiscoveredCandidate(model, provider) {
+        const entries = discoveredByModel().get(model);
+        if (!entries)
+            return undefined;
+        if (provider)
+            return entries.find((entry) => entry.providerId === provider);
+        return entries.length === 1 ? entries[0] : undefined;
     }
     /**
      * Prefer declared/family resolution. If a discovered model only fails because
@@ -1490,7 +1541,7 @@ export function createLLM(input, opts = {}) {
      */
     function resolveRequested(snapshot, model, provider) {
         const address = splitAddress(snapshot, model, provider);
-        const declared = (snapshot.raw.models ?? []).some((item) => item.id === address.name || (item.aliases ?? []).includes(address.name));
+        const declared = snapshot.hasDeclaredAddress(address.name);
         const found = declared ? undefined : findDiscoveredCandidate(address.name, address.provider);
         const effective = snapshot.resolve(address.name, address.provider ?? found?.providerId);
         if (!found || effective.state !== 'error' || !onlyNoMatchDiagnostics(effective.diagnostics)) {
@@ -2276,7 +2327,7 @@ export function createLLM(input, opts = {}) {
         },
         model(id, provider) {
             const address = splitAddress(state, id, provider);
-            const declared = (state.raw.models ?? []).some((item) => item.id === address.name || (item.aliases ?? []).includes(address.name));
+            const declared = state.hasDeclaredAddress(address.name);
             const found = discoveredViews().find((view) => view.id === address.name && (!address.provider || view.provider === address.provider));
             if (found && !declared)
                 return found;
@@ -2324,6 +2375,7 @@ export function createLLM(input, opts = {}) {
             state = candidateState;
             syncConcurrencyLimits(candidateState);
             discovered.clear();
+            discoveredIndex = undefined;
             discoveredViewsCache = undefined;
             const event = { providers: [], families: [], models: [], global: [] };
             for (const item of delta) {
@@ -2418,6 +2470,7 @@ export function createLLM(input, opts = {}) {
         async refresh(providerId) {
             const candidates = await llm.discover(providerId);
             discovered.set(providerId, candidates);
+            discoveredIndex = undefined;
             discoveredViewsCache = undefined;
             return candidates;
         },

@@ -81,12 +81,18 @@ export declare class ConfigState {
     private readonly familyIndexById;
     private readonly modelAddressIndex;
     private readonly modelIndexById;
+    private readonly providerIdsByLength;
+    private readonly familyMatchCache;
+    private singleProviderCache;
     constructor(raw: LLMConfig, opts?: CreateOptions);
     private inspectGlobal;
     providers(): ProviderConfig[];
     providerViews(): ProviderView[];
     private familyIndex;
     private modelProviderId;
+    /** Whether a model id or alias is declared without scanning the models list. */
+    hasDeclaredAddress(name: string): boolean;
+    private bestFamilyFor;
     private declaredFor;
     private splitAddress;
     private singleProvider;

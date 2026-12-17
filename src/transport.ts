@@ -238,7 +238,7 @@ async function readResponseTextWithTimeout(res: Response, spec: RequestSpec): Pr
         }
         res.text().then(resolve, reject);
       });
-      if (Buffer.byteLength(text, 'utf8') > maxBytes) {
+      if (exceedsUtf8Bytes(text, maxBytes)) {
         throw new LLMError('TRANSPORT', `响应体超过 ${maxBytes} 字节上限`, {
           ...(spec.provider ? { provider: spec.provider } : {}),
           ...(spec.model ? { model: spec.model } : {}),
@@ -395,6 +395,14 @@ export interface RawEvent {
 export const DEFAULT_MAX_EVENT_BYTES = 8 * 1024 * 1024;
 export const DEFAULT_MAX_RESPONSE_BYTES = 64 * 1024 * 1024;
 
+/**
+ * UTF-8 bytes are at most 3x the UTF-16 code-unit length, so short strings can
+ * skip the expensive Buffer.byteLength scan while keeping the exact limit.
+ */
+function exceedsUtf8Bytes(text: string, maxBytes: number): boolean {
+  return text.length * 3 > maxBytes && Buffer.byteLength(text, 'utf8') > maxBytes;
+}
+
 export async function readSse(
   handle: StreamHandle,
   spec: RequestSpec,
@@ -434,7 +442,7 @@ export async function readSse(
       // Only data events reset the watchdog: proxy heartbeat comments must not
       // keep a half-open stream alive.
       handle.touch();
-      if (Buffer.byteLength(event.data, 'utf8') > maxEventBytes) {
+      if (exceedsUtf8Bytes(event.data, maxEventBytes)) {
         throw new LLMError('TRANSPORT', `SSE 事件超过 ${maxEventBytes} 字节上限`, {
           ...(spec.provider ? { provider: spec.provider } : {}),
           ...(spec.model ? { model: spec.model } : {}),

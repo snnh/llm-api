@@ -200,3 +200,41 @@ test('discover honours a custom readPath', async (t) => {
   const candidates = await llm.discover('mock-chat');
   assert.deepEqual(candidates.map((c) => c.id), ['x-1', 'x-2']);
 });
+
+test('save patches array elements and nested maps while preserving comments', async () => {
+  const dir = tempDir();
+  const file = path.join(dir, 'arrays.yaml');
+  writeFileSync(file, `# top comment
+version: 1
+providers:
+  - id: a # provider a comment
+    interfaceType: openai-chat-completions
+    baseUrl: http://127.0.0.1:1
+    headers:
+      x-a: '1'
+  - id: b
+    interfaceType: openai-chat-completions
+    baseUrl: http://127.0.0.1:2
+models:
+  - id: m-1
+    provider: a
+  - id: m-2 # model b comment
+    provider: b
+`);
+  const config = loadConfig(file);
+  const next = structuredClone(config);
+  next.providers[1].baseUrl = 'http://127.0.0.1:3';
+  next.providers[1].displayName = 'B';
+  delete next.providers[0].headers['x-a'];
+  next.models[1].contextWindow = 64000;
+  await createLLM(next, { source: file }).save();
+  const text = readFileSync(file, 'utf8');
+  assert.match(text, /# top comment/);
+  assert.match(text, /# provider a comment/);
+  assert.match(text, /# model b comment/);
+  const reloaded = loadConfig(file);
+  assert.equal(reloaded.providers[0].headers?.['x-a'], undefined);
+  assert.equal(reloaded.providers[1].baseUrl, 'http://127.0.0.1:3');
+  assert.equal(reloaded.providers[1].displayName, 'B');
+  assert.equal(reloaded.models[1].contextWindow, 64000);
+});
