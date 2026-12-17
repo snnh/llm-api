@@ -222,7 +222,8 @@ function convertMessages(
   }
   if (explicitCaching && maxMessageBreakpoints > 0) {
     const breakpoints = new Set(request.cacheBreakpoints ?? []);
-    const missingBreakpoints = [...breakpoints].filter((id) => !ids.includes(id));
+    const idSet = new Set(ids);
+    const missingBreakpoints = [...breakpoints].filter((id) => !idSet.has(id));
     if (missingBreakpoints.length > 0) {
       throw new LLMError('INVALID_REQUEST', `缓存断点引用了不存在的消息 id：${missingBreakpoints.join(', ')}`, {
         provider: effective.providerId,

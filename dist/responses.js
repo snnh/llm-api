@@ -1,6 +1,6 @@
 import { LLMError } from "./errors.js";
 import { EMPTY_USAGE, errorEnvelope, imageData, transportSpec, joinUrl, num, obj, str, videoDetailOptions, videoUrl, readNonSseJson, systemText, } from "./adapter.js";
-import { buildHeaders, isPresent, maxTokensValue, mergeBody, mergeMessageFields, mergeToolFields, reasoningModeValue, resolveApiKey, serviceTierValue, PROTECTED_BODY_KEYS } from "./params.js";
+import { buildHeaders, isPresent, maxTokensValue, mergeBody, mergeMessageFields, mergeToolFields, reasoningModeValue, resolveApiKey, serviceTierValue, PROTECTED_BODY_KEYS, isUnsafeObjectKey } from "./params.js";
 import { openStream, readSse, requestJson } from "./transport.js";
 /** OpenAI Responses rejects max_output_tokens values below 16. */
 export const MIN_OUTPUT_TOKENS = 16;
@@ -916,8 +916,8 @@ export function buildResponseContinuationBody(previous, newInput, options) {
     // the full history once without sending that id.
     const storedReplay = store && continuation?.store !== false && previous.id.length > 0;
     const input = storedReplay
-        ? [...newInput]
-        : [...(previous.history ?? []), ...(previous.output ?? []), ...newInput];
+        ? newInput.slice()
+        : (previous.history ?? []).concat(previous.output ?? [], newInput);
     const updates = [
         ...(options.configurationUpdates ?? []).map((update) => ({
             type: 'configuration_update',
@@ -999,7 +999,7 @@ export function buildResponseContinuationBody(previous, newInput, options) {
             }
             continue;
         }
-        if (PROTECTED_BODY_KEYS.includes(key))
+        if (PROTECTED_BODY_KEYS.includes(key) || isUnsafeObjectKey(key))
             continue;
         if (!isPresent(value))
             continue;

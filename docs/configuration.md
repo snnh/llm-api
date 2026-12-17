@@ -44,6 +44,8 @@
 
 ### 核心字段保护
 
+配置中的 `capabilities`、`defaults`、`fieldMap` 等映射字段可写 `null` 删除继承值。
+
 `fieldMap`、`compat.maxTokensField`、`toolFields`、`messageFields`、`extraBody`、`extra` 仅用于厂商字段重命名或透传，**禁止覆盖适配器拥有的协议核心字段**（如 `model`、`messages`、`input`、`contents`、`tools`、`role`、`content`、`parts`、`reasoning`、`service_tier` 等）：
 
 - 配置期 `fieldMap` / `toolFields` / `compat.maxTokensField` 冲突会在 `validate()` 直接报 `error`，且 `force: true` **不可绕过**。
@@ -64,13 +66,13 @@
 | `anthropic-messages` | `https://api.anthropic.com/v1` | `x-api-key: <key>` |
 | `gemini-generate-content` | `https://generativelanguage.googleapis.com/v1beta` | `x-goog-api-key: <key>` |
 
-凭据解析优先级：`apiKey`（不推荐硬编码） → `auth.env` → `apiKeyEnv`。自定义鉴权（例如 MiniMax Anthropic 线使用 Bearer）可写：
+凭据解析优先级：`apiKey`（不推荐硬编码） → `auth.env` → `apiKeyEnv`。环境变量名必须是合法的 shell 变量名（字母/下划线开头，仅含字母、数字、下划线），否则配置校验报错。远程 `http://` 端点会明文发送凭据，校验会产生 warning（本地 loopback 端点除外）。自定义鉴权（例如 MiniMax Anthropic 线使用 Bearer）可写：
 
 ```yaml
 providers:
   - id: minimax-anthropic
     interfaceType: anthropic-messages
-    baseUrl: https://api.minimaxi.com/anthropic
+    baseUrl: https://api.minimax.io/anthropic   # 国内可用 https://api.minimaxi.com/anthropic
     path: /v1/messages
     auth:
       header: authorization
@@ -85,7 +87,7 @@ providers:
 | 字段 | 可选值 | 默认值 | 说明 |
 |---|---|---|---|
 | `systemPrompt` | `'field'` \| `'message'` | 协议默认 | 强制将 system prompt 放入顶层字段，或折入首条 user 消息 |
-| `maxTokensField` | 字符串 | 协议默认 | 重命名最大输出 token 字段（如 `max_completion_tokens`） |
+| `maxTokensField` | 字符串 \| `null` | 协议默认 | 重命名最大输出 token 字段；`null` 可清除继承的映射 |
 | `omitMaxTokens` | `boolean` | `false` | 不发送最大输出 token 字段 |
 | `toolPairing` | `'error'` \| `'drop'` | `'error'` | Anthropic 工具配对策略；可被请求级 `toolPairing` 覆盖 |
 | `terminalEvent` | `'required'` \| `'optional'` | `'required'` | 缺少流终端事件（如 `[DONE]`）时是否仍视为正常结束（保留 `truncated: true`） |

@@ -29,7 +29,7 @@ It is designed as a **calling layer** to replace LiteLLM / pi-ai, not a proxy ga
 | [Configuration & capability validation](./docs/en/configuration.md) | Three-layer merge and addressing, auth and `compat`, global `defaults`, parameter restraint, `capabilities` and `force` |
 | [Protocols & multimodality](./docs/en/protocols-and-multimodal.md) | Protocol-specific features (Responses `reasoningMode` / `serviceTier` / caching, Anthropic dynamic tools, Gemini signature replay), audio/video/image input, request-field ownership matrix |
 | [API reference](./docs/en/api-reference.md) | Instantiation options, chat and multi-turn tool calls, Responses background jobs, 13 unified stream events, structured error codes and truncation, dynamic config/discovery/concurrency, `embed`/`rerank`/`image`, Web console |
-| [Built-in presets & dialect matrix](./docs/en/presets.md) | How to load the mainstream preset (21 endpoints / 40 families / 30 models), Chinese-vendor dialect matrix, vendor notes |
+| [Built-in presets & dialect matrix](./docs/en/presets.md) | How to load the mainstream preset (21 endpoints / 41 families / 32 models), Chinese-vendor dialect matrix, vendor notes |
 
 ---
 
@@ -139,7 +139,7 @@ try {
 
 ### 4. Use the built-in mainstream preset
 
-The shipped [`presets/mainstream-2026-12.config.yaml`](./presets/mainstream-2026-12.config.yaml) works out of the box and contains **21 endpoints, 40 families, and 30 model entries** (verified on 2026-12-12):
+The shipped [`presets/mainstream-2026-12.config.yaml`](./presets/mainstream-2026-12.config.yaml) works out of the box and contains **21 endpoints, 41 families, and 32 model entries** (verified on 2026-12-17):
 
 ```ts
 import { fileURLToPath } from 'node:url';
@@ -221,7 +221,7 @@ The repository includes a zero-build local Web console ([`examples/web/server.mj
 pnpm install
 pnpm build                              # tsc -> dist (with source and declaration maps)
 pnpm typecheck                          # type-check only
-pnpm test                               # run 245 local mock contract tests (node:test)
+pnpm test                               # run 259 local mock contract tests (node:test)
 node --test tests/dialects.test.mjs     # run only the Chinese-vendor dialect matrix tests
 
 # Start the local Web console (defaults to http://127.0.0.1:8788)

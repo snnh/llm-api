@@ -8,6 +8,12 @@ export const PROTECTED_BODY_KEYS = [
   'reasoning', 'service_tier', 'background', 'background_options', 'previous_response_id', 'store',
 ];
 export const CORE_BODY_KEYS = [...PROTECTED_BODY_KEYS, 'generationConfig'];
+const CORE_BODY_KEY_SET = new Set(CORE_BODY_KEYS);
+const UNSAFE_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+export function isUnsafeObjectKey(key: string): boolean {
+  return UNSAFE_OBJECT_KEYS.has(key);
+}
 
 /** Message fields that must be owned by the adapter, not by provider.messageFields. */
 const MESSAGE_CORE_KEYS = new Set([
@@ -30,7 +36,7 @@ export function mergeMessageFields(
 ): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(fields)) {
-    if (!MESSAGE_CORE_KEYS.has(key)) out[key] = value;
+    if (!MESSAGE_CORE_KEYS.has(key) && !isUnsafeObjectKey(key)) out[key] = value;
   }
   return Object.assign(out, core);
 }
@@ -51,7 +57,7 @@ export function mergeToolFields(
 ): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(fields)) {
-    if (!TOOL_CORE_KEYS.has(key)) out[key] = value;
+    if (!TOOL_CORE_KEYS.has(key) && !isUnsafeObjectKey(key)) out[key] = value;
   }
   return Object.assign(out, core);
 }
@@ -85,6 +91,7 @@ export function fieldMappingError(
   interfaceType?: string,
 ): string | undefined {
   if (!target) return '目标字段不能为空';
+  if (isUnsafeObjectKey(target)) return `不能使用保留字段 ${target}`;
   if (MAPPING_CORE_KEYS.has(target)) return `不能覆盖核心字段 ${target}`;
   if (field === 'maxTokens') {
     if (SAMPLING_TARGETS.has(target)) return `maxTokens 不能写入 ${target}`;
@@ -138,11 +145,20 @@ export function serviceTierValue(effective: EffectiveModel, request: ChatRequest
   return tier;
 }
 
+const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+function isValidEnvName(value: string): boolean {
+  return ENV_NAME.test(value);
+}
+
 export function resolveApiKey(effective: EffectiveModel, env: Record<string, string | undefined> | undefined): string | undefined {
   if (effective.apiKey) return effective.apiKey;
   const reference = effective.auth.env ?? effective.apiKeyEnv;
   if (!reference) return undefined;
-  const value = env ? env[reference] : process.env[reference];
+  const source = env ?? process.env;
+  const value = isValidEnvName(reference) && Object.hasOwn(source, reference)
+    ? source[reference]
+    : undefined;
   if (!value) {
     throw new LLMError('MISSING_CREDENTIAL', `凭据 ${reference} 未解析到值`, {
       provider: effective.providerId,
@@ -153,8 +169,10 @@ export function resolveApiKey(effective: EffectiveModel, env: Record<string, str
 }
 
 function setHeader(headers: Record<string, string>, name: string, value: string): void {
+  if (isUnsafeObjectKey(name)) return;
+  const lower = name.toLowerCase();
   for (const key of Object.keys(headers)) {
-    if (key.toLowerCase() === name.toLowerCase()) delete headers[key];
+    if (key.toLowerCase() === lower) delete headers[key];
   }
   headers[name] = value;
 }
@@ -168,7 +186,9 @@ export function buildHeaders(
   apiKey: string | undefined,
   extraHeaders?: Record<string, string>,
 ): Record<string, string> {
-  const headers: Record<string, string> = { 'content-type': 'application/json', ...effective.headers };
+  const headers: Record<string, string> = {};
+  setHeader(headers, 'content-type', 'application/json');
+  for (const [key, value] of Object.entries(effective.headers)) setHeader(headers, key, value);
   if (effective.interfaceType === 'anthropic-messages' && !hasHeader(headers, 'anthropic-version')) {
     headers['anthropic-version'] = '2023-06-01';
   }
@@ -186,7 +206,7 @@ export function buildHeaders(
 export function passthrough(request: ChatRequest): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(request)) {
-    if (NORMALIZED_KEYS.has(key)) continue;
+    if (NORMALIZED_KEYS.has(key) || isUnsafeObjectKey(key)) continue;
     if (!isPresent(value)) continue;
     out[key] = value;
   }
@@ -204,17 +224,17 @@ export function mergeBody(
 ): Record<string, unknown> {
   const body: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(effective.extraBody)) {
-    if (CORE_BODY_KEYS.includes(key)) continue;
+    if (CORE_BODY_KEY_SET.has(key) || isUnsafeObjectKey(key)) continue;
     if (!isPresent(value)) continue;
     body[key] = value;
   }
   Object.assign(body, core);
   for (const [key, value] of Object.entries(passthrough(request))) {
-    if (CORE_BODY_KEYS.includes(key)) continue;
+    if (CORE_BODY_KEY_SET.has(key) || isUnsafeObjectKey(key)) continue;
     body[key] = value;
   }
   for (const [key, value] of Object.entries(request.extra ?? {})) {
-    if (CORE_BODY_KEYS.includes(key)) continue;
+    if (CORE_BODY_KEY_SET.has(key) || isUnsafeObjectKey(key)) continue;
     if (!isPresent(value)) continue;
     body[key] = value;
   }
@@ -227,7 +247,7 @@ export function mergeBody(
  * its own maxOutput fallback in the adapter.
  */
 export function maxTokensValue(effective: EffectiveModel, request: ChatRequest): number | undefined {
-  return request.maxTokens ?? (effective.defaults.apply === true ? effective.defaults.maxTokens : undefined);
+  return request.maxTokens ?? (effective.defaults.apply === true ? effective.defaults.maxTokens ?? undefined : undefined);
 }
 
 export function maxTokensField(effective: EffectiveModel): string {
@@ -241,8 +261,10 @@ export function samplingBody(effective: EffectiveModel, request: ChatRequest): R
   const topP = request.topP ?? (applyDefaults ? effective.defaults.topP : undefined);
   const topK = request.topK ?? (applyDefaults ? effective.defaults.topK : undefined);
   if (isPresent(temperature)) body.temperature = temperature;
-  if (isPresent(topP)) body[effective.fieldMap.topP ?? 'top_p'] = topP;
-  if (isPresent(topK)) body[effective.fieldMap.topK ?? 'top_k'] = topK;
+  const topPField = effective.fieldMap.topP;
+  const topKField = effective.fieldMap.topK;
+  if (isPresent(topP)) body[topPField && !isUnsafeObjectKey(topPField) ? topPField : 'top_p'] = topP;
+  if (isPresent(topK)) body[topKField && !isUnsafeObjectKey(topKField) ? topKField : 'top_k'] = topK;
   if (isPresent(request.stop)) body.stop = request.stop;
   if (isPresent(request.seed)) body.seed = request.seed;
   if (request.jsonMode === true) body.response_format = { type: 'json_object' };
@@ -264,9 +286,12 @@ export function applyThinking(
         if (isPresent(request.effort)) out.reasoning_effort = request.effort;
         return { openai: out };
       }
-      case 'enable_thinking':
-        if (request.thinking) return { openai: { enable_thinking: request.thinking !== 'disabled' } };
-        return {};
+      case 'enable_thinking': {
+        const out: Record<string, unknown> = {};
+        if (request.thinking) out.enable_thinking = request.thinking !== 'disabled';
+        if (isPresent(request.effort)) out.reasoning_effort = request.effort;
+        return Object.keys(out).length > 0 ? { openai: out } : {};
+      }
       case 'effort_only':
         if (isPresent(request.effort)) return { openai: { reasoning_effort: request.effort } };
         return {};

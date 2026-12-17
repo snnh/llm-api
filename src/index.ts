@@ -20,7 +20,7 @@ import {
   responsesAdapter,
 } from './responses.ts';
 import { selectArray, selectPath } from './paths.ts';
-import { buildHeaders, PROTECTED_BODY_KEYS, resolveApiKey, isPresent } from './params.ts';
+import { buildHeaders, PROTECTED_BODY_KEYS, resolveApiKey, isPresent, isUnsafeObjectKey } from './params.ts';
 import { requestJson } from './transport.ts';
 import { EMPTY_USAGE, audioFormat, joinUrl, num, obj, errorEnvelope, parseBase64DataUrl, str, transportSpec } from './adapter.ts';
 import type {
@@ -119,7 +119,7 @@ function mergeEndpointExtra(
   kind: keyof typeof ENDPOINT_CORE_KEYS,
 ): Record<string, unknown> {
   for (const [key, value] of Object.entries(extra ?? {})) {
-    if (ENDPOINT_CORE_KEYS[kind].has(key)) continue;
+    if (ENDPOINT_CORE_KEYS[kind].has(key) || isUnsafeObjectKey(key)) continue;
     if (!isPresent(value)) continue;
     body[key] = value;
   }
@@ -153,25 +153,34 @@ interface Buffered<T> {
   bytes: number;
 }
 
-function estimateBytes(value: unknown, depth = 0): number {
-  if (value === null || value === undefined) return 4;
-  if (typeof value === 'string') return Buffer.byteLength(value, 'utf8');
-  if (typeof value === 'number' || typeof value === 'boolean') return 8;
-  if (value instanceof Error) return 64 + Buffer.byteLength(value.message, 'utf8');
-  if (depth >= 6) return 0;
-  if (Array.isArray(value)) {
-    let size = 2;
-    for (const item of value) size += estimateBytes(item, depth + 1) + 1;
-    return size;
-  }
-  if (typeof value === 'object') {
-    let size = 2;
-    for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
-      size += Buffer.byteLength(key, 'utf8') + estimateBytes(child, depth + 1) + 4;
+function estimateBytes(value: unknown): number {
+  let size = 0;
+  const seen = new WeakSet<object>();
+  const stack: unknown[] = [value];
+  while (stack.length > 0) {
+    const item = stack.pop();
+    if (item === null || item === undefined) { size += 4; continue; }
+    if (typeof item === 'string') { size += Buffer.byteLength(item, 'utf8'); continue; }
+    if (typeof item === 'number' || typeof item === 'boolean') { size += 8; continue; }
+    if (item instanceof Error) {
+      size += 64 + Buffer.byteLength(item.message, 'utf8');
+      continue;
     }
-    return size;
+    if (typeof item !== 'object') { size += 8; continue; }
+    if (seen.has(item)) continue;
+    seen.add(item);
+    if (Array.isArray(item)) {
+      size += 2 + item.length;
+      for (const child of item) stack.push(child);
+      continue;
+    }
+    size += 2;
+    for (const [key, child] of Object.entries(item as Record<string, unknown>)) {
+      size += Buffer.byteLength(key, 'utf8') + 4;
+      stack.push(child);
+    }
   }
-  return 8;
+  return size;
 }
 
 class Queue<T> {
@@ -407,13 +416,7 @@ function validateRequestShape(
       if (content !== undefined) validateContent(content, `messages[${index}].content`);
       const emptyContent = content === undefined || content === '' ||
         (Array.isArray(content) && content.length === 0);
-      if ((role === 'user' || role === 'tool') && content === undefined) {
-        fail(`messages[${index}].content 不能为空`);
-      }
-      if (role === 'user' && emptyContent) {
-        fail(`messages[${index}].content 不能为空`);
-      }
-      if (role === 'tool' && Array.isArray(content) && content.length === 0) {
+      if ((role === 'user' || role === 'tool') && emptyContent) {
         fail(`messages[${index}].content 不能为空`);
       }
       if (role === 'assistant' && emptyContent &&
@@ -620,6 +623,8 @@ function aggregate(events: AsyncIterable<LLMEvent>, opts: { allowEmpty?: boolean
     let outputItems: Record<string, unknown>[] | undefined;
     let reasoningDeadline: import('./types.ts').ReasoningDeadline | undefined;
     let currentTime: string | undefined;
+    const serverTools: NonNullable<ChatResult['serverTools']> = [];
+    const webSearchCalls: Record<string, unknown>[] = [];
     for await (const event of events) {
       switch (event.type) {
         case 'text_delta':
@@ -671,6 +676,12 @@ function aggregate(events: AsyncIterable<LLMEvent>, opts: { allowEmpty?: boolean
           break;
         case 'current_time':
           currentTime = event.currentTime;
+          break;
+        case 'server_tool':
+          serverTools.push({ tool: event.tool, phase: event.phase });
+          break;
+        case 'web_search_call':
+          webSearchCalls.push(event.item);
           break;
         case 'done':
           stopReason = event.stopReason;
@@ -733,6 +744,8 @@ function aggregate(events: AsyncIterable<LLMEvent>, opts: { allowEmpty?: boolean
       ...(outputItems ? { outputItems } : {}),
       ...(reasoningDeadline ? { reasoningDeadline } : {}),
       ...(currentTime ? { currentTime } : {}),
+      ...(serverTools.length > 0 ? { serverTools } : {}),
+      ...(webSearchCalls.length > 0 ? { webSearchCalls } : {}),
     };
   })();
 }
@@ -770,6 +783,7 @@ export function createLLM(input: LLMConfig | unknown, opts: CreateOptions = {}):
   }
   const listeners = new Set<(change: ChangeEvent) => void>();
   const discovered = new Map<string, ModelCandidate[]>();
+  let discoveredViewsCache: ModelView[] | undefined;
   const active = new Map<string, number>();
   const waiting = new Map<string, (() => void)[]>();
   const limits = new Map<string, number | undefined>();
@@ -1368,10 +1382,6 @@ export function createLLM(input: LLMConfig | unknown, opts: CreateOptions = {}):
           thinkingStyle !== 'effort_only' && thinkingStyle !== 'adaptive') {
         unsupported('Gemini 的 extended/fixed 思考形态不接受 effort');
       }
-      if (request.effort && effective.interfaceType === 'openai-chat-completions' &&
-          thinkingStyle === 'enable_thinking') {
-        unsupported('enable_thinking 形态不接受 effort');
-      }
       if (request.thinkingBudgetTokens !== undefined) {
         const budgetSupported =
           (effective.interfaceType === 'anthropic-messages' && thinkingStyle === 'extended') ||
@@ -1477,6 +1487,7 @@ export function createLLM(input: LLMConfig | unknown, opts: CreateOptions = {}):
   }
 
   function discoveredViews(): ModelView[] {
+    if (discoveredViewsCache) return discoveredViewsCache.slice();
     const out: ModelView[] = [];
     const declared = new Set<string>();
     for (const model of state.raw.models ?? []) {
@@ -1506,7 +1517,8 @@ export function createLLM(input: LLMConfig | unknown, opts: CreateOptions = {}):
         });
       }
     }
-    return out;
+    discoveredViewsCache = out;
+    return out.slice();
   }
 
   function effectiveFor(model: string, provider?: string): EffectiveModel {
@@ -1725,19 +1737,36 @@ export function createLLM(input: LLMConfig | unknown, opts: CreateOptions = {}):
     currentTime?: string;
   }
   const jobEntries = new Map<string, JobEntry>();
+  const jobEntryBytes = new Map<string, number>();
+  let jobTotalBytes = 0;
   const MAX_JOB_ENTRIES = 1000;
+  const MAX_JOB_BYTES = 64 * 1024 * 1024;
+
+  function forgetJob(id: string): void {
+    if (!jobEntries.delete(id)) return;
+    jobTotalBytes -= jobEntryBytes.get(id) ?? 0;
+    jobEntryBytes.delete(id);
+  }
 
   function rememberJob(response: ResponsesResponse): void {
     if (!response.continuation) return;
+    forgetJob(response.id);
+    const historyBytes = estimateBytes(response.history);
+    const retainHistory = historyBytes <= MAX_JOB_BYTES;
+    const history = retainHistory ? response.history : [];
+    const storedBytes = retainHistory ? historyBytes : 0;
     jobEntries.set(response.id, {
       continuation: response.continuation,
-      history: response.history,
+      history,
       ...(response.reasoningDeadline ? { reasoningDeadline: response.reasoningDeadline } : {}),
       ...(response.currentTime ? { currentTime: response.currentTime } : {}),
     });
-    if (jobEntries.size > MAX_JOB_ENTRIES) {
+    jobEntryBytes.set(response.id, storedBytes);
+    jobTotalBytes += storedBytes;
+    while (jobEntries.size > MAX_JOB_ENTRIES || (jobTotalBytes > MAX_JOB_BYTES && jobEntries.size > 1)) {
       const oldest = jobEntries.keys().next().value;
-      if (oldest !== undefined) jobEntries.delete(oldest);
+      if (oldest === undefined) break;
+      forgetJob(oldest);
     }
   }
 
@@ -1774,7 +1803,7 @@ export function createLLM(input: LLMConfig | unknown, opts: CreateOptions = {}):
     extraHeaders?: Record<string, string>,
   ) {
     const apiKey = resolveApiKey(effective, opts.env);
-    return transportSpec(
+    const spec = transportSpec(
       effective,
       { fetch: opts.fetch, signal },
       url,
@@ -1782,6 +1811,10 @@ export function createLLM(input: LLMConfig | unknown, opts: CreateOptions = {}):
       body,
       method,
     );
+    // Responses POSTs create/advance server-side jobs. Retrying after an
+    // ambiguous 5xx can duplicate a paid job, so keep POSTs single-attempt.
+    if (method === 'POST') spec.retry = { ...effective.retry, maxAttempts: 1 };
+    return spec;
   }
 
   async function responseJson(
@@ -2249,7 +2282,9 @@ export function createLLM(input: LLMConfig | unknown, opts: CreateOptions = {}):
           }]
         : []),
     ];
-    const history = [...(previous.history ?? []), ...(previous.output ?? []), ...newInput, ...controlUpdates];
+    const history = body.store === false
+      ? responseHistory(body)
+      : (previous.history ?? []).concat(previous.output ?? [], newInput, controlUpdates);
     const response = parseResponsesResponse(json, {
       provider: effective.providerId,
       model: effective.id,
@@ -2351,6 +2386,7 @@ export function createLLM(input: LLMConfig | unknown, opts: CreateOptions = {}):
       state = candidateState;
       syncConcurrencyLimits(candidateState);
       discovered.clear();
+      discoveredViewsCache = undefined;
       const event: ChangeEvent = { providers: [], families: [], models: [], global: [] };
       for (const item of delta) {
         if (item.startsWith('config:')) {
@@ -2443,6 +2479,7 @@ export function createLLM(input: LLMConfig | unknown, opts: CreateOptions = {}):
     async refresh(providerId: string): Promise<ModelCandidate[]> {
       const candidates = await llm.discover(providerId);
       discovered.set(providerId, candidates);
+      discoveredViewsCache = undefined;
       return candidates;
     },
 

@@ -1,6 +1,6 @@
 # Built-in mainstream presets & dialect matrix
 
-The library ships an out-of-the-box mainstream-vendor configuration: [`presets/mainstream-2026-12.config.yaml`](../../presets/mainstream-2026-12.config.yaml) (**21 endpoints / 40 families / 30 model entries**, verified on 2026-12-12), plus a compact Chinese-vendor dialect example: [`examples/domestic.config.yaml`](../../examples/domestic.config.yaml).
+The library ships an out-of-the-box mainstream-vendor configuration: [`presets/mainstream-2026-12.config.yaml`](../../presets/mainstream-2026-12.config.yaml) (**21 endpoints / 41 families / 32 model entries**, verified on 2026-12-17), plus a compact Chinese-vendor dialect example: [`examples/domestic.config.yaml`](../../examples/domestic.config.yaml).
 
 - Back to home: [README.en.md](../../README.en.md)
 - Related guides: [Configuration](./configuration.md) · [Protocols & multimodality](./protocols-and-multimodal.md) · [API reference](./api-reference.md)
@@ -53,19 +53,19 @@ The same application code adapts to mainstream Chinese model protocol dialects t
 |---|---|---|---|
 | DeepSeek | `openai-chat-completions` | `thinking: { type }` + `reasoning_content` | Endpoint automatic |
 | Zhipu GLM | `anthropic-messages` | `thinking: { type }` | Server automatic (no `cache_control`) |
-| Qwen | `openai-chat-completions` | Top-level `enable_thinking` | Endpoint automatic |
+| Qwen / Qwen4 | `openai-chat-completions` | Top-level `enable_thinking` + `reasoning_effort` / `reasoning_content` replay | Endpoint automatic |
 | Kimi K3 / for-coding | `openai-chat-completions` | `reasoning_effort` (verbatim) / always on | Endpoint automatic |
 
 ---
 
 ## Mainstream preset coverage
 
-This corresponds to [`presets/mainstream-2026-12.config.yaml`](../../presets/mainstream-2026-12.config.yaml) (21 endpoints / 40 families / 30 models, verified on 2026-12-12):
+This corresponds to [`presets/mainstream-2026-12.config.yaml`](../../presets/mainstream-2026-12.config.yaml) (21 endpoints / 41 families / 32 models, verified on 2026-12-17):
 
 | Vendor | Current models | Context / output | Protocol and dialect notes |
 |---|---|---|---|
 | **DeepSeek** | chat: `v4-pro` / `v4.1-flash`; Responses: `deepseek-flash` / `v4-pro-responses`; Anthropic: `*-anthropic` | 1M / 384K | chat: `thinking:{type}` + `reasoning_content`; Responses: `reasoning.effort` + plain-text reasoning; Anthropic: `thinking` + `output_config.effort` + trailing tool changes |
-| **Qwen** | `qwen3.8-max` / `qwen3.8-flash` / `qwen3.7` | 1M / 64K | Top-level `enable_thinking` |
+| **Qwen** | `qwen4-max` / `qwen4-35b-a3b`, `qwen3.8-max` / `qwen3.8-flash` / `qwen3.7` | 1M / 256K (Qwen4 non-thinking 128K); 1M / 64K | Qwen4 uses top-level `enable_thinking` + `reasoning_effort` (low/high/xhigh) and replays `reasoning_content`, with text/image/video input; Qwen3.8 uses top-level `enable_thinking` |
 | **Zhipu GLM** | `glm-5.3` / `5.2` / `5` | 1M / 128K | Anthropic protocol; 5.3 always thinks (`output_config.effort`); server-side automatic cache |
 | **Kimi** | `kimi-k3` / `k2.6` / `k2.7` / `for-coding` | 1M, 256K / 128K | k3 accepts only `reasoning_effort`; supports dynamic tool loading |
 | **MiniMax** | `M4` (Anthropic / OpenAI / Responses), `M3.1-Flash` / `M3` / `M2` | 1M / 256K (M4 Anthropic defaults to 128K) | M4 three-wire support: Anthropic uses `thinking: adaptive` + `output_config.effort`; OpenAI uses `reasoning_effort` + `reasoning_content`; Responses uses `reasoning.effort`; all three support video input |

@@ -16,7 +16,7 @@ import {
   type AdapterContext,
   type Emit,
 } from './adapter.ts';
-import { buildHeaders, isPresent, maxTokensValue, mergeBody, mergeMessageFields, mergeToolFields, reasoningModeValue, resolveApiKey, serviceTierValue, PROTECTED_BODY_KEYS } from './params.ts';
+import { buildHeaders, isPresent, maxTokensValue, mergeBody, mergeMessageFields, mergeToolFields, reasoningModeValue, resolveApiKey, serviceTierValue, PROTECTED_BODY_KEYS, isUnsafeObjectKey } from './params.ts';
 import { openStream, readSse, requestJson, type RawEvent } from './transport.ts';
 import type {
   BackgroundOptions,
@@ -995,8 +995,8 @@ export function buildResponseContinuationBody(
   // the full history once without sending that id.
   const storedReplay = store && continuation?.store !== false && previous.id.length > 0;
   const input = storedReplay
-    ? [...newInput]
-    : [...(previous.history ?? []), ...(previous.output ?? []), ...newInput];
+    ? newInput.slice()
+    : (previous.history ?? []).concat(previous.output ?? [], newInput);
 
   const updates = [
     ...(options.configurationUpdates ?? []).map((update) => ({
@@ -1077,7 +1077,7 @@ export function buildResponseContinuationBody(
       }
       continue;
     }
-    if (PROTECTED_BODY_KEYS.includes(key)) continue;
+    if (PROTECTED_BODY_KEYS.includes(key) || isUnsafeObjectKey(key)) continue;
     if (!isPresent(value)) continue;
     body[key] = value;
   }

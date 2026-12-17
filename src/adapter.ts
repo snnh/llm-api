@@ -157,9 +157,11 @@ export function errorEnvelope(value: unknown): string | undefined {
 
 /** Parse a base64 `data:` URL; returns undefined for non-data URLs or malformed values. */
 export function parseBase64DataUrl(value: string): { mediaType: string; data: string } | undefined {
-  const match = /^data:([^;,]+);base64,([\s\S]+)$/i.exec(value);
+  const match = /^data:([^,]*);base64,([\s\S]+)$/i.exec(value);
   if (!match?.[1] || !match[2]) return undefined;
-  return { mediaType: match[1], data: match[2] };
+  const mediaType = match[1].split(';', 1)[0]?.trim();
+  if (!mediaType) return undefined;
+  return { mediaType, data: match[2] };
 }
 
 /** Accept either raw base64 or an already-prefixed image data URL. */

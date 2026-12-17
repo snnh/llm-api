@@ -11,8 +11,8 @@ test('mainstream preset loads clean and resolves every flagship', () => {
   const diagnostics = llm.validate();
   assert.deepEqual(diagnostics.filter((d) => d.severity === 'error'), []);
   assert.equal(config.providers.length, 21);
-  assert.equal(config.families?.length, 40);
-  assert.equal(config.models?.length, 30);
+  assert.equal(config.families?.length, 41);
+  assert.equal(config.models?.length, 32);
 
   const expectations = [
     ['deepseek-v4-pro', 'deepseek', 1000000, 384000],
@@ -21,6 +21,8 @@ test('mainstream preset loads clean and resolves every flagship', () => {
     ['deepseek-v4-pro-responses', 'deepseek-responses', 1000000, 384000],
     ['deepseek-flash-anthropic', 'deepseek-anthropic', 1000000, 384000],
     ['deepseek-v4-pro-anthropic', 'deepseek-anthropic', 1000000, 384000],
+    ['qwen4-max', 'qwen', 1000000, 262144],
+    ['qwen4-35b-a3b', 'qwen', 1000000, 262144],
     ['qwen3.8-max', 'qwen', 1000000, 65536],
     ['qwen3.8-flash', 'qwen', 1000000, 65536],
     ['glm-5.3', 'zhipu', 1000000, 128000],
@@ -72,6 +74,13 @@ test('preset declares each vendor dialect exactly once', () => {
   assert.equal(llm.model('glm-5.3').capabilities.thinkingStyle, 'fixed');
   assert.equal(llm.model('glm-5.2').capabilities.thinkingStyle, 'thinking');
   assert.equal(llm.model('qwen3.8-max').capabilities.thinkingStyle, 'enable_thinking');
+  assert.equal(llm.model('qwen4-max').capabilities.thinkingStyle, 'enable_thinking');
+  assert.deepEqual(llm.model('qwen4-max').capabilities.thinking, ['enabled', 'disabled']);
+  assert.deepEqual(llm.model('qwen4-max').capabilities.effort, ['low', 'high', 'xhigh']);
+  assert.equal(llm.model('qwen4-max').capabilities.reasoningContent, true);
+  assert.deepEqual(llm.model('qwen4-max').capabilities.modalities, ['text', 'image', 'video']);
+  assert.equal(llm.model('qwen4-35b-a3b').provider, 'qwen');
+  assert.equal(llm.model('qwen4-35b-a3b').capabilities.reasoningContent, true);
   assert.equal(llm.model('kimi-k3').capabilities.thinkingStyle, 'effort_only');
   assert.equal(llm.model('kimi-k3').capabilities.deferLoading, true);
   assert.equal(llm.model('deepseek-v4-pro').capabilities.deferLoading, true);
@@ -192,6 +201,22 @@ test('preset requests hit the right wire shapes', async (t) => {
   // Qwen3.8：enable_thinking
   await ask('qwen3.8-max', { thinking: 'enabled' });
   assert.equal(lastBody().enable_thinking, true);
+
+  // Qwen4：enable_thinking + reasoning_effort，回放 reasoning_content
+  await ask('qwen4-max', { thinking: 'enabled', effort: 'xhigh' });
+  assert.equal(lastBody().enable_thinking, true);
+  assert.equal(lastBody().reasoning_effort, 'xhigh');
+  await ask('qwen4-35b-a3b', { thinking: 'disabled' });
+  assert.equal(lastBody().enable_thinking, false);
+  await llm.chat({
+    model: 'qwen4-max',
+    messages: [
+      { role: 'user', content: 'q' },
+      { role: 'assistant', reasoning: { text: 'plan' }, content: 'a' },
+      { role: 'user', content: 'next' },
+    ],
+  });
+  assert.equal(lastBody().messages[1].reasoning_content, 'plan');
 
   // ERNIE 5.5 / Light DT：thinking:{type} + reasoning_effort
   await ask('ernie-5.5-flash-preview', { thinking: 'enabled', effort: 'medium' });

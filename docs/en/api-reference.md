@@ -131,6 +131,8 @@ if (first.toolCalls.length > 0) {
 | `outputItems` | `Record<string, unknown>[]?` | Complete ordered Responses output items (including timing/tool items) |
 | `reasoningDeadline` | `ReasoningDeadline?` | Latest persistent-reasoning deadline |
 | `currentTime` | `string?` | Latest hosted-clock time |
+| `serverTools` | `{ tool, phase }[]?` | Aggregated streaming server-side tool lifecycle events |
+| `webSearchCalls` | `Record<string, unknown>[]?` | Responses `web_search_call` items emitted during the stream |
 
 ---
 

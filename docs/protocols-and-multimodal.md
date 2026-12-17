@@ -25,7 +25,7 @@
 
 - **思考参数方言**：通过 `capabilities.thinkingStyle` 切换发送格式：
   - `thinking` → `thinking: { type: 'enabled' | 'disabled' }` + 可选 `reasoning_effort`
-  - `enable_thinking` → 顶层 `enable_thinking: true | false`
+  - `enable_thinking` → 顶层 `enable_thinking: true | false`，可选 `effort` → `reasoning_effort`
   - `effort_only` → 顶层 `reasoning_effort`
   - `fixed` → `thinking: { type: 'enabled' }` + 可选 `reasoning_effort`
 - **推理回放**：声明 `capabilities.reasoningContent: true` 时，多轮会自动将 assistant 的 `reasoning.text` 写回 `reasoning_content`（可通过 `fieldMap.reasoningContent` 重命名）。

@@ -11,40 +11,40 @@ export type ResponseStatus = 'queued' | 'in_progress' | 'completed' | 'incomplet
 export type ThinkingMode = 'enabled' | 'disabled' | 'adaptive';
 export type ThinkingStyle = 'thinking' | 'enable_thinking' | 'effort_only' | 'fixed' | 'extended' | 'adaptive';
 export interface Capabilities {
-    modalities?: Modality[];
+    modalities?: Modality[] | null;
     /** Map user-facing video quality keys to wire values; unmatched keys pass through. */
-    videoQuality?: Record<string, string>;
-    tools?: boolean;
+    videoQuality?: Record<string, string> | null;
+    tools?: boolean | null;
     /** UI hint only: the library never maps or validates effort values. */
-    effort?: string[] | false;
+    effort?: string[] | false | null;
     /** Responses: reasoning.mode values the model accepts. */
-    reasoningModes?: ReasoningMode[];
+    reasoningModes?: ReasoningMode[] | null;
     /** OpenAI Responses / Chat Completions: accepted service_tier values. */
-    serviceTiers?: ServiceTier[];
+    serviceTiers?: ServiceTier[] | null;
     /** Advisory only: request keys the model may reject (e.g. sampling params on GPT-6.2). */
-    unsupportedParams?: string[];
-    thinking?: ThinkingMode[];
-    thinkingStyle?: ThinkingStyle;
+    unsupportedParams?: string[] | null;
+    thinking?: ThinkingMode[] | null;
+    thinkingStyle?: ThinkingStyle | null;
     /** chat: replay `reasoning_content`; responses: replay plain-text reasoning items. */
-    reasoningContent?: boolean;
+    reasoningContent?: boolean | null;
     /** Anthropic messages: allow top-level effort for `thinking` style via output_config. */
-    outputConfigEffort?: boolean;
-    responsesEncryptedReplay?: boolean;
+    outputConfigEffort?: boolean | null;
+    responsesEncryptedReplay?: boolean | null;
     /** Responses beta: GPT-6.3 persistent reasoning (24h deadline + hosted clock). */
-    persistentReasoning?: boolean;
+    persistentReasoning?: boolean | null;
     /** Responses: background jobs (create/retrieve/cancel). */
-    background?: boolean;
-    deferLoading?: boolean;
-    parallelToolCalls?: boolean;
+    background?: boolean | null;
+    deferLoading?: boolean | null;
+    parallelToolCalls?: boolean | null;
 }
 /** Model-view defaults. Set `apply: true` to let request bodies fall back to them. */
 export interface Defaults {
     /** Apply these defaults when the request omits the value. Defaults to false. */
-    apply?: boolean;
-    temperature?: number;
-    topP?: number;
-    topK?: number;
-    maxTokens?: number;
+    apply?: boolean | null;
+    temperature?: number | null;
+    topP?: number | null;
+    topK?: number | null;
+    maxTokens?: number | null;
 }
 export interface AuthConfig {
     header?: string;
@@ -68,7 +68,7 @@ export interface EndpointMapping {
 }
 export interface Compat {
     systemPrompt?: 'field' | 'message';
-    maxTokensField?: string;
+    maxTokensField?: string | null;
     omitMaxTokens?: boolean;
     /** Anthropic tool_use/tool_result pairing policy. Defaults to `error`. */
     toolPairing?: 'error' | 'drop';
@@ -94,7 +94,7 @@ export interface ProviderConfig {
     extraBody?: Record<string, unknown>;
     toolFields?: Record<string, unknown>;
     messageFields?: Record<string, unknown>;
-    fieldMap?: Record<string, string>;
+    fieldMap?: Record<string, string | null>;
     family?: string;
     maxConcurrent?: number;
     maxBufferedEvents?: number;
@@ -130,7 +130,7 @@ export interface FamilyConfig {
     extraBody?: Record<string, unknown>;
     toolFields?: Record<string, unknown>;
     messageFields?: Record<string, unknown>;
-    fieldMap?: Record<string, string>;
+    fieldMap?: Record<string, string | null>;
     compat?: Compat;
 }
 export interface ModelConfig {
@@ -152,7 +152,7 @@ export interface ModelConfig {
     extraBody?: Record<string, unknown>;
     toolFields?: Record<string, unknown>;
     messageFields?: Record<string, unknown>;
-    fieldMap?: Record<string, string>;
+    fieldMap?: Record<string, string | null>;
     compat?: Compat;
 }
 export interface GlobalDefaults {
@@ -499,6 +499,13 @@ export interface ChatResult {
     reasoningDeadline?: ReasoningDeadline;
     /** Responses API: latest hosted-clock reminder. */
     currentTime?: string;
+    /** Aggregated streaming server-side tool lifecycle events. */
+    serverTools?: {
+        tool: string;
+        phase: 'start' | 'update' | 'end';
+    }[];
+    /** Responses web_search_call items emitted during the stream. */
+    webSearchCalls?: Record<string, unknown>[];
 }
 export type DiagnosticCode = 'INVALID_TYPE' | 'INVALID_URL' | 'UNKNOWN_FIELD' | 'UNRESOLVED_REF' | 'DUPLICATE_ID' | 'NO_MATCH' | 'AMBIGUOUS_MATCH' | 'UNSUPPORTED_FEATURE' | 'INVALID_VALUE' | 'INVALID_CONFIG' | 'UNKNOWN_MODEL';
 export interface Diagnostic {

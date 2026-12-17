@@ -5,7 +5,7 @@ import { geminiAdapter } from "./gemini.js";
 import { openaiChatAdapter } from "./openai-chat.js";
 import { buildResponseContinuationBody, buildResponsesBody, buildResponsesInput, convertTools, parseResponsesResponse, responsesAdapter, } from "./responses.js";
 import { selectArray, selectPath } from "./paths.js";
-import { buildHeaders, PROTECTED_BODY_KEYS, resolveApiKey, isPresent } from "./params.js";
+import { buildHeaders, PROTECTED_BODY_KEYS, resolveApiKey, isPresent, isUnsafeObjectKey } from "./params.js";
 import { requestJson } from "./transport.js";
 import { EMPTY_USAGE, audioFormat, joinUrl, num, obj, errorEnvelope, parseBase64DataUrl, str, transportSpec } from "./adapter.js";
 const ENDPOINT_CORE_KEYS = {
@@ -69,7 +69,7 @@ function validateEndpointRequest(kind, request) {
 }
 function mergeEndpointExtra(body, extra, kind) {
     for (const [key, value] of Object.entries(extra ?? {})) {
-        if (ENDPOINT_CORE_KEYS[kind].has(key))
+        if (ENDPOINT_CORE_KEYS[kind].has(key) || isUnsafeObjectKey(key))
             continue;
         if (!isPresent(value))
             continue;
@@ -102,31 +102,48 @@ function discoveryPath(provider) {
     }
     return endpoint ? `${endpoint}/models` : '/models';
 }
-function estimateBytes(value, depth = 0) {
-    if (value === null || value === undefined)
-        return 4;
-    if (typeof value === 'string')
-        return Buffer.byteLength(value, 'utf8');
-    if (typeof value === 'number' || typeof value === 'boolean')
-        return 8;
-    if (value instanceof Error)
-        return 64 + Buffer.byteLength(value.message, 'utf8');
-    if (depth >= 6)
-        return 0;
-    if (Array.isArray(value)) {
-        let size = 2;
-        for (const item of value)
-            size += estimateBytes(item, depth + 1) + 1;
-        return size;
-    }
-    if (typeof value === 'object') {
-        let size = 2;
-        for (const [key, child] of Object.entries(value)) {
-            size += Buffer.byteLength(key, 'utf8') + estimateBytes(child, depth + 1) + 4;
+function estimateBytes(value) {
+    let size = 0;
+    const seen = new WeakSet();
+    const stack = [value];
+    while (stack.length > 0) {
+        const item = stack.pop();
+        if (item === null || item === undefined) {
+            size += 4;
+            continue;
         }
-        return size;
+        if (typeof item === 'string') {
+            size += Buffer.byteLength(item, 'utf8');
+            continue;
+        }
+        if (typeof item === 'number' || typeof item === 'boolean') {
+            size += 8;
+            continue;
+        }
+        if (item instanceof Error) {
+            size += 64 + Buffer.byteLength(item.message, 'utf8');
+            continue;
+        }
+        if (typeof item !== 'object') {
+            size += 8;
+            continue;
+        }
+        if (seen.has(item))
+            continue;
+        seen.add(item);
+        if (Array.isArray(item)) {
+            size += 2 + item.length;
+            for (const child of item)
+                stack.push(child);
+            continue;
+        }
+        size += 2;
+        for (const [key, child] of Object.entries(item)) {
+            size += Buffer.byteLength(key, 'utf8') + 4;
+            stack.push(child);
+        }
     }
-    return 8;
+    return size;
 }
 class Queue {
     onCancel;
@@ -388,13 +405,7 @@ function validateRequestShape(request, context) {
                 validateContent(content, `messages[${index}].content`);
             const emptyContent = content === undefined || content === '' ||
                 (Array.isArray(content) && content.length === 0);
-            if ((role === 'user' || role === 'tool') && content === undefined) {
-                fail(`messages[${index}].content 不能为空`);
-            }
-            if (role === 'user' && emptyContent) {
-                fail(`messages[${index}].content 不能为空`);
-            }
-            if (role === 'tool' && Array.isArray(content) && content.length === 0) {
+            if ((role === 'user' || role === 'tool') && emptyContent) {
                 fail(`messages[${index}].content 不能为空`);
             }
             if (role === 'assistant' && emptyContent &&
@@ -623,6 +634,8 @@ function aggregate(events, opts = {}) {
         let outputItems;
         let reasoningDeadline;
         let currentTime;
+        const serverTools = [];
+        const webSearchCalls = [];
         for await (const event of events) {
             switch (event.type) {
                 case 'text_delta':
@@ -679,6 +692,12 @@ function aggregate(events, opts = {}) {
                     break;
                 case 'current_time':
                     currentTime = event.currentTime;
+                    break;
+                case 'server_tool':
+                    serverTools.push({ tool: event.tool, phase: event.phase });
+                    break;
+                case 'web_search_call':
+                    webSearchCalls.push(event.item);
                     break;
                 case 'done':
                     stopReason = event.stopReason;
@@ -744,6 +763,8 @@ function aggregate(events, opts = {}) {
             ...(outputItems ? { outputItems } : {}),
             ...(reasoningDeadline ? { reasoningDeadline } : {}),
             ...(currentTime ? { currentTime } : {}),
+            ...(serverTools.length > 0 ? { serverTools } : {}),
+            ...(webSearchCalls.length > 0 ? { webSearchCalls } : {}),
         };
     })();
 }
@@ -781,6 +802,7 @@ export function createLLM(input, opts = {}) {
     }
     const listeners = new Set();
     const discovered = new Map();
+    let discoveredViewsCache;
     const active = new Map();
     const waiting = new Map();
     const limits = new Map();
@@ -1381,10 +1403,6 @@ export function createLLM(input, opts = {}) {
                 thinkingStyle !== 'effort_only' && thinkingStyle !== 'adaptive') {
                 unsupported('Gemini 的 extended/fixed 思考形态不接受 effort');
             }
-            if (request.effort && effective.interfaceType === 'openai-chat-completions' &&
-                thinkingStyle === 'enable_thinking') {
-                unsupported('enable_thinking 形态不接受 effort');
-            }
             if (request.thinkingBudgetTokens !== undefined) {
                 const budgetSupported = (effective.interfaceType === 'anthropic-messages' && thinkingStyle === 'extended') ||
                     effective.interfaceType === 'gemini-generate-content';
@@ -1482,6 +1500,8 @@ export function createLLM(input, opts = {}) {
         return draft.state === 'ok' ? draft : effective;
     }
     function discoveredViews() {
+        if (discoveredViewsCache)
+            return discoveredViewsCache.slice();
         const out = [];
         const declared = new Set();
         for (const model of state.raw.models ?? []) {
@@ -1516,7 +1536,8 @@ export function createLLM(input, opts = {}) {
                 });
             }
         }
-        return out;
+        discoveredViewsCache = out;
+        return out.slice();
     }
     function effectiveFor(model, provider) {
         const effective = resolveRequested(state, model, provider);
@@ -1716,20 +1737,37 @@ export function createLLM(input, opts = {}) {
         };
     }
     const jobEntries = new Map();
+    const jobEntryBytes = new Map();
+    let jobTotalBytes = 0;
     const MAX_JOB_ENTRIES = 1000;
+    const MAX_JOB_BYTES = 64 * 1024 * 1024;
+    function forgetJob(id) {
+        if (!jobEntries.delete(id))
+            return;
+        jobTotalBytes -= jobEntryBytes.get(id) ?? 0;
+        jobEntryBytes.delete(id);
+    }
     function rememberJob(response) {
         if (!response.continuation)
             return;
+        forgetJob(response.id);
+        const historyBytes = estimateBytes(response.history);
+        const retainHistory = historyBytes <= MAX_JOB_BYTES;
+        const history = retainHistory ? response.history : [];
+        const storedBytes = retainHistory ? historyBytes : 0;
         jobEntries.set(response.id, {
             continuation: response.continuation,
-            history: response.history,
+            history,
             ...(response.reasoningDeadline ? { reasoningDeadline: response.reasoningDeadline } : {}),
             ...(response.currentTime ? { currentTime: response.currentTime } : {}),
         });
-        if (jobEntries.size > MAX_JOB_ENTRIES) {
+        jobEntryBytes.set(response.id, storedBytes);
+        jobTotalBytes += storedBytes;
+        while (jobEntries.size > MAX_JOB_ENTRIES || (jobTotalBytes > MAX_JOB_BYTES && jobEntries.size > 1)) {
             const oldest = jobEntries.keys().next().value;
-            if (oldest !== undefined)
-                jobEntries.delete(oldest);
+            if (oldest === undefined)
+                break;
+            forgetJob(oldest);
         }
     }
     function endpointPathWithSuffix(path, fallback, suffix) {
@@ -1751,7 +1789,12 @@ export function createLLM(input, opts = {}) {
     }
     function responsesSpec(effective, method, url, body, signal, extraHeaders) {
         const apiKey = resolveApiKey(effective, opts.env);
-        return transportSpec(effective, { fetch: opts.fetch, signal }, url, buildHeaders(effective, apiKey, extraHeaders), body, method);
+        const spec = transportSpec(effective, { fetch: opts.fetch, signal }, url, buildHeaders(effective, apiKey, extraHeaders), body, method);
+        // Responses POSTs create/advance server-side jobs. Retrying after an
+        // ambiguous 5xx can duplicate a paid job, so keep POSTs single-attempt.
+        if (method === 'POST')
+            spec.retry = { ...effective.retry, maxAttempts: 1 };
+        return spec;
     }
     async function responseJson(effective, method, url, body, signal, extraHeaders) {
         const spec = responsesSpec(effective, method, url, body, signal, extraHeaders);
@@ -2186,7 +2229,9 @@ export function createLLM(input, opts = {}) {
                     }]
                 : []),
         ];
-        const history = [...(previous.history ?? []), ...(previous.output ?? []), ...newInput, ...controlUpdates];
+        const history = body.store === false
+            ? responseHistory(body)
+            : (previous.history ?? []).concat(previous.output ?? [], newInput, controlUpdates);
         const response = parseResponsesResponse(json, {
             provider: effective.providerId,
             model: effective.id,
@@ -2279,6 +2324,7 @@ export function createLLM(input, opts = {}) {
             state = candidateState;
             syncConcurrencyLimits(candidateState);
             discovered.clear();
+            discoveredViewsCache = undefined;
             const event = { providers: [], families: [], models: [], global: [] };
             for (const item of delta) {
                 if (item.startsWith('config:')) {
@@ -2372,6 +2418,7 @@ export function createLLM(input, opts = {}) {
         async refresh(providerId) {
             const candidates = await llm.discover(providerId);
             discovered.set(providerId, candidates);
+            discoveredViewsCache = undefined;
             return candidates;
         },
         async embed(request) {

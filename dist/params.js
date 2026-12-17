@@ -5,6 +5,11 @@ export const PROTECTED_BODY_KEYS = [
     'reasoning', 'service_tier', 'background', 'background_options', 'previous_response_id', 'store',
 ];
 export const CORE_BODY_KEYS = [...PROTECTED_BODY_KEYS, 'generationConfig'];
+const CORE_BODY_KEY_SET = new Set(CORE_BODY_KEYS);
+const UNSAFE_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+export function isUnsafeObjectKey(key) {
+    return UNSAFE_OBJECT_KEYS.has(key);
+}
 /** Message fields that must be owned by the adapter, not by provider.messageFields. */
 const MESSAGE_CORE_KEYS = new Set([
     'role', 'content', 'parts', 'type', 'id', 'name', 'input', 'output', 'call_id',
@@ -22,7 +27,7 @@ const MESSAGE_CORE_KEYS = new Set([
 export function mergeMessageFields(fields, core = {}) {
     const out = {};
     for (const [key, value] of Object.entries(fields)) {
-        if (!MESSAGE_CORE_KEYS.has(key))
+        if (!MESSAGE_CORE_KEYS.has(key) && !isUnsafeObjectKey(key))
             out[key] = value;
     }
     return Object.assign(out, core);
@@ -38,7 +43,7 @@ export function isToolCoreKey(key) {
 export function mergeToolFields(fields, core = {}) {
     const out = {};
     for (const [key, value] of Object.entries(fields)) {
-        if (!TOOL_CORE_KEYS.has(key))
+        if (!TOOL_CORE_KEYS.has(key) && !isUnsafeObjectKey(key))
             out[key] = value;
     }
     return Object.assign(out, core);
@@ -66,6 +71,8 @@ const TOKEN_TARGETS = new Set([
 export function fieldMappingError(field, target, interfaceType) {
     if (!target)
         return '目标字段不能为空';
+    if (isUnsafeObjectKey(target))
+        return `不能使用保留字段 ${target}`;
     if (MAPPING_CORE_KEYS.has(target))
         return `不能覆盖核心字段 ${target}`;
     if (field === 'maxTokens') {
@@ -125,13 +132,20 @@ export function serviceTierValue(effective, request) {
         return undefined;
     return tier;
 }
+const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+function isValidEnvName(value) {
+    return ENV_NAME.test(value);
+}
 export function resolveApiKey(effective, env) {
     if (effective.apiKey)
         return effective.apiKey;
     const reference = effective.auth.env ?? effective.apiKeyEnv;
     if (!reference)
         return undefined;
-    const value = env ? env[reference] : process.env[reference];
+    const source = env ?? process.env;
+    const value = isValidEnvName(reference) && Object.hasOwn(source, reference)
+        ? source[reference]
+        : undefined;
     if (!value) {
         throw new LLMError('MISSING_CREDENTIAL', `凭据 ${reference} 未解析到值`, {
             provider: effective.providerId,
@@ -141,8 +155,11 @@ export function resolveApiKey(effective, env) {
     return value;
 }
 function setHeader(headers, name, value) {
+    if (isUnsafeObjectKey(name))
+        return;
+    const lower = name.toLowerCase();
     for (const key of Object.keys(headers)) {
-        if (key.toLowerCase() === name.toLowerCase())
+        if (key.toLowerCase() === lower)
             delete headers[key];
     }
     headers[name] = value;
@@ -151,7 +168,10 @@ function hasHeader(headers, name) {
     return Object.keys(headers).some((key) => key.toLowerCase() === name.toLowerCase());
 }
 export function buildHeaders(effective, apiKey, extraHeaders) {
-    const headers = { 'content-type': 'application/json', ...effective.headers };
+    const headers = {};
+    setHeader(headers, 'content-type', 'application/json');
+    for (const [key, value] of Object.entries(effective.headers))
+        setHeader(headers, key, value);
     if (effective.interfaceType === 'anthropic-messages' && !hasHeader(headers, 'anthropic-version')) {
         headers['anthropic-version'] = '2023-06-01';
     }
@@ -169,7 +189,7 @@ export function buildHeaders(effective, apiKey, extraHeaders) {
 export function passthrough(request) {
     const out = {};
     for (const [key, value] of Object.entries(request)) {
-        if (NORMALIZED_KEYS.has(key))
+        if (NORMALIZED_KEYS.has(key) || isUnsafeObjectKey(key))
             continue;
         if (!isPresent(value))
             continue;
@@ -184,7 +204,7 @@ export function passthrough(request) {
 export function mergeBody(effective, request, core) {
     const body = {};
     for (const [key, value] of Object.entries(effective.extraBody)) {
-        if (CORE_BODY_KEYS.includes(key))
+        if (CORE_BODY_KEY_SET.has(key) || isUnsafeObjectKey(key))
             continue;
         if (!isPresent(value))
             continue;
@@ -192,12 +212,12 @@ export function mergeBody(effective, request, core) {
     }
     Object.assign(body, core);
     for (const [key, value] of Object.entries(passthrough(request))) {
-        if (CORE_BODY_KEYS.includes(key))
+        if (CORE_BODY_KEY_SET.has(key) || isUnsafeObjectKey(key))
             continue;
         body[key] = value;
     }
     for (const [key, value] of Object.entries(request.extra ?? {})) {
-        if (CORE_BODY_KEYS.includes(key))
+        if (CORE_BODY_KEY_SET.has(key) || isUnsafeObjectKey(key))
             continue;
         if (!isPresent(value))
             continue;
@@ -211,7 +231,7 @@ export function mergeBody(effective, request, core) {
  * its own maxOutput fallback in the adapter.
  */
 export function maxTokensValue(effective, request) {
-    return request.maxTokens ?? (effective.defaults.apply === true ? effective.defaults.maxTokens : undefined);
+    return request.maxTokens ?? (effective.defaults.apply === true ? effective.defaults.maxTokens ?? undefined : undefined);
 }
 export function maxTokensField(effective) {
     return effective.compat.maxTokensField ?? effective.fieldMap.maxTokens ?? 'max_tokens';
@@ -224,10 +244,12 @@ export function samplingBody(effective, request) {
     const topK = request.topK ?? (applyDefaults ? effective.defaults.topK : undefined);
     if (isPresent(temperature))
         body.temperature = temperature;
+    const topPField = effective.fieldMap.topP;
+    const topKField = effective.fieldMap.topK;
     if (isPresent(topP))
-        body[effective.fieldMap.topP ?? 'top_p'] = topP;
+        body[topPField && !isUnsafeObjectKey(topPField) ? topPField : 'top_p'] = topP;
     if (isPresent(topK))
-        body[effective.fieldMap.topK ?? 'top_k'] = topK;
+        body[topKField && !isUnsafeObjectKey(topKField) ? topKField : 'top_k'] = topK;
     if (isPresent(request.stop))
         body.stop = request.stop;
     if (isPresent(request.seed))
@@ -250,10 +272,14 @@ export function applyThinking(effective, request, target) {
                     out.reasoning_effort = request.effort;
                 return { openai: out };
             }
-            case 'enable_thinking':
+            case 'enable_thinking': {
+                const out = {};
                 if (request.thinking)
-                    return { openai: { enable_thinking: request.thinking !== 'disabled' } };
-                return {};
+                    out.enable_thinking = request.thinking !== 'disabled';
+                if (isPresent(request.effort))
+                    out.reasoning_effort = request.effort;
+                return Object.keys(out).length > 0 ? { openai: out } : {};
+            }
             case 'effort_only':
                 if (isPresent(request.effort))
                     return { openai: { reasoning_effort: request.effort } };

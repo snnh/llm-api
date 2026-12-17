@@ -25,7 +25,7 @@ Wire: `openai-chat-completions`
 
 - **Thinking dialects**: `capabilities.thinkingStyle` selects the wire format:
   - `thinking` → `thinking: { type: 'enabled' | 'disabled' }` plus optional `reasoning_effort`
-  - `enable_thinking` → top-level `enable_thinking: true | false`
+  - `enable_thinking` → top-level `enable_thinking: true | false`, plus optional `effort` → `reasoning_effort`
   - `effort_only` → top-level `reasoning_effort`
   - `fixed` → `thinking: { type: 'enabled' }` plus optional `reasoning_effort`
 - **Reasoning replay**: when `capabilities.reasoningContent: true` is declared, multi-turn calls automatically write the assistant's `reasoning.text` back to `reasoning_content` (rename it with `fieldMap.reasoningContent` if needed).

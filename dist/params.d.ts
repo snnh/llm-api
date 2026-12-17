@@ -2,6 +2,7 @@ import type { EffectiveModel } from './config.ts';
 import type { ChatRequest, ReasoningMode, ServiceTier } from './types.ts';
 export declare const PROTECTED_BODY_KEYS: string[];
 export declare const CORE_BODY_KEYS: string[];
+export declare function isUnsafeObjectKey(key: string): boolean;
 /**
  * Merge configured message extras without allowing them to replace wire fields
  * such as role/content/parts/type/call_id. Unknown fields still pass through.

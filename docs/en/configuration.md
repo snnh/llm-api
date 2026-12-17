@@ -44,6 +44,8 @@
 
 ### Core field protection
 
+Mapping fields such as `capabilities`, `defaults`, and `fieldMap` accept `null` to delete inherited values.
+
 `fieldMap`, `compat.maxTokensField`, `toolFields`, `messageFields`, `extraBody`, and `extra` exist for vendor field renaming or pass-through. They **must not override protocol fields owned by the adapter** (such as `model`, `messages`, `input`, `contents`, `tools`, `role`, `content`, `parts`, `reasoning`, `service_tier`, and others):
 
 - At configuration time, conflicts in `fieldMap` / `toolFields` / `compat.maxTokensField` are reported as `error` by `validate()`, and `force: true` **cannot bypass them**.
@@ -64,13 +66,13 @@ When a `provider` does not specify `baseUrl` or `auth.header` / `auth.scheme`, p
 | `anthropic-messages` | `https://api.anthropic.com/v1` | `x-api-key: <key>` |
 | `gemini-generate-content` | `https://generativelanguage.googleapis.com/v1beta` | `x-goog-api-key: <key>` |
 
-Credential resolution order: `apiKey` (hard-coding is discouraged) → `auth.env` → `apiKeyEnv`. Custom auth (for example, MiniMax's Anthropic-compatible endpoint using Bearer) can be configured as follows:
+Credential resolution order: `apiKey` (hard-coding is discouraged) → `auth.env` → `apiKeyEnv`. Environment variable names must be valid shell names (start with a letter/underscore, then letters/digits/underscores), otherwise config validation reports an error. Remote `http://` endpoints send credentials in plaintext and produce a warning (local loopback endpoints are exempt). Custom auth (for example, MiniMax's Anthropic-compatible endpoint using Bearer) can be configured as follows:
 
 ```yaml
 providers:
   - id: minimax-anthropic
     interfaceType: anthropic-messages
-    baseUrl: https://api.minimaxi.com/anthropic
+    baseUrl: https://api.minimax.io/anthropic   # China region: https://api.minimaxi.com/anthropic
     path: /v1/messages
     auth:
       header: authorization
@@ -85,7 +87,7 @@ Configurable on `provider` / `family` / `model`:
 | Field | Values | Default | Description |
 |---|---|---|---|
 | `systemPrompt` | `'field'` \| `'message'` | Protocol default | Force the system prompt into a top-level field, or fold it into the first user message |
-| `maxTokensField` | string | Protocol default | Rename the max-output-token field (for example, `max_completion_tokens`) |
+| `maxTokensField` | string \| `null` | Protocol default | Rename the max-output-token field; `null` clears an inherited mapping |
 | `omitMaxTokens` | `boolean` | `false` | Do not send the max-output-token field |
 | `toolPairing` | `'error'` \| `'drop'` | `'error'` | Anthropic tool-pairing policy; can be overridden per request |
 | `terminalEvent` | `'required'` \| `'optional'` | `'required'` | Whether a missing stream terminal event (such as `[DONE]`) is still treated as normal completion (while keeping `truncated: true`) |

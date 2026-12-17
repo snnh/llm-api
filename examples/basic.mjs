@@ -8,7 +8,13 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const args = process.argv.slice(2);
 const flag = (name, fallback) => {
   const index = args.indexOf(name);
-  return index >= 0 ? args[index + 1] : fallback;
+  if (index < 0) return fallback;
+  const value = args[index + 1];
+  if (value === undefined || value.startsWith('--')) {
+    console.error(`参数 ${name} 缺少值`);
+    process.exit(1);
+  }
+  return value;
 };
 
 const configPath = flag('--config', path.join(here, 'llm-api.config.yaml'));

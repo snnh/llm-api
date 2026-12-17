@@ -68,7 +68,7 @@ export function classifyStatus(status, body, spec) {
     const mapped = spec.errors?.[String(status)];
     const message = errorMessageFromBody(body) || body.trim().slice(0, 300) || `HTTP ${status}`;
     const contextHint = /context.{0,20}(length|window)|maximum context|too many tokens|context_length_exceeded|exceeds the maximum number of tokens|input token count/i.test(body);
-    const quotaHint = /quota|credit|balance|billing|payment|insufficient|exhaust(?:ed)?|额度|余额|欠费|配额/i.test(body);
+    const quotaHint = /quota|credit|balance|billing|payment|额度|余额|欠费|配额/i.test(body);
     let code;
     let reason;
     if (mapped)
@@ -89,12 +89,12 @@ export function classifyStatus(status, body, spec) {
         code = 'RATE_LIMITED';
         reason = 'rate-limited';
     }
+    else if (status === 400 && contextHint)
+        code = 'CONTEXT_WINDOW_EXCEEDED';
     else if (status === 400 && quotaHint) {
         code = 'QUOTA_EXHAUSTED';
         reason = 'quota-exhausted';
     }
-    else if (status === 400 && contextHint)
-        code = 'CONTEXT_WINDOW_EXCEEDED';
     else if (status >= 400 && status < 500)
         code = 'INVALID_REQUEST';
     else
@@ -107,7 +107,7 @@ export function classifyStatus(status, body, spec) {
         ...(reason ? { reason } : {}),
     });
 }
-async function fetchOnce(spec, extraSignals = []) {
+async function fetchOnce(spec, extraSignals = [], bodyText) {
     const connect = new AbortController();
     const signals = [
         ...(spec.signal ? [spec.signal] : []),
@@ -124,7 +124,7 @@ async function fetchOnce(spec, extraSignals = []) {
         return await (spec.fetch ?? fetch)(spec.url, {
             method: spec.method ?? 'POST',
             headers: spec.headers,
-            ...(spec.body === undefined ? {} : { body: JSON.stringify(spec.body) }),
+            ...(bodyText === undefined ? {} : { body: bodyText }),
             signal: combined,
         });
     }
@@ -160,10 +160,11 @@ async function fetchOnce(spec, extraSignals = []) {
 async function open(spec, extraSignals = []) {
     let attempt = 0;
     const maxAttempts = Math.max(1, spec.retry.maxAttempts);
+    const bodyText = spec.body === undefined ? undefined : JSON.stringify(spec.body);
     for (;;) {
         let res;
         try {
-            res = await fetchOnce(spec, extraSignals);
+            res = await fetchOnce(spec, extraSignals, bodyText);
         }
         catch (cause) {
             const retryable = spec.retry.networkErrors === true &&
@@ -212,11 +213,44 @@ async function open(spec, extraSignals = []) {
 }
 async function readResponseTextWithTimeout(res, spec) {
     const timeoutMs = spec.bodyIdleTimeoutMs ?? spec.streamIdleTimeoutMs;
-    if (!res.body)
-        return res.text();
+    const maxBytes = spec.maxResponseBytes ?? DEFAULT_MAX_RESPONSE_BYTES;
+    if (!res.body) {
+        let timer;
+        let timedOut = false;
+        try {
+            const text = await new Promise((resolve, reject) => {
+                if (timeoutMs > 0) {
+                    timer = setTimeout(() => {
+                        timedOut = true;
+                        reject(new LLMError('TRANSPORT', `响应体读取超时（${timeoutMs}ms）`, {
+                            ...(spec.provider ? { provider: spec.provider } : {}),
+                            ...(spec.model ? { model: spec.model } : {}),
+                        }));
+                    }, timeoutMs);
+                    timer.unref?.();
+                }
+                res.text().then(resolve, reject);
+            });
+            if (Buffer.byteLength(text, 'utf8') > maxBytes) {
+                throw new LLMError('TRANSPORT', `响应体超过 ${maxBytes} 字节上限`, {
+                    ...(spec.provider ? { provider: spec.provider } : {}),
+                    ...(spec.model ? { model: spec.model } : {}),
+                });
+            }
+            return text;
+        }
+        catch (cause) {
+            if (timedOut && cause instanceof LLMError)
+                throw cause;
+            throw cause;
+        }
+        finally {
+            if (timer)
+                clearTimeout(timer);
+        }
+    }
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
-    const maxBytes = spec.maxResponseBytes ?? DEFAULT_MAX_RESPONSE_BYTES;
     let text = '';
     let received = 0;
     let timer;

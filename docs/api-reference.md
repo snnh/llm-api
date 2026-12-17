@@ -133,6 +133,8 @@ if (first.toolCalls.length > 0) {
 | `outputItems` | `Record<string, unknown>[]?` | Responses 完整 ordered output item（含 timing/tool 项） |
 | `reasoningDeadline` | `ReasoningDeadline?` | 最新持续思考 deadline |
 | `currentTime` | `string?` | 最新 hosted clock 时间 |
+| `serverTools` | `{ tool, phase }[]?` | 聚合的流式服务端工具生命周期事件 |
+| `webSearchCalls` | `Record<string, unknown>[]?` | 流中收到的 Responses `web_search_call` 项 |
 
 ---
 

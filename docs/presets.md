@@ -2,7 +2,7 @@
 
 [简体中文](./presets.md) | [English](./en/presets.md)
 
-本库提供开箱即用的主流厂商配置 [`presets/mainstream-2026-12.config.yaml`](../presets/mainstream-2026-12.config.yaml)（**21 个端点 / 40 个家族 / 30 个模型条目**，2026-12-12 核对），以及国内模型方言精简示例 [`examples/domestic.config.yaml`](../examples/domestic.config.yaml)。
+本库提供开箱即用的主流厂商配置 [`presets/mainstream-2026-12.config.yaml`](../presets/mainstream-2026-12.config.yaml)（**21 个端点 / 41 个家族 / 32 个模型条目**，2026-12-17 核对），以及国内模型方言精简示例 [`examples/domestic.config.yaml`](../examples/domestic.config.yaml)。
 
 - 返回首页：[README.md](../README.md)
 - 相关文档：[配置指南](./configuration.md) · [协议与多模态](./protocols-and-multimodal.md) · [API 参考](./api-reference.md)
@@ -55,19 +55,19 @@ const result = await llm.chat({
 |---|---|---|---|
 | DeepSeek | `openai-chat-completions` | `thinking: { type }` + `reasoning_content` | 端点自动 |
 | 智谱 GLM | `anthropic-messages` | `thinking: { type }` | 服务端自动（不发 `cache_control`） |
-| Qwen | `openai-chat-completions` | 顶层 `enable_thinking` | 端点自动 |
+| Qwen / Qwen4 | `openai-chat-completions` | 顶层 `enable_thinking` + `reasoning_effort` / `reasoning_content` 回放 | 端点自动 |
 | Kimi K3 / for-coding | `openai-chat-completions` | `reasoning_effort`（原样）/ 恒开 | 端点自动 |
 
 ---
 
 ## 主流 Preset 覆盖总览
 
-以下对应 [`presets/mainstream-2026-12.config.yaml`](../presets/mainstream-2026-12.config.yaml)（21 端点 / 40 家族 / 30 模型，2026-12-12 核对）：
+以下对应 [`presets/mainstream-2026-12.config.yaml`](../presets/mainstream-2026-12.config.yaml)（21 端点 / 41 家族 / 32 模型，2026-12-17 核对）：
 
 | 厂商 | 当前型号 | 上下文 / 输出 | 协议与方言要点 |
 |---|---|---|---|
 | **DeepSeek** | chat：`v4-pro` / `v4.1-flash`；Responses：`deepseek-flash` / `v4-pro-responses`；Anthropic：`*-anthropic` | 1M / 384K | chat：`thinking:{type}` + `reasoning_content`；Responses：`reasoning.effort` + 纯文本 reasoning；Anthropic：`thinking` + `output_config.effort` + 末尾工具变更 |
-| **Qwen** | `qwen3.8-max` / `qwen3.8-flash` / `qwen3.7` | 1M / 64K | 顶层 `enable_thinking` |
+| **Qwen** | `qwen4-max` / `qwen4-35b-a3b`、`qwen3.8-max` / `qwen3.8-flash` / `qwen3.7` | 1M / 256K（Qwen4 非思考 128K）；1M / 64K | Qwen4 顶层 `enable_thinking` + `reasoning_effort`（low/high/xhigh）并回放 `reasoning_content`，支持文本/图片/视频输入；Qwen3.8 顶层 `enable_thinking` |
 | **智谱 GLM** | `glm-5.3` / `5.2` / `5` | 1M / 128K | Anthropic 协议；5.3 思考恒开（`output_config.effort`），服务端自动缓存 |
 | **Kimi** | `kimi-k3` / `k2.6` / `k2.7` / `for-coding` | 1M、256K / 128K | k3 只收 `reasoning_effort`，支持动态工具加载 |
 | **MiniMax** | `M4`（Anthropic / OpenAI / Responses）、`M3.1-Flash` / `M3` / `M2` | 1M / 256K（M4 Anthropic 默认 128K） | M4 三线适配：Anthropic 用 `thinking: adaptive` + `output_config.effort`；OpenAI 用 `reasoning_effort` + `reasoning_content`；Responses 用 `reasoning.effort`；三线均支持视频输入 |

@@ -7,7 +7,7 @@ export function selectPath(root: unknown, expression: string): unknown[] {
     .split('.')
     .filter(Boolean);
   const walk = (value: unknown, index: number): unknown[] => {
-    if (index >= segments.length) return [value];
+    if (index >= segments.length) return value === undefined ? [] : [value];
     const segment = segments[index]!;
     if (segment === '[*]') {
       return Array.isArray(value) ? value.flatMap((item) => walk(item, index + 1)) : [];
@@ -16,6 +16,8 @@ export function selectPath(root: unknown, expression: string): unknown[] {
       return walk(value[Number(segment)], index + 1);
     }
     if (value !== null && typeof value === 'object') {
+      if (segment === '__proto__' || segment === 'constructor' || segment === 'prototype') return [];
+      if (!Object.hasOwn(value as object, segment)) return [];
       return walk((value as Record<string, unknown>)[segment], index + 1);
     }
     return [];

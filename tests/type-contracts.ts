@@ -1,4 +1,4 @@
-import type { ChatRequest, ResponseCreateRequest, ResponsesResponse } from '../src/index.ts';
+import type { ChatRequest, LLMConfig, ResponseCreateRequest, ResponsesResponse } from '../src/index.ts';
 
 // rawBody is a pre-built protocol payload; messages are optional in that mode.
 const rawBodyRequest: ChatRequest = {
@@ -61,3 +61,21 @@ const response: ResponsesResponse = {
   raw: {},
 };
 void response;
+
+// Config mapping fields accept null to delete inherited values.
+const nullableConfig: LLMConfig = {
+  version: 1,
+  providers: [{
+    id: 'p',
+    interfaceType: 'openai-chat-completions',
+    compat: { maxTokensField: null },
+    fieldMap: { topP: null },
+  }],
+  families: [{
+    id: 'f',
+    provider: 'p',
+    capabilities: { modalities: null, tools: null },
+    defaults: { temperature: null },
+  }],
+};
+void nullableConfig;

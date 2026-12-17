@@ -29,7 +29,7 @@
 | [配置指南与能力校验](./docs/configuration.md) | 三层配置合并与寻址、鉴权与 `compat`、全局 `defaults`、参数克制原则、`capabilities` 与 `force` |
 | [协议特性与多模态](./docs/protocols-and-multimodal.md) | 四类协议专有能力（Responses `reasoningMode` / `serviceTier` / 缓存、Anthropic 动态工具、Gemini 签名回放）、音频/视频/图片输入、请求字段归属矩阵 |
 | [API 参考](./docs/api-reference.md) | 实例化选项、对话与多轮工具调用、Responses 后台任务、13 种统一流式事件、结构化错误码与截断、动态配置/发现/并发、`embed`/`rerank`/`image`、Web 控制台 |
-| [内置 Preset 与方言矩阵](./docs/presets.md) | 主流 Preset（21 端点 / 40 家族 / 30 模型）加载方式、国内模型方言矩阵与厂商注意事项 |
+| [内置 Preset 与方言矩阵](./docs/presets.md) | 主流 Preset（21 端点 / 41 家族 / 32 模型）加载方式、国内模型方言矩阵与厂商注意事项 |
 
 ---
 
@@ -139,7 +139,7 @@ try {
 
 ### 4. 直接使用内置主流 Preset
 
-内置 [`presets/mainstream-2026-12.config.yaml`](./presets/mainstream-2026-12.config.yaml) 开箱即用，包含 **21 个端点、40 个家族、30 个模型条目**（2026-12-12 核对）：
+内置 [`presets/mainstream-2026-12.config.yaml`](./presets/mainstream-2026-12.config.yaml) 开箱即用，包含 **21 个端点、41 个家族、32 个模型条目**（2026-12-17 核对）：
 
 ```ts
 import { fileURLToPath } from 'node:url';
@@ -221,7 +221,7 @@ const next = await llm.responses.continue(done, {
 pnpm install
 pnpm build                              # 编译 tsc -> dist（含 source map 与 declaration map）
 pnpm typecheck                          # 仅类型检查
-pnpm test                               # 运行 245 个本地 mock 契约测试（node:test）
+pnpm test                               # 运行 259 个本地 mock 契约测试（node:test）
 node --test tests/dialects.test.mjs     # 仅运行国内模型方言矩阵测试
 
 # 启动本地 Web 参考控制台（默认 http://127.0.0.1:8788）

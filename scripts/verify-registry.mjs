@@ -3,10 +3,16 @@ import { readFileSync } from 'node:fs';
 
 const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
 const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm';
-const raw = execFileSync(npm, ['view', `${pkg.name}@${pkg.version}`, 'version', 'dist-tags', 'deprecated', '--json'], {
-  encoding: 'utf8',
-  env: process.env,
-});
+let raw;
+try {
+  raw = execFileSync(npm, ['view', `${pkg.name}@${pkg.version}`, 'version', 'dist-tags', 'deprecated', '--json'], {
+    encoding: 'utf8',
+    shell: process.platform === 'win32',
+  });
+} catch (error) {
+  const detail = error.stderr?.toString?.().trim() || error.message;
+  throw new Error(`无法读取 npm registry（请确认已发布且有网络）：${detail}`);
+}
 const meta = JSON.parse(raw);
 if (meta.version !== pkg.version) throw new Error(`registry version ${meta.version} != local ${pkg.version}`);
 if (meta['dist-tags']?.latest !== pkg.version) {
