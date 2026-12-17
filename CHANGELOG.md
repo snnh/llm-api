@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.2 — 2026-12-17
 
 - 新增 Qwen4 preset：`qwen4-max` 与 `qwen4-35b-a3b`（1M 上下文 / 思考模式 256K、非思考 128K 输出；文本/图片/视频输入；厂商默认开启思考，支持 `enable_thinking` 开关、`reasoning_effort` low/high/xhigh 与 `reasoning_content` 回放）。
 - `openai-chat-completions` 的 `enable_thinking` 思考方言支持同时发送 `effort` → `reasoning_effort`，用于 Qwen4 等同时提供开关与档位参数的模型。
