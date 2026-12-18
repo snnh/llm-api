@@ -300,7 +300,8 @@ await llm.chat({
 ### Image input
 
 - Accepts raw base64 or `data:` URLs (normalized automatically).
-- Allowed message roles: `user` on every protocol; `tool` results on Anthropic / Responses; `assistant` only on Gemini; `system` is not supported.
+- Allowed message roles: `user` on every protocol; `tool` results on Anthropic / Responses / OpenAI Chat Completions; `assistant` only on Gemini; `system` is not supported.
+- OpenAI Chat Completions tool images default to `compat.toolImages: 'inline'`, sending an `image_url` content array in the tool message. Set `'extract'` to keep text in the tool message (using placeholder text for image-only results) and batch images into one synthetic `user` message after that turn's tool results, for strict backends that reject non-standard multimodal tool content.
 
 ---
 

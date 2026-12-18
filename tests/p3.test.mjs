@@ -114,13 +114,9 @@ test('empty messages/content and misplaced images are rejected before transport'
   await assert.rejects(
     () => llm.chat({
       model: 'chat-1',
-      messages: [
-        { role: 'user', content: 'q' },
-        { role: 'assistant', content: 'calling', toolCalls: [{ id: 'c1', name: 'clock', input: {} }] },
-        { role: 'tool', toolCallId: 'c1', content: [image] },
-      ],
+      messages: [{ role: 'system', content: [image] }, { role: 'user', content: 'q' }],
     }),
-    (error) => error.code === 'UNSUPPORTED_FEATURE' && /tool/.test(error.message),
+    (error) => error.code === 'UNSUPPORTED_FEATURE' && /system/.test(error.message),
   );
 });
 

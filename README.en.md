@@ -221,7 +221,7 @@ The repository includes a zero-build local Web console ([`examples/web/server.mj
 pnpm install
 pnpm build                              # tsc -> dist (with source and declaration maps)
 pnpm typecheck                          # type-check only
-pnpm test                               # run 264 local mock contract tests (node:test)
+pnpm test                               # run 267 local mock contract tests (node:test)
 node --test tests/dialects.test.mjs     # run only the Chinese-vendor dialect matrix tests
 
 # Start the local Web console (defaults to http://127.0.0.1:8788)

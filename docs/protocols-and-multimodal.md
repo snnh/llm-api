@@ -294,7 +294,8 @@ await llm.chat({
 ### 图片输入
 
 - 支持 `raw base64` 或 `data:` URL（自动归一化）。
-- 允许出现的消息角色：`user` 全协议支持；`tool` 结果支持 Anthropic / Responses；`assistant` 仅支持 Gemini；`system` 不支持。
+- 允许出现的消息角色：`user` 全协议支持；`tool` 结果支持 Anthropic / Responses / OpenAI Chat Completions；`assistant` 仅支持 Gemini；`system` 不支持。
+- OpenAI Chat Completions 的 tool 图片默认 `compat.toolImages: 'inline'`，直接在该 tool 消息的 `content` 数组发送 `image_url`；设为 `'extract'` 时，tool 消息保留文本（纯图片使用占位文本），图片合并到该轮 tool 结果之后的一条合成 `user` 消息，适合拒绝非标准 tool 多模态 content 的严格后端。
 
 ---
 

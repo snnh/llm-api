@@ -28,14 +28,19 @@ interface PendingTool {
   args: string;
 }
 
+type ImageContentPart = Extract<ContentPart, { type: 'image' }>;
+const TOOL_IMAGE_PLACEHOLDER = '[Image from tool result]';
+
+function imageUrlPart(part: ImageContentPart): Record<string, unknown> {
+  const image = imageData(part);
+  return { type: 'image_url', image_url: { url: `data:${image.mediaType};base64,${image.data}` } };
+}
+
 function convertContent(effective: AdapterContext['effective'], content: string | ContentPart[]): unknown {
   if (typeof content === 'string') return content;
   return content.map((part) => {
     if (part.type === 'text') return { type: 'text', text: part.text };
-    if (part.type === 'image') {
-      const image = imageData(part);
-      return { type: 'image_url', image_url: { url: `data:${image.mediaType};base64,${image.data}` } };
-    }
+    if (part.type === 'image') return imageUrlPart(part);
     if (part.type === 'audio') {
       if (!('data' in part)) {
         throw new LLMError('UNSUPPORTED_FEATURE', 'Chat Completions 音频只支持内联 data + mediaType', {
@@ -68,7 +73,22 @@ function convertMessages(effective: AdapterContext['effective'], request: Normal
   if (system && effective.compat.systemPrompt !== 'field') {
     out.push({ role: 'system', content: system });
   }
+  const extractToolImages = effective.compat.toolImages === 'extract';
+  let pendingToolImages: ImageContentPart[] = [];
+  const flushToolImages = (): void => {
+    if (pendingToolImages.length === 0) return;
+    const images = pendingToolImages;
+    pendingToolImages = [];
+    out.push(mergeMessageFields(effective.messageFields, {
+      role: 'user',
+      content: [
+        { type: 'text', text: TOOL_IMAGE_PLACEHOLDER },
+        ...images.map(imageUrlPart),
+      ],
+    }));
+  };
   for (const message of request.messages) {
+    if (message.role !== 'tool' && pendingToolImages.length > 0) flushToolImages();
     if (message.role === 'user') {
       out.push(mergeMessageFields(effective.messageFields, { role: 'user', content: convertContent(effective, message.content) }));
     } else if (message.role === 'assistant') {
@@ -94,6 +114,22 @@ function convertMessages(effective: AdapterContext['effective'], request: Normal
       }
       out.push(mergeMessageFields(effective.messageFields, { role: 'system', content: convertContent(effective, message.content ?? '') }));
     } else {
+      if (extractToolImages && Array.isArray(message.content) &&
+          message.content.some((part) => part.type === 'image')) {
+        const texts: string[] = [];
+        for (const part of message.content) {
+          if (part.type === 'image') pendingToolImages.push(part);
+          else if (part.type === 'text') texts.push(part.text);
+        }
+        const text = texts.join('\n');
+        out.push(mergeMessageFields(effective.messageFields, {
+          role: 'tool',
+          tool_call_id: message.toolCallId,
+          content: text.length > 0 ? text : TOOL_IMAGE_PLACEHOLDER,
+          ...(message.isError === true ? { is_error: true } : {}),
+        }));
+        continue;
+      }
       out.push(mergeMessageFields(effective.messageFields, {
         role: 'tool',
         tool_call_id: message.toolCallId,
@@ -102,6 +138,7 @@ function convertMessages(effective: AdapterContext['effective'], request: Normal
       }));
     }
   }
+  flushToolImages();
   return out;
 }
 

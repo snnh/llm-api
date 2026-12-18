@@ -68,7 +68,7 @@ const nullableConfig: LLMConfig = {
   providers: [{
     id: 'p',
     interfaceType: 'openai-chat-completions',
-    compat: { maxTokensField: null },
+    compat: { maxTokensField: null, toolImages: 'extract' },
     fieldMap: { topP: null },
   }],
   families: [{

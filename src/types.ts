@@ -93,6 +93,12 @@ export interface Compat {
   toolPairing?: 'error' | 'drop';
   /** Whether a stream must end with a protocol terminal event. Defaults to `required`. */
   terminalEvent?: 'required' | 'optional';
+  /**
+   * OpenAI Chat Completions handling for images inside `role: 'tool'` content.
+   * `inline` sends image parts inside the tool message (default); `extract`
+   * moves them into a synthetic trailing user message.
+   */
+  toolImages?: 'inline' | 'extract';
 }
 
 export interface ProviderConfig {

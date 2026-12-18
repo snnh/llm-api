@@ -91,6 +91,7 @@ providers:
 | `omitMaxTokens` | `boolean` | `false` | 不发送最大输出 token 字段 |
 | `toolPairing` | `'error'` \| `'drop'` | `'error'` | Anthropic 工具配对策略；可被请求级 `toolPairing` 覆盖 |
 | `terminalEvent` | `'required'` \| `'optional'` | `'required'` | 缺少流终端事件（如 `[DONE]`）时是否仍视为正常结束（保留 `truncated: true`） |
+| `toolImages` | `'inline'` \| `'extract'` | `'inline'` | OpenAI Chat Completions 的 tool 消息图片：`inline` 直接发送 `image_url` content 数组；`extract` 抽取为紧随该轮 tool 结果的合成 `user` 消息 |
 
 ---
 

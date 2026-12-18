@@ -2,16 +2,19 @@ import { LLMError } from "./errors.js";
 import { EMPTY_USAGE, transportSpec, joinUrl, mapStopReason, num, obj, str, errorEnvelope, audioFormat, imageData, videoDetailOptions, videoUrl, readNonSseJson, systemText, } from "./adapter.js";
 import { applyThinking, buildHeaders, maxTokensField, maxTokensValue, mergeBody, mergeMessageFields, mergeToolFields, resolveApiKey, samplingBody, serviceTierValue } from "./params.js";
 import { openStream, readSse, requestJson } from "./transport.js";
+const TOOL_IMAGE_PLACEHOLDER = '[Image from tool result]';
+function imageUrlPart(part) {
+    const image = imageData(part);
+    return { type: 'image_url', image_url: { url: `data:${image.mediaType};base64,${image.data}` } };
+}
 function convertContent(effective, content) {
     if (typeof content === 'string')
         return content;
     return content.map((part) => {
         if (part.type === 'text')
             return { type: 'text', text: part.text };
-        if (part.type === 'image') {
-            const image = imageData(part);
-            return { type: 'image_url', image_url: { url: `data:${image.mediaType};base64,${image.data}` } };
-        }
+        if (part.type === 'image')
+            return imageUrlPart(part);
         if (part.type === 'audio') {
             if (!('data' in part)) {
                 throw new LLMError('UNSUPPORTED_FEATURE', 'Chat Completions 音频只支持内联 data + mediaType', {
@@ -43,7 +46,24 @@ function convertMessages(effective, request) {
     if (system && effective.compat.systemPrompt !== 'field') {
         out.push({ role: 'system', content: system });
     }
+    const extractToolImages = effective.compat.toolImages === 'extract';
+    let pendingToolImages = [];
+    const flushToolImages = () => {
+        if (pendingToolImages.length === 0)
+            return;
+        const images = pendingToolImages;
+        pendingToolImages = [];
+        out.push(mergeMessageFields(effective.messageFields, {
+            role: 'user',
+            content: [
+                { type: 'text', text: TOOL_IMAGE_PLACEHOLDER },
+                ...images.map(imageUrlPart),
+            ],
+        }));
+    };
     for (const message of request.messages) {
+        if (message.role !== 'tool' && pendingToolImages.length > 0)
+            flushToolImages();
         if (message.role === 'user') {
             out.push(mergeMessageFields(effective.messageFields, { role: 'user', content: convertContent(effective, message.content) }));
         }
@@ -73,6 +93,24 @@ function convertMessages(effective, request) {
             out.push(mergeMessageFields(effective.messageFields, { role: 'system', content: convertContent(effective, message.content ?? '') }));
         }
         else {
+            if (extractToolImages && Array.isArray(message.content) &&
+                message.content.some((part) => part.type === 'image')) {
+                const texts = [];
+                for (const part of message.content) {
+                    if (part.type === 'image')
+                        pendingToolImages.push(part);
+                    else if (part.type === 'text')
+                        texts.push(part.text);
+                }
+                const text = texts.join('\n');
+                out.push(mergeMessageFields(effective.messageFields, {
+                    role: 'tool',
+                    tool_call_id: message.toolCallId,
+                    content: text.length > 0 ? text : TOOL_IMAGE_PLACEHOLDER,
+                    ...(message.isError === true ? { is_error: true } : {}),
+                }));
+                continue;
+            }
             out.push(mergeMessageFields(effective.messageFields, {
                 role: 'tool',
                 tool_call_id: message.toolCallId,
@@ -81,6 +119,7 @@ function convertMessages(effective, request) {
             }));
         }
     }
+    flushToolImages();
     return out;
 }
 function convertTools(effective, request) {

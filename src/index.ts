@@ -907,9 +907,7 @@ export function createLLM(input: LLMConfig | unknown, opts: CreateOptions = {}):
       if (message.role !== 'user' && messageHasImage) {
         const allowed =
           (message.role === 'assistant' && effective.interfaceType === 'gemini-generate-content') ||
-          (message.role === 'tool' &&
-            effective.interfaceType !== 'openai-chat-completions' &&
-            effective.interfaceType !== 'gemini-generate-content');
+          (message.role === 'tool' && effective.interfaceType !== 'gemini-generate-content');
         if (!allowed) {
           throw new LLMError('UNSUPPORTED_FEATURE', `图片输入不支持 ${message.role} 消息（${effective.interfaceType}）`, {
             provider: effective.providerId,

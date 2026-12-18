@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- 支持 `openai-chat-completions` 的 tool 结果图片输入：默认 `compat.toolImages: 'inline'` 直接发送 `image_url` 多模态 content 数组；设为 `'extract'` 时保留 tool 文本并将图片合并为紧随该轮 tool 结果的合成 `user` 消息。
+- 测试扩展至 267 个本地 mock 契约测试。
+
 ## 0.4.2 — 2026-12-17
 
 - 新增 Qwen4 preset：`qwen4-max` 与 `qwen4-35b-a3b`（1M 上下文 / 思考模式 256K、非思考 128K 输出；文本/图片/视频输入；厂商默认开启思考，支持 `enable_thinking` 开关、`reasoning_effort` low/high/xhigh 与 `reasoning_content` 回放）。

@@ -209,3 +209,111 @@ test('429 is retried with Retry-After before failing the request', async () => {
   assert.equal(calls, 2);
   await mock.close();
 });
+
+test('tool message images pass inline by default in chat completions', async (t) => {
+  const mock = await startMock(({ res }) => sendJson(res, {
+    choices: [{ message: { content: 'seen' }, finish_reason: 'stop' }],
+  }));
+  t.after(() => mock.close());
+  const config = baseConfig(mock.url);
+  config.families[0].capabilities = { tools: true, modalities: ['text', 'image'] };
+  const llm = createLLM(config);
+  const result = await llm.chat({
+    model: 'chat-1',
+    messages: [
+      { role: 'user', content: 'look' },
+      { role: 'assistant', content: 'calling', toolCalls: [{ id: 'c1', name: 'shot', input: {} }] },
+      {
+        role: 'tool',
+        toolCallId: 'c1',
+        content: [
+          { type: 'text', text: 'screenshot ready' },
+          { type: 'image', data: 'AAAA', mediaType: 'image/png' },
+        ],
+      },
+    ],
+  });
+  assert.equal(result.text, 'seen');
+  const wire = mock.captured[0].body.messages;
+  assert.equal(wire.length, 3);
+  assert.equal(wire[2].role, 'tool');
+  assert.deepEqual(wire[2].content, [
+    { type: 'text', text: 'screenshot ready' },
+    { type: 'image_url', image_url: { url: 'data:image/png;base64,AAAA' } },
+  ]);
+});
+
+test('compat.toolImages=extract moves tool images to one trailing user message', async (t) => {
+  const mock = await startMock(({ res }) => sendJson(res, {
+    choices: [{ message: { content: 'ok' }, finish_reason: 'stop' }],
+  }));
+  t.after(() => mock.close());
+  const config = baseConfig(mock.url);
+  config.providers[0].compat = { toolImages: 'extract' };
+  config.families[0].capabilities = { tools: true, modalities: ['text', 'image'] };
+  const llm = createLLM(config);
+  await llm.chat({
+    model: 'chat-1',
+    messages: [
+      { role: 'user', content: 'look' },
+      {
+        role: 'assistant',
+        content: 'calling',
+        toolCalls: [
+          { id: 'c1', name: 'shot', input: {} },
+          { id: 'c2', name: 'shot', input: {} },
+        ],
+      },
+      {
+        role: 'tool',
+        toolCallId: 'c1',
+        content: [
+          { type: 'text', text: 'first' },
+          { type: 'image', data: 'AAAA', mediaType: 'image/png' },
+        ],
+      },
+      {
+        role: 'tool',
+        toolCallId: 'c2',
+        content: [{ type: 'image', data: 'BBBB', mediaType: 'image/png' }],
+      },
+      { role: 'user', content: 'continue' },
+    ],
+  });
+  const wire = mock.captured[0].body.messages;
+  assert.deepEqual(wire.map((message) => message.role), ['user', 'assistant', 'tool', 'tool', 'user', 'user']);
+  assert.equal(wire[2].content, 'first');
+  assert.equal(wire[3].content, '[Image from tool result]');
+  assert.equal(wire[4].role, 'user');
+  assert.equal(wire[4].content[0].type, 'text');
+  assert.deepEqual(wire[4].content.slice(1), [
+    { type: 'image_url', image_url: { url: 'data:image/png;base64,AAAA' } },
+    { type: 'image_url', image_url: { url: 'data:image/png;base64,BBBB' } },
+  ]);
+  assert.equal(wire[5].content, 'continue');
+});
+
+test('compat.toolImages=extract flushes images at the end of the conversation', async (t) => {
+  const mock = await startMock(({ res }) => sendJson(res, {
+    choices: [{ message: { content: 'ok' }, finish_reason: 'stop' }],
+  }));
+  t.after(() => mock.close());
+  const config = baseConfig(mock.url);
+  config.providers[0].compat = { toolImages: 'extract' };
+  config.families[0].capabilities = { tools: true, modalities: ['text', 'image'] };
+  await createLLM(config).chat({
+    model: 'chat-1',
+    messages: [
+      { role: 'user', content: 'look' },
+      { role: 'assistant', content: 'calling', toolCalls: [{ id: 'c1', name: 'shot', input: {} }] },
+      {
+        role: 'tool',
+        toolCallId: 'c1',
+        content: [{ type: 'image', data: 'CCCC', mediaType: 'image/jpeg' }],
+      },
+    ],
+  });
+  const wire = mock.captured[0].body.messages;
+  assert.deepEqual(wire.map((message) => message.role), ['user', 'assistant', 'tool', 'user']);
+  assert.equal(wire[3].content[1].image_url.url, 'data:image/jpeg;base64,CCCC');
+});

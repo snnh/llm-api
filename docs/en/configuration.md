@@ -91,6 +91,7 @@ Configurable on `provider` / `family` / `model`:
 | `omitMaxTokens` | `boolean` | `false` | Do not send the max-output-token field |
 | `toolPairing` | `'error'` \| `'drop'` | `'error'` | Anthropic tool-pairing policy; can be overridden per request |
 | `terminalEvent` | `'required'` \| `'optional'` | `'required'` | Whether a missing stream terminal event (such as `[DONE]`) is still treated as normal completion (while keeping `truncated: true`) |
+| `toolImages` | `'inline'` \| `'extract'` | `'inline'` | Images in OpenAI Chat Completions tool messages: `inline` sends an `image_url` content array in the tool message; `extract` moves them into a synthetic `user` message after that turn's tool results |
 
 ---
 

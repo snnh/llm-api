@@ -1,1 +1,1 @@
-{"version":3,"file":"openai-chat.d.ts","sourceRoot":"","sources":["../src/openai-chat.ts"],"names":[],"mappings":"AACA,OAAO,EAeL,KAAK,OAAO,EAGb,MAAM,cAAc,CAAC;AAqUtB,eAAO,MAAM,iBAAiB,EAAE,OA0D/B,CAAC"}
+{"version":3,"file":"openai-chat.d.ts","sourceRoot":"","sources":["../src/openai-chat.ts"],"names":[],"mappings":"AACA,OAAO,EAeL,KAAK,OAAO,EAGb,MAAM,cAAc,CAAC;AA0WtB,eAAO,MAAM,iBAAiB,EAAE,OA0D/B,CAAC"}

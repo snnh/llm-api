@@ -57,6 +57,7 @@ const compat = z
     omitMaxTokens: z.boolean().optional(),
     toolPairing: z.enum(['error', 'drop']).optional(),
     terminalEvent: z.enum(['required', 'optional']).optional(),
+    toolImages: z.enum(['inline', 'extract']).optional(),
 })
     .loose();
 const retry = z
@@ -205,7 +206,7 @@ const KNOWN = {
         'thinkingStyle', 'reasoningContent', 'outputConfigEffort', 'responsesEncryptedReplay', 'persistentReasoning', 'background', 'deferLoading', 'parallelToolCalls',
     ]),
     defaults: new Set(['apply', 'temperature', 'topP', 'topK', 'maxTokens']),
-    compat: new Set(['systemPrompt', 'maxTokensField', 'omitMaxTokens', 'toolPairing', 'terminalEvent']),
+    compat: new Set(['systemPrompt', 'maxTokensField', 'omitMaxTokens', 'toolPairing', 'terminalEvent', 'toolImages']),
     retry: new Set(['maxAttempts', 'statuses', 'networkErrors']),
     auth: new Set(['header', 'scheme', 'env']),
     discover: new Set(['path', 'readPath']),
@@ -1241,6 +1242,7 @@ export class ConfigState {
             omitMaxTokens: model?.compat?.omitMaxTokens ?? family?.compat?.omitMaxTokens ?? provider.compat?.omitMaxTokens ?? false,
             toolPairing: model?.compat?.toolPairing ?? family?.compat?.toolPairing ?? provider.compat?.toolPairing ?? 'error',
             terminalEvent: model?.compat?.terminalEvent ?? family?.compat?.terminalEvent ?? provider.compat?.terminalEvent ?? 'required',
+            toolImages: model?.compat?.toolImages ?? family?.compat?.toolImages ?? provider.compat?.toolImages ?? 'inline',
         };
         const capabilities = mergeMaps(family?.capabilities, model?.capabilities);
         const defaults = mergeDefaults(family?.defaults, model?.defaults);

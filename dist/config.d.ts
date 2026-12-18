@@ -37,6 +37,7 @@ export interface EffectiveModel {
         omitMaxTokens?: boolean;
         toolPairing: 'error' | 'drop';
         terminalEvent: 'required' | 'optional';
+        toolImages: 'inline' | 'extract';
     };
     contextWindow: number;
     maxOutput: number;
