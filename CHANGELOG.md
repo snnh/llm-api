@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.3 — 2026-12-17
 
 - 支持 `openai-chat-completions` 的 tool 结果图片输入：默认 `compat.toolImages: 'inline'` 直接发送 `image_url` 多模态 content 数组；设为 `'extract'` 时保留 tool 文本并将图片合并为紧随该轮 tool 结果的合成 `user` 消息。
 - 测试扩展至 267 个本地 mock 契约测试。
