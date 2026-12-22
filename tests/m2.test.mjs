@@ -275,7 +275,23 @@ test('promptCacheOptions maps to Responses and is rejected elsewhere or with inv
       messages: [{ role: 'user', content: 'x' }],
       promptCacheOptions: { ttl: '30m' },
     }),
-    (error) => error.code === 'UNSUPPORTED_FEATURE' && /promptCacheOptions/.test(error.message),
+    (error) => error.code === 'INVALID_REQUEST' && /ttl/.test(error.message),
+  );
+  await assert.rejects(
+    () => chat.chat({
+      model: 'chat-1',
+      messages: [{ role: 'user', content: 'x' }],
+      promptCacheOptions: { mode: 'explicit' },
+    }),
+    (error) => error.code === 'INVALID_REQUEST' && /mode/.test(error.message),
+  );
+  await assert.rejects(
+    () => chat.chat({
+      model: 'chat-1',
+      messages: [{ role: 'user', content: 'x' }],
+      promptCacheOptions: { prewarm: true },
+    }),
+    (error) => error.code === 'UNSUPPORTED_FEATURE' && /prewarm/.test(error.message),
   );
   await assert.rejects(
     () => chat.chat({
@@ -287,7 +303,7 @@ test('promptCacheOptions maps to Responses and is rejected elsewhere or with inv
   );
 
   await assert.rejects(
-    () => llm.chat({ model: 'r-1', messages: [{ role: 'user', content: 'x' }], promptCacheOptions: { ttl: '1h' } }),
+    () => llm.chat({ model: 'r-1', messages: [{ role: 'user', content: 'x' }], promptCacheOptions: { ttl: '2h' } }),
     (error) => error.code === 'INVALID_REQUEST' && /ttl/.test(error.message),
   );
   await assert.rejects(

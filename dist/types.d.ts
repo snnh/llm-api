@@ -278,10 +278,10 @@ export interface Thinking {
     items?: Record<string, unknown>[];
 }
 export interface PromptCacheOptions {
-    /** Responses API only. `explicit` requires content-level cache breakpoints. */
+    /** OpenAI protocols. Chat Completions supports `implicit`; `explicit` is Responses-only and requires content-level cache breakpoints. */
     mode?: 'implicit' | 'explicit';
-    /** Responses API only: minimum cache lifetime. */
-    ttl?: '30m' | '12h';
+    /** Minimum cache lifetime: `30m`/`12h` for Responses, `5m`/`1h` for Chat Completions (and Kimi-style Responses). */
+    ttl?: '5m' | '1h' | '30m' | '12h';
     /** Responses API only: prepare the cache without generating output. */
     prewarm?: boolean;
 }
@@ -366,7 +366,7 @@ export interface ChatRequestBase {
     seed?: number;
     jsonMode?: boolean;
     cacheBreakpoints?: string[];
-    /** Responses API only: map to `prompt_cache_options`. */
+    /** OpenAI Responses / Chat Completions: map to `prompt_cache_options`. */
     promptCacheOptions?: PromptCacheOptions;
     /** Responses API only: separate cache accounting key. */
     promptCacheKey?: string;

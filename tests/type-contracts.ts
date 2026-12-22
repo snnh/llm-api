@@ -15,6 +15,13 @@ const normalRequest: ChatRequest = {
 };
 void normalRequest;
 
+const kimiCacheRequest: ChatRequest = {
+  model: 'kimi-k3.1-pro',
+  messages: [{ role: 'user', content: 'hello' }],
+  promptCacheOptions: { mode: 'implicit', ttl: '1h' },
+};
+void kimiCacheRequest;
+
 // Normal requests require messages; rawBody is the separate escape hatch.
 // @ts-expect-error normal ChatRequest without messages is invalid
 const missingMessages: ChatRequest = { model: 'provider/model' };

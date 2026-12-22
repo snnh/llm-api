@@ -93,9 +93,9 @@ wire 形状：
 - 托管续跑使用 `previous_response_id`；无状态续跑使用 `store: false`，按顺序回放 `history + output + 新输入`，并保留 encrypted reasoning、`phase` 和 timing item。
 - 任务排队时间计入 24h deadline；`wait()` 只是本地轮询，不自动取消上游任务。WebSocket `response.steer` 中途干预尚未实现。
 
-### Prompt 缓存控制（GPT-5.6+）
+### Prompt 缓存控制（OpenAI Responses / Chat Completions）
 
-通过 `promptCacheOptions`、`promptCacheKey` 与文本/音频块级 `promptCacheBreakpoint` 控制缓存生命周期（`ttl` 仅接受 `'30m'` / `'12h'`；`prewarm: true` 只写缓存不生成输出）：
+通过 `promptCacheOptions` 控制缓存写入生命周期：Responses 支持 `mode: implicit | explicit`、`ttl: 30m | 12h`（Kimi 等端点另支持 `5m | 1h`）与 `prewarm: true`（只写缓存不生成输出）；Chat Completions（如 Kimi K3）支持 `mode: implicit`、`ttl: 5m | 1h`。`promptCacheKey` 与文本/音频块级 `promptCacheBreakpoint` 仅适用于 Responses：
 
 ```ts
 await llm.chat({
@@ -114,6 +114,13 @@ await llm.chat({
   ],
   promptCacheOptions: { mode: 'explicit', ttl: '30m' },
   promptCacheKey: 'tenant:42',
+});
+
+// Kimi K3：缓存写入 TTL（默认 5m，可从 5m / 1h 中选择）
+await llm.chat({
+  model: 'kimi-k3.1-pro',
+  messages: [{ role: 'system', content: '稳定前缀' }, { role: 'user', content: '问题' }],
+  promptCacheOptions: { mode: 'implicit', ttl: '1h' },
 });
 ```
 
@@ -306,7 +313,7 @@ await llm.chat({
 | 请求字段 | 适用 Wire | 说明 |
 |---|---|---|
 | `configurationUpdates` | `openai-responses` | 在最新 user 输入前插入 `configuration_update`，动态改 effort/format |
-| `promptCacheOptions` | `openai-responses` | `mode` / `ttl` / `prewarm` → `prompt_cache_options` |
+| `promptCacheOptions` | `openai-responses` / `openai-chat-completions` | Responses：`mode` / `ttl`(5m/1h/30m/12h) / `prewarm`；Chat：`mode: implicit` / `ttl`(5m/1h) → `prompt_cache_options` |
 | `promptCacheKey` | `openai-responses` | 独立缓存记账 → `prompt_cache_key` |
 | `reasoningMode` | `openai-responses` | `standard` / `pro` → `reasoning.mode`；需模型声明 |
 | `serviceTier` | `openai-responses` / `openai-chat-completions` | → `service_tier`；需模型声明，支持自定义 tier |

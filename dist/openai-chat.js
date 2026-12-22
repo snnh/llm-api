@@ -174,6 +174,15 @@ function buildBody(ctx) {
     const tier = serviceTierValue(effective, request);
     if (tier)
         core.service_tier = tier;
+    if (request.promptCacheOptions) {
+        const options = {};
+        if (request.promptCacheOptions.mode)
+            options.mode = request.promptCacheOptions.mode;
+        if (request.promptCacheOptions.ttl)
+            options.ttl = request.promptCacheOptions.ttl;
+        if (Object.keys(options).length > 0)
+            core.prompt_cache_options = options;
+    }
     if (stream && effective.includeUsage)
         core.stream_options = { include_usage: true };
     return mergeBody(effective, request, core);
@@ -182,11 +191,12 @@ function usageFrom(value) {
     const usage = obj(value);
     if (!usage)
         return undefined;
+    const details = obj(usage.prompt_tokens_details);
     return {
         inputTokens: num(usage.prompt_tokens) ?? 0,
         outputTokens: num(usage.completion_tokens) ?? 0,
-        cacheRead: num(obj(usage.prompt_tokens_details)?.cached_tokens) ?? 0,
-        cacheWrite: 0,
+        cacheRead: num(details?.cached_tokens) ?? num(usage.cached_tokens) ?? 0,
+        cacheWrite: num(details?.cache_write_tokens) ?? 0,
     };
 }
 function parseChunk(effective, data, emit, pending, state) {

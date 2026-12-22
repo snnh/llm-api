@@ -317,3 +317,54 @@ test('compat.toolImages=extract flushes images at the end of the conversation', 
   assert.deepEqual(wire.map((message) => message.role), ['user', 'assistant', 'tool', 'user']);
   assert.equal(wire[3].content[1].image_url.url, 'data:image/jpeg;base64,CCCC');
 });
+
+test('Kimi-style promptCacheOptions maps to chat prompt_cache_options and cache_write_tokens usage', async (t) => {
+  const mock = await startMock(({ res }) => sendJson(res, {
+    choices: [{ message: { content: 'ok' }, finish_reason: 'stop' }],
+    usage: {
+      prompt_tokens: 373,
+      completion_tokens: 112,
+      prompt_tokens_details: { cached_tokens: 20, cache_write_tokens: 256 },
+    },
+  }));
+  t.after(() => mock.close());
+  const llm = createLLM(baseConfig(mock.url));
+  const result = await llm.chat({
+    model: 'chat-1',
+    messages: [{ role: 'user', content: 'x' }],
+    promptCacheOptions: { mode: 'implicit', ttl: '1h' },
+  });
+  assert.deepEqual(mock.captured[0].body.prompt_cache_options, { mode: 'implicit', ttl: '1h' });
+  assert.equal(mock.captured[0].body.promptCacheOptions, undefined);
+  assert.deepEqual(result.usage, { inputTokens: 373, outputTokens: 112, cacheRead: 20, cacheWrite: 256 });
+});
+
+test('streaming chat completions exposes cache_write_tokens usage', async (t) => {
+  const mock = await startMock(({ res }) => {
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: 'ok' } }] })}\n\n`);
+    res.write(`data: ${JSON.stringify({
+      choices: [],
+      usage: {
+        prompt_tokens: 10,
+        completion_tokens: 2,
+        prompt_tokens_details: { cached_tokens: 1, cache_write_tokens: 7 },
+      },
+    })}\n\n`);
+    res.write('data: [DONE]\n\n');
+    res.end();
+  });
+  t.after(() => mock.close());
+  const config = baseConfig(mock.url);
+  config.providers[0].includeUsage = true;
+  const events = [];
+  for await (const event of createLLM(config).chatStream({
+    model: 'chat-1',
+    messages: [{ role: 'user', content: 'x' }],
+  })) {
+    events.push(event);
+  }
+  const usage = events.find((event) => event.type === 'usage');
+  assert.equal(usage.cacheRead, 1);
+  assert.equal(usage.cacheWrite, 7);
+});

@@ -11,8 +11,8 @@ test('mainstream preset loads clean and resolves every flagship', () => {
   const diagnostics = llm.validate();
   assert.deepEqual(diagnostics.filter((d) => d.severity === 'error'), []);
   assert.equal(config.providers.length, 21);
-  assert.equal(config.families?.length, 41);
-  assert.equal(config.models?.length, 32);
+  assert.equal(config.families?.length, 42);
+  assert.equal(config.models?.length, 36);
 
   const expectations = [
     ['deepseek-v4-pro', 'deepseek', 1000000, 384000],
@@ -25,8 +25,12 @@ test('mainstream preset loads clean and resolves every flagship', () => {
     ['qwen4-35b-a3b', 'qwen', 1000000, 262144],
     ['qwen3.8-max', 'qwen', 1000000, 65536],
     ['qwen3.8-flash', 'qwen', 1000000, 65536],
+    ['glm-5.4', 'zhipu', 1000000, 128000],
     ['glm-5.3', 'zhipu', 1000000, 128000],
-    ['kimi-k3', 'moonshot', 1000000, 128000],
+    ['kimi-k3.2-flash', 'moonshot', 1000000, 1048576],
+    ['kimi-k3.1-pro', 'moonshot', 1000000, 1048576],
+    ['kimi-k3.1-pro-highspeed', 'moonshot', 1000000, 1048576],
+    ['kimi-k3', 'moonshot', 1000000, 1048576],
     ['MiniMax-M3.1-Flash', 'minimax', 1000000, 128000],
     ['MiniMax-M4', 'minimax-anthropic', 1000000, 262144],
     ['MiniMax-M4-openai', 'minimax', 1000000, 262144],
@@ -71,6 +75,8 @@ test('mainstream preset loads clean and resolves every flagship', () => {
 
 test('preset declares each vendor dialect exactly once', () => {
   const llm = createLLM(loadConfig(PRESET));
+  assert.equal(llm.model('glm-5.4').capabilities.thinkingStyle, 'fixed');
+  assert.deepEqual(llm.model('glm-5.4').capabilities.modalities, ['text', 'image', 'video']);
   assert.equal(llm.model('glm-5.3').capabilities.thinkingStyle, 'fixed');
   assert.equal(llm.model('glm-5.2').capabilities.thinkingStyle, 'thinking');
   assert.equal(llm.model('qwen3.8-max').capabilities.thinkingStyle, 'enable_thinking');
@@ -83,6 +89,11 @@ test('preset declares each vendor dialect exactly once', () => {
   assert.equal(llm.model('qwen4-35b-a3b').capabilities.reasoningContent, true);
   assert.equal(llm.model('kimi-k3').capabilities.thinkingStyle, 'effort_only');
   assert.equal(llm.model('kimi-k3').capabilities.deferLoading, true);
+  assert.deepEqual(llm.model('kimi-k3').capabilities.modalities, ['text', 'image', 'video']);
+  assert.deepEqual(llm.model('kimi-k3.2-flash').capabilities.effort, ['low', 'high', 'max']);
+  assert.equal(llm.model('kimi-k3.2-flash').capabilities.reasoningContent, true);
+  assert.equal(llm.model('kimi-k3.1-pro').source, 'model');
+  assert.equal(llm.model('kimi-k3.1-pro-highspeed').provider, 'moonshot');
   assert.equal(llm.model('deepseek-v4-pro').capabilities.deferLoading, true);
   assert.equal(llm.model('deepseek-flash').capabilities.thinkingStyle, 'effort_only');
   assert.equal(llm.model('deepseek-flash').capabilities.reasoningContent, true);

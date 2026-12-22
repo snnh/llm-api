@@ -95,9 +95,9 @@ Wire shape:
 - Stored continuation uses `previous_response_id`; stateless continuation uses `store: false` and replays `history + output + new input` in order, preserving encrypted reasoning, `phase`, and timing items.
 - Queue time counts toward the 24h deadline. `wait()` is local polling and does not cancel the upstream job. WebSocket `response.steer` mid-turn steering is not implemented.
 
-### Prompt cache control (GPT-5.6+)
+### Prompt cache control (OpenAI Responses / Chat Completions)
 
-`promptCacheOptions`, `promptCacheKey`, and text/audio block-level `promptCacheBreakpoint` control cache lifetime (`ttl` accepts only `'30m'` / `'12h'`; `prewarm: true` writes the cache without generating output):
+`promptCacheOptions` controls cache-write lifetime: Responses supports `mode: implicit | explicit`, `ttl: 30m | 12h` (and `5m | 1h` for Kimi-style endpoints), and `prewarm: true` (write the cache without generating output); Chat Completions (such as Kimi K3) supports `mode: implicit` and `ttl: 5m | 1h`. `promptCacheKey` and text/audio block-level `promptCacheBreakpoint` apply to Responses only:
 
 ```ts
 await llm.chat({
@@ -116,6 +116,13 @@ await llm.chat({
   ],
   promptCacheOptions: { mode: 'explicit', ttl: '30m' },
   promptCacheKey: 'tenant:42',
+});
+
+// Kimi K3: cache-write TTL (default 5m; choose 5m or 1h)
+await llm.chat({
+  model: 'kimi-k3.1-pro',
+  messages: [{ role: 'system', content: 'Stable prefix' }, { role: 'user', content: 'Question' }],
+  promptCacheOptions: { mode: 'implicit', ttl: '1h' },
 });
 ```
 
@@ -312,7 +319,7 @@ Using a wire-specific structure on an unsupported protocol throws `UNSUPPORTED_F
 | Request field | Applicable wire | Description |
 |---|---|---|
 | `configurationUpdates` | `openai-responses` | Inserts `configuration_update` before the latest user input to change effort/format dynamically |
-| `promptCacheOptions` | `openai-responses` | `mode` / `ttl` / `prewarm` → `prompt_cache_options` |
+| `promptCacheOptions` | `openai-responses` / `openai-chat-completions` | Responses: `mode` / `ttl` (5m/1h/30m/12h) / `prewarm`; Chat: `mode: implicit` / `ttl` (5m/1h) → `prompt_cache_options` |
 | `promptCacheKey` | `openai-responses` | Independent cache accounting → `prompt_cache_key` |
 | `reasoningMode` | `openai-responses` | `standard` / `pro` → `reasoning.mode`; requires model declaration |
 | `serviceTier` | `openai-responses` / `openai-chat-completions` | → `service_tier`; requires model declaration; custom tiers allowed |

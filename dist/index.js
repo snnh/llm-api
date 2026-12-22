@@ -1375,24 +1375,48 @@ export function createLLM(input, opts = {}) {
             }
         }
         if (request.promptCacheOptions) {
-            if (effective.interfaceType !== 'openai-responses') {
-                throw new LLMError('UNSUPPORTED_FEATURE', 'promptCacheOptions 只在 openai-responses 上可用', {
+            const isResponses = effective.interfaceType === 'openai-responses';
+            const isChat = effective.interfaceType === 'openai-chat-completions';
+            if (!isResponses && !isChat) {
+                throw new LLMError('UNSUPPORTED_FEATURE', 'promptCacheOptions 只在 OpenAI 协议上可用', {
                     provider: effective.providerId,
                     model: effective.id,
                 });
             }
-            const { mode, ttl } = request.promptCacheOptions;
-            if (mode !== undefined && mode !== 'implicit' && mode !== 'explicit') {
-                throw new LLMError('INVALID_REQUEST', `promptCacheOptions.mode 不支持 ${String(mode)}`, {
-                    provider: effective.providerId,
-                    model: effective.id,
-                });
+            const { mode, ttl, prewarm } = request.promptCacheOptions;
+            if (isChat) {
+                if (mode !== undefined && mode !== 'implicit') {
+                    throw new LLMError('INVALID_REQUEST', `promptCacheOptions.mode 在 openai-chat-completions 上不支持 ${String(mode)}`, {
+                        provider: effective.providerId,
+                        model: effective.id,
+                    });
+                }
+                if (ttl !== undefined && ttl !== '5m' && ttl !== '1h') {
+                    throw new LLMError('INVALID_REQUEST', `promptCacheOptions.ttl 在 openai-chat-completions 上不支持 ${String(ttl)}`, {
+                        provider: effective.providerId,
+                        model: effective.id,
+                    });
+                }
+                if (prewarm === true) {
+                    throw new LLMError('UNSUPPORTED_FEATURE', 'promptCacheOptions.prewarm 只在 openai-responses 上可用', {
+                        provider: effective.providerId,
+                        model: effective.id,
+                    });
+                }
             }
-            if (ttl !== undefined && ttl !== '30m' && ttl !== '12h') {
-                throw new LLMError('INVALID_REQUEST', `promptCacheOptions.ttl 不支持 ${String(ttl)}`, {
-                    provider: effective.providerId,
-                    model: effective.id,
-                });
+            else {
+                if (mode !== undefined && mode !== 'implicit' && mode !== 'explicit') {
+                    throw new LLMError('INVALID_REQUEST', `promptCacheOptions.mode 不支持 ${String(mode)}`, {
+                        provider: effective.providerId,
+                        model: effective.id,
+                    });
+                }
+                if (ttl !== undefined && ttl !== '5m' && ttl !== '1h' && ttl !== '30m' && ttl !== '12h') {
+                    throw new LLMError('INVALID_REQUEST', `promptCacheOptions.ttl 不支持 ${String(ttl)}`, {
+                        provider: effective.providerId,
+                        model: effective.id,
+                    });
+                }
             }
         }
         const thinkingStyle = effective.capabilities.thinkingStyle;
@@ -1648,11 +1672,15 @@ export function createLLM(input, opts = {}) {
     function usageOf(json) {
         const root = obj(json);
         const usage = obj(root?.usage) ?? {};
+        const promptDetails = obj(usage.prompt_tokens_details);
+        const inputDetails = obj(usage.input_tokens_details);
         return {
             inputTokens: num(usage.input_tokens) ?? num(usage.prompt_tokens) ?? 0,
             outputTokens: num(usage.output_tokens) ?? num(usage.completion_tokens) ?? 0,
-            cacheRead: num(usage.cache_read_input_tokens) ?? num(obj(usage.prompt_tokens_details)?.cached_tokens) ?? 0,
-            cacheWrite: num(usage.cache_creation_input_tokens) ?? 0,
+            cacheRead: num(usage.cache_read_input_tokens) ?? num(promptDetails?.cached_tokens) ??
+                num(inputDetails?.cached_tokens) ?? num(usage.cached_tokens) ?? 0,
+            cacheWrite: num(usage.cache_creation_input_tokens) ?? num(promptDetails?.cache_write_tokens) ??
+                num(inputDetails?.cache_write_tokens) ?? 0,
         };
     }
     function changed(previous, next) {

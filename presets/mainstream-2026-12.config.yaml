@@ -1,6 +1,6 @@
-# 主流模型配置（核对日期：2026-12-17；21 端点 / 41 家族 / 32 模型）
+# 主流模型配置（核对日期：2026-12-18；21 端点 / 42 家族 / 36 模型）
 #
-# 覆盖：DeepSeek V4、Qwen4 / Qwen3.8、GLM-5.3、Kimi K3、MiniMax M4 / M3.1、ERNIE 5.5 / Light DT、腾讯混元、
+# 覆盖：DeepSeek V4.1、Qwen4 / Qwen3.8、GLM-5.4 / 5.3、Kimi K3.2 / K3.1 Pro / K3、MiniMax M4 / M3.1、ERNIE 5.5 / Light DT、腾讯混元、
 #      豆包（Ark）、StepFun、OpenAI GPT-6.3 / 6.2 / 6 / 6.1、Anthropic Claude 5.5、Google Gemini 4/3.8、
 #      DeepSeek Chat + Responses + Anthropic Messages、MiniMax Chat + Responses + Anthropic Messages、
 #      xAI Grok 4.7、Mistral Large 4，以及 OpenRouter 聚合与本地 Ollama。
@@ -271,6 +271,19 @@ families:
     capabilities: { tools: true, thinkingStyle: enable_thinking }
 
   # ---------------------------------------------------------------- GLM（走 Anthropic 协议）
+  - id: glm-5.4
+    match: ['glm-5.4']
+    provider: zhipu
+    contextWindow: 1000000
+    maxOutput: 128000
+    capabilities:
+      tools: true
+      modalities: [text, image, video]
+      thinking: [enabled]
+      effort: [low, high, max]
+      thinkingStyle: fixed     # 思考恒开；参数与 GLM-5.3 一致
+      deferLoading: true
+
   - id: glm-5.3
     match: ['glm-5.3']
     provider: zhipu
@@ -305,14 +318,16 @@ families:
       thinkingStyle: thinking
 
   # ---------------------------------------------------------------- Kimi
+  # K3 系列（k3 / k3.1 Pro / k3.1 Pro Highspeed / k3.2 Flash）：1M 上下文，始终思考，
+  # reasoning_effort low/high/max；原生图片与视频理解；回放 reasoning_content。
   - id: kimi-k3
     match: ['kimi-k3']
     provider: moonshot
     contextWindow: 1000000
-    maxOutput: 128000
+    maxOutput: 1048576
     capabilities:
       tools: true
-      modalities: [text, image]
+      modalities: [text, image, video]
       effort: [low, high, max]
       thinkingStyle: effort_only   # 始终推理，只收 reasoning_effort
       deferLoading: true           # 动态工具加载
@@ -671,8 +686,8 @@ models:
   - id: deepseek-v4.1-flash
     provider: deepseek
     family: deepseek-v4
-    upstream: deepseek-v4.1-flash
-    capabilities: { modalities: [text, image] }   # V4.1-Flash 原生视觉
+    upstream: deepseek-flash                       # API 模型名；服务端当前为 DeepSeek-V4.1-Flash-1214
+    capabilities: { modalities: [text, image] }    # V4.1-Flash 原生视觉
 
   - id: deepseek-flash
     provider: deepseek-responses
@@ -721,10 +736,30 @@ models:
     family: qwen3.8
     upstream: qwen3.8-flash
 
+  - id: glm-5.4
+    provider: zhipu
+    family: glm-5.4
+    upstream: glm-5.4
+
   - id: glm-5.3
     provider: zhipu
     family: glm-5.3
     upstream: glm-5.3
+
+  - id: kimi-k3.2-flash
+    provider: moonshot
+    family: kimi-k3
+    upstream: kimi-k3.2-flash
+
+  - id: kimi-k3.1-pro
+    provider: moonshot
+    family: kimi-k3
+    upstream: kimi-k3.1-pro
+
+  - id: kimi-k3.1-pro-highspeed
+    provider: moonshot
+    family: kimi-k3
+    upstream: kimi-k3.1-pro-highspeed
 
   - id: kimi-k3
     provider: moonshot

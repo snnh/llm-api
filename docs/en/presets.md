@@ -1,6 +1,6 @@
 # Built-in mainstream presets & dialect matrix
 
-The library ships an out-of-the-box mainstream-vendor configuration: [`presets/mainstream-2026-12.config.yaml`](../../presets/mainstream-2026-12.config.yaml) (**21 endpoints / 41 families / 32 model entries**, verified on 2026-12-17), plus a compact Chinese-vendor dialect example: [`examples/domestic.config.yaml`](../../examples/domestic.config.yaml).
+The library ships an out-of-the-box mainstream-vendor configuration: [`presets/mainstream-2026-12.config.yaml`](../../presets/mainstream-2026-12.config.yaml) (**21 endpoints / 42 families / 36 model entries**, verified on 2026-12-18), plus a compact Chinese-vendor dialect example: [`examples/domestic.config.yaml`](../../examples/domestic.config.yaml).
 
 - Back to home: [README.en.md](../../README.en.md)
 - Related guides: [Configuration](./configuration.md) · [Protocols & multimodality](./protocols-and-multimodal.md) · [API reference](./api-reference.md)
@@ -54,20 +54,20 @@ The same application code adapts to mainstream Chinese model protocol dialects t
 | DeepSeek | `openai-chat-completions` | `thinking: { type }` + `reasoning_content` | Endpoint automatic |
 | Zhipu GLM | `anthropic-messages` | `thinking: { type }` | Server automatic (no `cache_control`) |
 | Qwen / Qwen4 | `openai-chat-completions` | Top-level `enable_thinking` + `reasoning_effort` / `reasoning_content` replay | Endpoint automatic |
-| Kimi K3 / for-coding | `openai-chat-completions` | `reasoning_effort` (verbatim) / always on | Endpoint automatic |
+| Kimi K3 / K3.2 / for-coding | `openai-chat-completions` | `reasoning_effort` (verbatim) / always on | Endpoint automatic; K3 supports `promptCacheOptions` 5m/1h cache writes |
 
 ---
 
 ## Mainstream preset coverage
 
-This corresponds to [`presets/mainstream-2026-12.config.yaml`](../../presets/mainstream-2026-12.config.yaml) (21 endpoints / 41 families / 32 models, verified on 2026-12-17):
+This corresponds to [`presets/mainstream-2026-12.config.yaml`](../../presets/mainstream-2026-12.config.yaml) (21 endpoints / 42 families / 36 models, verified on 2026-12-18):
 
 | Vendor | Current models | Context / output | Protocol and dialect notes |
 |---|---|---|---|
-| **DeepSeek** | chat: `v4-pro` / `v4.1-flash`; Responses: `deepseek-flash` / `v4-pro-responses`; Anthropic: `*-anthropic` | 1M / 384K | chat: `thinking:{type}` + `reasoning_content`; Responses: `reasoning.effort` + plain-text reasoning; Anthropic: `thinking` + `output_config.effort` + trailing tool changes |
+| **DeepSeek** | chat: `v4-pro` / `v4.1-flash` (wire `deepseek-flash`); Responses: `deepseek-flash` / `v4-pro-responses`; Anthropic: `*-anthropic` | 1M / 384K | chat: `thinking:{type}` + `reasoning_content`; Responses: `reasoning.effort` + plain-text reasoning; Anthropic: `thinking` + `output_config.effort` + trailing tool changes |
 | **Qwen** | `qwen4-max` / `qwen4-35b-a3b`, `qwen3.8-max` / `qwen3.8-flash` / `qwen3.7` | 1M / 256K (Qwen4 non-thinking 128K); 1M / 64K | Qwen4 uses top-level `enable_thinking` + `reasoning_effort` (low/high/xhigh) and replays `reasoning_content`, with text/image/video input; Qwen3.8 uses top-level `enable_thinking` |
-| **Zhipu GLM** | `glm-5.3` / `5.2` / `5` | 1M / 128K | Anthropic protocol; 5.3 always thinks (`output_config.effort`); server-side automatic cache |
-| **Kimi** | `kimi-k3` / `k2.6` / `k2.7` / `for-coding` | 1M, 256K / 128K | k3 accepts only `reasoning_effort`; supports dynamic tool loading |
+| **Zhipu GLM** | `glm-5.4` / `5.3` / `5.2` / `5` | 1M / 128K | Anthropic protocol; 5.4 adds image/video input (parameters match 5.3); from 5.3 thinking is always on (`output_config.effort`); server-side automatic cache |
+| **Kimi** | `kimi-k3.2-flash` / `k3.1-pro` / `k3.1-pro-highspeed` / `k3` / `k2.6` / `k2.7` / `for-coding` | K3 series 1M / 1M; K2.x 256K / 64K | K3 series accepts only `reasoning_effort` (low/high/max), supports image/video input, `reasoning_content` replay, and `prompt_cache_options` 5m/1h cache writes |
 | **MiniMax** | `M4` (Anthropic / OpenAI / Responses), `M3.1-Flash` / `M3` / `M2` | 1M / 256K (M4 Anthropic defaults to 128K) | M4 three-wire support: Anthropic uses `thinking: adaptive` + `output_config.effort`; OpenAI uses `reasoning_effort` + `reasoning_content`; Responses uses `reasoning.effort`; all three support video input |
 | **Baidu** | `ernie-5.5-flash-preview` / `ernie-light-dt-1.0` / `4.5-vl` | 1M / 1M (64K default); 1M / 128K; 256K / 64K | `thinking:{type}` + `reasoning_effort` (5.5: low/medium/high; Light DT: low/high/max); 5.5 and Light DT are text-only; 4.5-vl supports video input |
 | **Tencent / Doubao / StepFun** | `hy3` / `hy4`, `doubao-seed-2-1*` / 2.0 LTS, `step-*` | 256K / 64K | Family prefix matching; Doubao keeps only current Seed 2.1 and 2.0 LTS |
@@ -87,5 +87,7 @@ This corresponds to [`presets/mainstream-2026-12.config.yaml`](../../presets/mai
 - **OpenAI GPT-6.3**: the preset uses Responses and supports `low` / `medium` / `high` / `xhigh` / `max`, audio input, and Fast; it does not support `pro` / `ultrafast`. Persistent reasoning (24h) is available through `llm.responses.*` with `persistentReasoning: '24h'`; video-understanding tools are still unmodeled, so use `rawBody` when needed.
 - **MiniMax M4**: the bare name `MiniMax-M4` defaults to the officially recommended Anthropic Messages wire (Bearer auth); `MiniMax-M4-openai` and `MiniMax-M4-responses` are also provided. The Anthropic wire accepts only `enabled` / `adaptive`; the OpenAI/Responses wires are `effort_only` and adjust depth with `effort` (`low`–`max`).
 - **DeepSeek**: the Responses API is stateless and does not support `configuration_update`; use request-level `effort` (`none` / `low` / `high` / `max`) instead. The Anthropic Messages wire supports trailing `role: 'system'` tool updates and per-message effort. `deepseek-flash` supports images; `deepseek-v4-pro` does not.
+- **Kimi K3 series**: always thinking and accepts only `reasoning_effort` (`low` / `high` / `max`, default `max`); it rejects the `thinking` switch. `temperature=1`, `top_p=0.95`, and similar parameters are fixed, so omit them. `promptCacheOptions: { mode: 'implicit', ttl: '5m' | '1h' }` maps to `prompt_cache_options`; `cache_write_tokens` in usage is normalized to `usage.cacheWrite`. `kimi-k3.2-flash` is the latest announced model; API availability follows the platform schedule.
+- **Zhipu GLM-5.4**: 1M context / 128K output with native image and video input; `thinking.type` supports only `enabled`, and `reasoning_effort: max` is recommended; use it through Anthropic Messages.
 - **Google Gemini**: the OpenAI-compatible endpoint does not declare audio input; use `*-native` (`google-native`) when you need native thought-signature replay, audio input, or video-quality mapping.
 - **Retired-model cleanup**: the preset no longer matches old OpenAI `gpt-5` / `o3` / `o4` prefixes, the Anthropic `claude-` catch-all, the Doubao `doubao-` catch-all, or `ernie-5.0`; GPT-5 keeps only current 5.2/5.4/5.5/5.6, Claude keeps only current 5.x and 4.6+, and Doubao keeps only Seed 2.1 and 2.0 LTS.

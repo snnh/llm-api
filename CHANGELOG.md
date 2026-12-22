@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- 适配 GLM-5.4（1M / 128K、图片/视频输入、恒开思考 + effort）以及 Kimi K3.2 Flash / K3.1 Pro / K3.1 Pro Highspeed（K3 系列 1M 上下文 / 1M 输出、图片/视频输入、`reasoning_effort` low/high/max）。
+- `openai-chat-completions` 支持 `promptCacheOptions` → `prompt_cache_options`（Kimi 缓存写入：`mode: implicit`、`ttl: 5m/1h`）；Responses 的 `ttl` 同步支持 `5m/1h`；Chat 用量解析 `prompt_tokens_details.cache_write_tokens` 到 `Usage.cacheWrite`（并兼容顶层 `cached_tokens`）。
+- 修正 preset 中 `deepseek-v4.1-flash` 的 wire 模型名为 `deepseek-flash`（服务端当前为 V4.1-Flash-1214）。
+- 测试扩展至 269 个本地 mock 契约测试。
+
 ## 0.4.3 — 2026-12-17
 
 - 支持 `openai-chat-completions` 的 tool 结果图片输入：默认 `compat.toolImages: 'inline'` 直接发送 `image_url` 多模态 content 数组；设为 `'extract'` 时保留 tool 文本并将图片合并为紧随该轮 tool 结果的合成 `user` 消息。
