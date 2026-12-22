@@ -1,6 +1,6 @@
 # Built-in mainstream presets & dialect matrix
 
-The library ships an out-of-the-box mainstream-vendor configuration: [`presets/mainstream-2026-12.config.yaml`](../../presets/mainstream-2026-12.config.yaml) (**21 endpoints / 42 families / 36 model entries**, verified on 2026-12-18), plus a compact Chinese-vendor dialect example: [`examples/domestic.config.yaml`](../../examples/domestic.config.yaml).
+The library ships an out-of-the-box mainstream-vendor configuration: [`presets/mainstream-2026-12.config.yaml`](../../presets/mainstream-2026-12.config.yaml) (**21 endpoints / 42 families / 36 model entries**, verified on 2026-12-22), plus a compact Chinese-vendor dialect example: [`examples/domestic.config.yaml`](../../examples/domestic.config.yaml).
 
 - Back to home: [README.en.md](../../README.en.md)
 - Related guides: [Configuration](./configuration.md) · [Protocols & multimodality](./protocols-and-multimodal.md) · [API reference](./api-reference.md)
@@ -60,7 +60,7 @@ The same application code adapts to mainstream Chinese model protocol dialects t
 
 ## Mainstream preset coverage
 
-This corresponds to [`presets/mainstream-2026-12.config.yaml`](../../presets/mainstream-2026-12.config.yaml) (21 endpoints / 42 families / 36 models, verified on 2026-12-18):
+This corresponds to [`presets/mainstream-2026-12.config.yaml`](../../presets/mainstream-2026-12.config.yaml) (21 endpoints / 42 families / 36 models, verified on 2026-12-22):
 
 | Vendor | Current models | Context / output | Protocol and dialect notes |
 |---|---|---|---|

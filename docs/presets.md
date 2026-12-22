@@ -2,7 +2,7 @@
 
 [简体中文](./presets.md) | [English](./en/presets.md)
 
-本库提供开箱即用的主流厂商配置 [`presets/mainstream-2026-12.config.yaml`](../presets/mainstream-2026-12.config.yaml)（**21 个端点 / 42 个家族 / 36 个模型条目**，2026-12-18 核对），以及国内模型方言精简示例 [`examples/domestic.config.yaml`](../examples/domestic.config.yaml)。
+本库提供开箱即用的主流厂商配置 [`presets/mainstream-2026-12.config.yaml`](../presets/mainstream-2026-12.config.yaml)（**21 个端点 / 42 个家族 / 36 个模型条目**，2026-12-22 核对），以及国内模型方言精简示例 [`examples/domestic.config.yaml`](../examples/domestic.config.yaml)。
 
 - 返回首页：[README.md](../README.md)
 - 相关文档：[配置指南](./configuration.md) · [协议与多模态](./protocols-and-multimodal.md) · [API 参考](./api-reference.md)
@@ -62,7 +62,7 @@ const result = await llm.chat({
 
 ## 主流 Preset 覆盖总览
 
-以下对应 [`presets/mainstream-2026-12.config.yaml`](../presets/mainstream-2026-12.config.yaml)（21 端点 / 42 家族 / 36 模型，2026-12-18 核对）：
+以下对应 [`presets/mainstream-2026-12.config.yaml`](../presets/mainstream-2026-12.config.yaml)（21 端点 / 42 家族 / 36 模型，2026-12-22 核对）：
 
 | 厂商 | 当前型号 | 上下文 / 输出 | 协议与方言要点 |
 |---|---|---|---|

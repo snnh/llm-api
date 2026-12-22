@@ -139,7 +139,7 @@ try {
 
 ### 4. Use the built-in mainstream preset
 
-The shipped [`presets/mainstream-2026-12.config.yaml`](./presets/mainstream-2026-12.config.yaml) works out of the box and contains **21 endpoints, 42 families, and 36 model entries** (verified on 2026-12-18):
+The shipped [`presets/mainstream-2026-12.config.yaml`](./presets/mainstream-2026-12.config.yaml) works out of the box and contains **21 endpoints, 42 families, and 36 model entries** (verified on 2026-12-22):
 
 ```ts
 import { fileURLToPath } from 'node:url';

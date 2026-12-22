@@ -139,7 +139,7 @@ try {
 
 ### 4. 直接使用内置主流 Preset
 
-内置 [`presets/mainstream-2026-12.config.yaml`](./presets/mainstream-2026-12.config.yaml) 开箱即用，包含 **21 个端点、42 个家族、36 个模型条目**（2026-12-18 核对）：
+内置 [`presets/mainstream-2026-12.config.yaml`](./presets/mainstream-2026-12.config.yaml) 开箱即用，包含 **21 个端点、42 个家族、36 个模型条目**（2026-12-22 核对）：
 
 ```ts
 import { fileURLToPath } from 'node:url';
