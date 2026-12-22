@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.4 — 2026-12-22
 
 - 适配 GLM-5.4（1M / 128K、图片/视频输入、恒开思考 + effort）以及 Kimi K3.2 Flash / K3.1 Pro / K3.1 Pro Highspeed（K3 系列 1M 上下文 / 1M 输出、图片/视频输入、`reasoning_effort` low/high/max）。
 - `openai-chat-completions` 支持 `promptCacheOptions` → `prompt_cache_options`（Kimi 缓存写入：`mode: implicit`、`ttl: 5m/1h`）；Responses 的 `ttl` 同步支持 `5m/1h`；Chat 用量解析 `prompt_tokens_details.cache_write_tokens` 到 `Usage.cacheWrite`（并兼容顶层 `cached_tokens`）。
