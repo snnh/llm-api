@@ -3,8 +3,9 @@ import { createRequire } from 'node:module';
 import { chmodSync, existsSync, lstatSync, readFileSync, readlinkSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, resolve } from 'node:path';
 import { z } from 'zod';
-import { LLMError } from './errors.ts';
+import { LLMError, isErrorCode } from './errors.ts';
 import { PROTECTED_BODY_KEYS, fieldMappingError, isToolCoreKey, isUnsafeObjectKey } from './params.ts';
+import { isValidPathExpression } from './paths.ts';
 
 const PROTECTED_BODY_KEY_SET = new Set(PROTECTED_BODY_KEYS);
 import { DEFAULT_MAX_EVENT_BYTES, DEFAULT_MAX_RESPONSE_BYTES } from './transport.ts';
@@ -34,6 +35,8 @@ const interfaceType = z.enum([
   'anthropic-messages',
   'openai-responses',
   'gemini-generate-content',
+  'systemone',
+  'openai-decisions',
 ]);
 const caching = z.enum(['explicit', 'auto', 'none']);
 const thinkingStyle = z.enum(['thinking', 'enable_thinking', 'effort_only', 'fixed', 'extended', 'adaptive']);
@@ -82,6 +85,7 @@ const compat = z
     toolPairing: z.enum(['error', 'drop']).optional(),
     terminalEvent: z.enum(['required', 'optional']).optional(),
     toolImages: z.enum(['inline', 'extract']).optional(),
+    toolErrorField: z.boolean().optional(),
   })
   .loose();
 
@@ -134,7 +138,7 @@ const provider = z
     embed: endpointMapping.optional(),
     rerank: endpointMapping.optional(),
     image: endpointMapping.optional(),
-    errors: z.record(z.string(), z.string()).optional(),
+    errors: z.record(z.string().regex(/^\d{3}$/, 'HTTP 状态码必须是三位数字'), z.string().refine(isErrorCode, '未知 ErrorCode')).optional(),
     compat: compat.optional(),
   })
   .loose();
@@ -329,7 +333,12 @@ export function parseConfig(input: unknown, opts: CreateOptions = {}): ParsedCon
 
 export function loadConfig(path: string, opts: CreateOptions = {}): LLMConfig {
   if (!existsSync(path)) throw new LLMError('INVALID_CONFIG', `配置文件不存在：${path}`);
-  const text = readFileSync(path, 'utf8');
+  let text: string;
+  try {
+    text = readFileSync(path, 'utf8');
+  } catch (cause) {
+    throw new LLMError('INVALID_CONFIG', `读取配置文件失败：${path}`, { cause });
+  }
   const ext = path.toLowerCase().endsWith('.yaml') || path.toLowerCase().endsWith('.yml') ? 'yaml' : 'json';
   let raw: unknown;
   if (ext === 'yaml') {
@@ -376,19 +385,23 @@ function resolveSaveTarget(path: string): string {
 }
 
 export function saveConfigFile(path: string, raw: LLMConfig): void {
-  const target = resolveSaveTarget(path);
-  const ext = target.toLowerCase();
-  const yaml = ext.endsWith('.yaml') || ext.endsWith('.yml');
-  const text = yaml ? yamlPatch(target, raw) ?? yamlStringify(raw) : `${JSON.stringify(raw, null, 2)}\n`;
-  const mode = existsSync(target) ? statSync(target).mode & 0o777 : 0o600;
-  const tmp = `${target}.${process.pid}.${randomUUID()}.tmp`;
+  let tmp: string | undefined;
   try {
+    const target = resolveSaveTarget(path);
+    const ext = target.toLowerCase();
+    const yaml = ext.endsWith('.yaml') || ext.endsWith('.yml');
+    const text = yaml ? yamlPatch(target, raw) ?? yamlStringify(raw) : `${JSON.stringify(raw, null, 2)}\n`;
+    const mode = existsSync(target) ? statSync(target).mode & 0o777 : 0o600;
+    tmp = `${target}.${process.pid}.${randomUUID()}.tmp`;
     writeFileSync(tmp, text, { encoding: 'utf8', mode });
     chmodSync(tmp, mode);
     renameSync(tmp, target);
   } catch (cause) {
-    try { unlinkSync(tmp); } catch { /* best-effort cleanup */ }
-    throw cause;
+    if (tmp) {
+      try { unlinkSync(tmp); } catch { /* best-effort cleanup */ }
+    }
+    if (cause instanceof LLMError) throw cause;
+    throw new LLMError('INVALID_CONFIG', `保存配置失败：${path}`, { cause });
   }
 }
 
@@ -547,7 +560,7 @@ export interface EffectiveModel {
   toolFields: Record<string, unknown>;
   messageFields: Record<string, unknown>;
   fieldMap: Record<string, string>;
-  compat: { systemPrompt: 'field' | 'message'; maxTokensField?: string; omitMaxTokens?: boolean; toolPairing: 'error' | 'drop'; terminalEvent: 'required' | 'optional'; toolImages: 'inline' | 'extract' };
+  compat: { systemPrompt: 'field' | 'message'; maxTokensField?: string; omitMaxTokens?: boolean; toolPairing: 'error' | 'drop'; terminalEvent: 'required' | 'optional'; toolImages: 'inline' | 'extract'; toolErrorField: boolean };
   contextWindow: number;
   maxOutput: number;
   defaults: Required<Pick<import('./types.ts').Defaults, 'temperature' | 'topP' | 'topK' | 'maxTokens'>> & import('./types.ts').Defaults;
@@ -570,11 +583,33 @@ export interface EffectiveModel {
   diagnostics: Diagnostic[];
 }
 
+function cloneEffective(effective: EffectiveModel): EffectiveModel {
+  return {
+    ...effective,
+    headers: { ...effective.headers },
+    auth: { ...effective.auth },
+    ...(effective.query ? { query: { ...effective.query } } : {}),
+    extraBody: { ...effective.extraBody },
+    toolFields: { ...effective.toolFields },
+    messageFields: { ...effective.messageFields },
+    fieldMap: { ...effective.fieldMap },
+    compat: { ...effective.compat },
+    ...(effective.discover ? { discover: { ...effective.discover } } : {}),
+    errors: { ...effective.errors },
+    defaults: { ...effective.defaults },
+    capabilities: { ...effective.capabilities },
+    retry: { ...effective.retry, statuses: [...effective.retry.statuses] },
+    diagnostics: [...effective.diagnostics],
+  };
+}
+
 const DEFAULT_BASE_URL: Record<InterfaceType, string> = {
   'openai-chat-completions': 'https://api.openai.com/v1',
   'anthropic-messages': 'https://api.anthropic.com/v1',
   'openai-responses': 'https://api.openai.com/v1',
   'gemini-generate-content': 'https://generativelanguage.googleapis.com/v1beta',
+  'systemone': 'https://api.typesafe.ai/v1',
+  'openai-decisions': 'https://api.openai.com/v1',
 };
 
 const DEFAULT_AUTH: Record<InterfaceType, { header: string; scheme: string }> = {
@@ -582,6 +617,8 @@ const DEFAULT_AUTH: Record<InterfaceType, { header: string; scheme: string }> = 
   'anthropic-messages': { header: 'x-api-key', scheme: '' },
   'openai-responses': { header: 'authorization', scheme: 'Bearer' },
   'gemini-generate-content': { header: 'x-goog-api-key', scheme: '' },
+  'systemone': { header: 'authorization', scheme: 'Bearer' },
+  'openai-decisions': { header: 'authorization', scheme: 'Bearer' },
 };
 
 function mergeMaps<T extends object>(...sources: (T | undefined)[]): T {
@@ -605,7 +642,12 @@ const regexCache = new Map<string, RegExp | null>();
 const REGEX_CACHE_LIMIT = 256;
 
 function regexFor(pattern: string): RegExp | null {
-  if (regexCache.has(pattern)) return regexCache.get(pattern)!;
+  if (regexCache.has(pattern)) {
+    const cached = regexCache.get(pattern)!;
+    regexCache.delete(pattern);
+    regexCache.set(pattern, cached);
+    return cached;
+  }
   let regex: RegExp | null = null;
   try {
     regex = new RegExp(pattern);
@@ -712,6 +754,8 @@ export class ConfigState {
   private readonly modelIndexById = new Map<string, number>();
   private readonly providerIdsByLength: string[];
   private readonly familyMatchCache = new Map<string, { family?: FamilyConfig; ambiguous: FamilyConfig[] }>();
+  private readonly resolveCache = new Map<string, EffectiveModel>();
+  private readonly providerEffectiveCache = new Map<string, EffectiveModel>();
   private singleProviderCache: ProviderConfig | null | undefined;
 
   constructor(raw: LLMConfig, opts: CreateOptions = {}) {
@@ -787,6 +831,8 @@ export class ConfigState {
             // Endpoint mappings are only used by discover/embed/rerank/image;
             // keep chat usable while surfacing the malformed endpoint setting.
             out.push({ path: `providers[${i}].${key}.${field}`, code: 'INVALID_VALUE', severity: 'warning', message: `${key}.${field} 不能为空` });
+          } else if (field === 'readPath' && value !== undefined && !isValidPathExpression(value)) {
+            out.push({ path: `providers[${i}].${key}.${field}`, code: 'INVALID_VALUE', severity: 'warning', message: `${key}.${field} 不是合法的路径表达式` });
           }
         }
       }
@@ -1009,6 +1055,8 @@ export class ConfigState {
 
   /** Provider-level effective config for endpoint discovery, independent of any model entry. */
   providerEffective(providerId: string): EffectiveModel {
+    const cached = this.providerEffectiveCache.get(providerId);
+    if (cached) return cached;
     const provider = this.providerById.get(providerId);
     if (!provider) throw new LLMError('INVALID_CONFIG', `provider 不存在：${providerId}`);
     const diagnostics: Diagnostic[] = [];
@@ -1025,6 +1073,11 @@ export class ConfigState {
     }
     const effective = this.buildEffective(provider.id, undefined, family, provider, diagnostics);
     if (effective.diagnostics.some((diagnostic) => diagnostic.severity === 'error')) effective.state = 'error';
+    if (this.providerEffectiveCache.size >= 256) {
+      const oldest = this.providerEffectiveCache.keys().next().value;
+      if (oldest !== undefined) this.providerEffectiveCache.delete(oldest);
+    }
+    this.providerEffectiveCache.set(providerId, effective);
     return effective;
   }
 
@@ -1062,7 +1115,7 @@ export class ConfigState {
   resolveDiscovered(providerId: string, candidate: ModelCandidate): EffectiveModel {
     const provider = this.providerById.get(providerId);
     if (!provider) throw new LLMError('INVALID_CONFIG', `provider 不存在：${providerId}`);
-    const effective = this.providerEffective(providerId);
+    const effective = cloneEffective(this.providerEffective(providerId));
     effective.id = candidate.id;
     effective.upstream = candidate.id;
     if (candidate.contextWindow !== undefined &&
@@ -1087,6 +1140,19 @@ export class ConfigState {
   }
 
   resolve(idOrAddress: string, providerHint?: string): EffectiveModel {
+    const key = `${providerHint ?? ''}\u0000${idOrAddress}`;
+    const cached = this.resolveCache.get(key);
+    if (cached) return cached;
+    const effective = this.resolveUncached(idOrAddress, providerHint);
+    if (this.resolveCache.size >= 512) {
+      const oldest = this.resolveCache.keys().next().value;
+      if (oldest !== undefined) this.resolveCache.delete(oldest);
+    }
+    this.resolveCache.set(key, effective);
+    return effective;
+  }
+
+  private resolveUncached(idOrAddress: string, providerHint?: string): EffectiveModel {
     // An exact declared id/alias wins over provider/model address parsing. This
     // keeps OpenRouter-style ids containing `/` addressable without a hint.
     const exact = this.declaredFor(idOrAddress, providerHint);
@@ -1326,6 +1392,7 @@ export class ConfigState {
       toolPairing: model?.compat?.toolPairing ?? family?.compat?.toolPairing ?? provider.compat?.toolPairing ?? 'error',
       terminalEvent: model?.compat?.terminalEvent ?? family?.compat?.terminalEvent ?? provider.compat?.terminalEvent ?? 'required',
       toolImages: model?.compat?.toolImages ?? family?.compat?.toolImages ?? provider.compat?.toolImages ?? 'inline',
+      toolErrorField: model?.compat?.toolErrorField ?? family?.compat?.toolErrorField ?? provider.compat?.toolErrorField ?? false,
     } as EffectiveModel['compat'];
     const capabilities = mergeMaps<Capabilities>(family?.capabilities, model?.capabilities);
     const defaults = mergeDefaults(family?.defaults, model?.defaults);
@@ -1546,7 +1613,7 @@ export function toView(effective: EffectiveModel): ModelView {
 /* --------------------------------------------------------------- redaction */
 
 function maskSecret(value: string): string {
-  return value.length <= 12 ? '••••••' : `${value.slice(0, 3)}…${value.slice(-2)}`;
+  return value.length === 0 ? '' : '••••••';
 }
 
 function isSecretKey(key: string): boolean {

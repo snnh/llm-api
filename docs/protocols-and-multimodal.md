@@ -2,7 +2,7 @@
 
 [简体中文](./protocols-and-multimodal.md) | [English](./en/protocols-and-multimodal.md)
 
-本库内置四类原生协议适配器，不引入任何厂商 SDK，所有协议细节封装在对应适配器中。
+本库内置四类对话 wire 与两类决策 wire，不引入任何厂商 SDK，所有协议细节封装在对应适配器/决策模块中。
 
 - 返回首页：[README.md](../README.md)
 - 相关文档：[配置指南](./configuration.md) · [API 参考](./api-reference.md) · [内置 Preset](./presets.md)
@@ -15,6 +15,8 @@
 - [OpenAI Responses](#openai-responsesopenai-responses)
 - [Anthropic Messages](#anthropic-messagesanthropic-messages)
 - [Google Gemini 原生协议](#google-gemini-原生协议gemini-generate-content)
+- [决策模型：System One](#决策模型system-one)
+- [决策模型：OpenAI Decisions](#决策模型openai-decisions)
 - [多模态输入：音频](#多模态输入音频)
 - [多模态输入：视频与图片](#多模态输入视频与图片)
 - [请求字段归属矩阵](#请求字段归属矩阵)
@@ -222,6 +224,31 @@ await llm.chat({
 - **生成与思考参数**：`maxTokens` → `maxOutputTokens`；`topP` / `topK` / `stop` / `seed` / `jsonMode` → 对应 `generationConfig` 字段。`thinkingStyle` 为 `thinking` / `extended` / `fixed` 时映射 `thinkingConfig.thinkingBudget`，为 `effort_only` / `adaptive` 时映射 `thinkingLevel`；额外字段可通过 `extraBody.generationConfig` / `extra.generationConfig` 合并。
 - **路由模板**：自定义网关可在 `provider.path` 使用 `{model}` 和 `{method}` 占位符（默认 `/models/{model}:{method}`）。
 - **已知边界**：原生端点自动缓存（不适用 `caching: explicit` / `cacheBreakpoints`）；暂不映射非文本输出 part、built-in tools（`googleSearch` / `codeExecution` / `serverWebSearch`）与 `streamFunctionCallArguments`；`candidateCount > 1` 仅取首个 candidate；完全自定义请求体请使用 `rawBody`。
+
+---
+
+## 决策模型：System One（`systemone`）
+
+非文本生成协议：一次前向返回类型化判定、概率分布与置信度；通过 `llm.decide()` 调用。兼容阿里百炼、TypeSafe Jev、Perplexity Decisions、Microsoft Foundry 与 Cloudflare Clef。
+
+- **请求路径**：`POST` 到 `provider.path ?? '/systemone'`；`provider.path` 支持 `{model}` 占位符（Cloudflare Clef 用 `/@cf/cloudflare/{model}` 展开 `upstream`）。
+- **请求体**：`{ model, state, questions }`；可选 `image` / `images` / `assets`（三者互斥）、Perplexity 的 `mode: 'web_grounding'` 与 `max_staleness`。`model` 取 `upstream`。
+- **问题类型**：`noul`（是非概率）、`choice`（`criteria` 为选项对象）、`score`（`criteria` 为等级数组）、`locate`（Perplexity 文本定位）与 `box`（TypeSafe 实验性定位框）；`instructions` 可为字符串、对象或数组。
+- **响应**：`answers` 以问题 id 为 key；统一归一化 `noul.probability`、`choice`、`score`（含 `legend`）、`box`、`locate.spans`、`refusal`，并保留 `usage`、`request_id`、`latency_ms`、`search_results`、`fetched_results`。
+- **鉴权与头**：默认 `Authorization: Bearer`；Microsoft Foundry 用 `auth: { header: api-key, scheme: '' }`。TypeSafe 图片/Box 需请求头 `TypeSafe-Danger-Zone-Images: true`，长上下文需 `TypeSafe-Danger-Zone-Long-Context: true`（经 `decide({ headers })` 传入）。
+- **图片输入**：阿里百炼支持 `image`（单图）、`images`（多图）与 `assets`（按引用绑定到题目）；TypeSafe 使用 `assets` + 引用字符串；请求 `image` / `images` / `assets` 原样透传，库不做内容转换。
+
+---
+
+## 决策模型：OpenAI Decisions（`openai-decisions`）
+
+- **请求路径**：`POST` 到 `provider.path ?? '/decisions'`，当前仅支持 `gpt-6-luna`（preset 以 `gpt-6-luna-decisions` 暴露，避免与 Responses 同名模型冲突）。
+- **输入映射**：`state` 字符串原样作为 `input`；对象或对象数组包装为单条 `user` 消息的 `input_json` content part；OpenAI 消息数组原样透传。
+- **问题映射**：`questions` 对象按插入顺序转为带 `name` 的数组：`noul` → `predicate`、`choice.criteria` → `choices`、`score.criteria` → `levels`。`locate` / `box` 与 `noul.criteria` 在该 wire 上会明确报 `UNSUPPORTED_FEATURE`。
+- **缓存与安全字段**：支持 `promptCacheKey` → `prompt_cache_key`、`promptCacheOptions`（`mode: implicit | explicit`、`ttl: 30m`）→ `prompt_cache_options`、`safetyIdentifier` → `safety_identifier`。
+- **响应**：`answers` 数组按题序与 `name` 归一化为统一答案表；`predicate` → `noul.probability`，`choice` / `score` 的概率数组转为 map，`refusal` 保留。
+
+---
 
 ---
 

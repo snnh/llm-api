@@ -1,6 +1,6 @@
 # Protocol features & multimodal input
 
-The library ships four native protocol adapters, with no vendor SDKs; all protocol details are encapsulated in the corresponding adapter.
+The library ships four chat wires and two decision wires with no vendor SDKs; all protocol details live in the corresponding adapter or decision module.
 
 - Back to home: [README.en.md](../../README.en.md)
 - Related guides: [Configuration](./configuration.md) · [API reference](./api-reference.md) · [Built-in presets](./presets.md)
@@ -13,6 +13,8 @@ The library ships four native protocol adapters, with no vendor SDKs; all protoc
 - [OpenAI Responses](#openai-responses)
 - [Anthropic Messages](#anthropic-messages)
 - [Google Gemini native protocol](#google-gemini-native-protocol)
+- [Decision models: System One](#decision-models-system-one)
+- [Decision models: OpenAI Decisions](#decision-models-openai-decisions)
 - [Multimodal input: audio](#multimodal-input-audio)
 - [Multimodal input: video and images](#multimodal-input-video-and-images)
 - [Request field ownership matrix](#request-field-ownership-matrix)
@@ -228,6 +230,31 @@ await llm.chat({
 - **Generation and thinking parameters**: `maxTokens` → `maxOutputTokens`; `topP` / `topK` / `stop` / `seed` / `jsonMode` → corresponding `generationConfig` fields. `thinkingStyle` values `thinking` / `extended` / `fixed` map to `thinkingConfig.thinkingBudget`; `effort_only` / `adaptive` map to `thinkingLevel`. Extra fields can be merged through `extraBody.generationConfig` / `extra.generationConfig`.
 - **Route templates**: custom gateways can use `{model}` and `{method}` placeholders in `provider.path` (default `/models/{model}:{method}`).
 - **Known boundaries**: native endpoints cache automatically (`caching: explicit` / `cacheBreakpoints` do not apply); non-text output parts, built-in tools (`googleSearch` / `codeExecution` / `serverWebSearch`), and `streamFunctionCallArguments` are not mapped yet; `candidateCount > 1` uses only the first candidate; use `rawBody` for a fully custom request body.
+
+---
+
+## Decision models: System One
+
+A non-generative protocol: one forward pass returns typed decisions, probability distributions, and confidence values; call it through `llm.decide()`. Compatible hosts include Alibaba Model Studio, TypeSafe Jev, Perplexity Decisions, Microsoft Foundry, and Cloudflare Clef.
+
+- **Request path**: `POST` to `provider.path ?? '/systemone'`; `provider.path` supports the `{model}` placeholder (Cloudflare Clef uses `/@cf/cloudflare/{model}` expanded from `upstream`).
+- **Request body**: `{ model, state, questions }`, plus optional `image` / `images` / `assets` (at most one of the three) and Perplexity's `mode: 'web_grounding'` / `max_staleness`. `model` comes from `upstream`.
+- **Question types**: `noul` (yes/no probability), `choice` (`criteria` option map), `score` (`criteria` ordered level array), `locate` (Perplexity text spans), and `box` (TypeSafe experimental coordinates); `instructions` may be a string, object, or array.
+- **Response**: `answers` is keyed by question id and normalized to `noul.probability`, `choice`, `score` (including `legend`), `box`, `locate.spans`, and `refusal`; `usage`, `request_id`, `latency_ms`, `search_results`, and `fetched_results` are preserved.
+- **Auth and headers**: `Authorization: Bearer` by default; Microsoft Foundry uses `auth: { header: api-key, scheme: '' }`. TypeSafe images/Box require `TypeSafe-Danger-Zone-Images: true`, and long context requires `TypeSafe-Danger-Zone-Long-Context: true` (pass via `decide({ headers })`).
+- **Image input**: Alibaba supports `image` (one), `images` (many), and `assets` (bound to questions by reference); TypeSafe uses `assets` plus reference strings. Request `image` / `images` / `assets` are passed through verbatim without content conversion.
+
+---
+
+## Decision models: OpenAI Decisions
+
+- **Request path**: `POST` to `provider.path ?? '/decisions'`; currently only `gpt-6-luna` is supported (the preset exposes `gpt-6-luna-decisions` to avoid colliding with the Responses model).
+- **Input mapping**: a string `state` becomes `input` verbatim; objects or arrays of objects are wrapped as one `user` message with an `input_json` content part; arrays of OpenAI messages pass through.
+- **Question mapping**: the `questions` object becomes a named array in insertion order: `noul` → `predicate`, `choice.criteria` → `choices`, `score.criteria` → `levels`. `locate` / `box` and `noul.criteria` explicitly raise `UNSUPPORTED_FEATURE` on this wire.
+- **Cache and safety fields**: `promptCacheKey` → `prompt_cache_key`, `promptCacheOptions` (`mode: implicit | explicit`, `ttl: 30m`) → `prompt_cache_options`, and `safetyIdentifier` → `safety_identifier`.
+- **Response**: the `answers` array is normalized by question order and `name` into the shared answer map; `predicate` → `noul.probability`, `choice` / `score` probability arrays become maps, and `refusal` answers are preserved.
+
+---
 
 ---
 

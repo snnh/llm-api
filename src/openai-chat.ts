@@ -30,6 +30,7 @@ interface PendingTool {
 
 type ImageContentPart = Extract<ContentPart, { type: 'image' }>;
 const TOOL_IMAGE_PLACEHOLDER = '[Image from tool result]';
+const TOOL_ERROR_PREFIX = '[tool error] ';
 
 function imageUrlPart(part: ImageContentPart): Record<string, unknown> {
   const image = imageData(part);
@@ -74,6 +75,10 @@ function convertMessages(effective: AdapterContext['effective'], request: Normal
     out.push({ role: 'system', content: system });
   }
   const extractToolImages = effective.compat.toolImages === 'extract';
+  const inlineToolError = (message: { isError?: boolean }): boolean =>
+    message.isError === true && effective.compat.toolErrorField !== true;
+  const withToolErrorField = (message: { isError?: boolean }): boolean =>
+    message.isError === true && effective.compat.toolErrorField === true;
   let pendingToolImages: ImageContentPart[] = [];
   const flushToolImages = (): void => {
     if (pendingToolImages.length === 0) return;
@@ -122,19 +127,32 @@ function convertMessages(effective: AdapterContext['effective'], request: Normal
           else if (part.type === 'text') texts.push(part.text);
         }
         const text = texts.join('\n');
+        const content = inlineToolError(message)
+          ? (text.length > 0 ? `${TOOL_ERROR_PREFIX}${text}` : '[tool error]')
+          : (text.length > 0 ? text : TOOL_IMAGE_PLACEHOLDER);
         out.push(mergeMessageFields(effective.messageFields, {
           role: 'tool',
           tool_call_id: message.toolCallId,
-          content: text.length > 0 ? text : TOOL_IMAGE_PLACEHOLDER,
-          ...(message.isError === true ? { is_error: true } : {}),
+          content,
+          ...(withToolErrorField(message) ? { is_error: true } : {}),
         }));
         continue;
+      }
+      let content: unknown = typeof message.content === 'string'
+        ? message.content
+        : convertContent(effective, message.content);
+      if (inlineToolError(message)) {
+        if (typeof content === 'string') {
+          content = content.length > 0 ? `${TOOL_ERROR_PREFIX}${content}` : '[tool error]';
+        } else if (Array.isArray(content)) {
+          content = [{ type: 'text', text: '[tool error]' }, ...content];
+        }
       }
       out.push(mergeMessageFields(effective.messageFields, {
         role: 'tool',
         tool_call_id: message.toolCallId,
-        content: typeof message.content === 'string' ? message.content : convertContent(effective, message.content),
-        ...(message.isError === true ? { is_error: true } : {}),
+        content,
+        ...(withToolErrorField(message) ? { is_error: true } : {}),
       }));
     }
   }

@@ -77,3 +77,29 @@ test('glm deferLoading marks tools; cacheBreakpoints are rejected outside explic
     (error) => error.code === 'UNSUPPORTED_FEATURE',
   );
 });
+
+test('glm-5.4 / 5.3 are always-on thinking; only older GLM models can disable it', async (t) => {
+  const mock = await startMock(({ res, req }) => {
+    if (req.url.endsWith('/messages')) {
+      sendJson(res, { content: [{ type: 'text', text: 'ok' }], stop_reason: 'end_turn', usage: { input_tokens: 1, output_tokens: 1 } });
+      return;
+    }
+    sendJson(res, { choices: [{ message: { content: 'ok' }, finish_reason: 'stop' }] });
+  });
+  t.after(() => mock.close());
+  const llm = await domestic(mock);
+
+  await assert.rejects(
+    () => llm.chat({ model: 'glm-5.3', messages: [{ role: 'user', content: 'x' }], thinking: 'disabled' }),
+    (error) => error.code === 'UNSUPPORTED_FEATURE' && /disabled/.test(error.message),
+  );
+  await assert.rejects(
+    () => llm.chat({ model: 'glm-5.4', messages: [{ role: 'user', content: 'x' }], thinking: 'disabled' }),
+    (error) => error.code === 'UNSUPPORTED_FEATURE' && /disabled/.test(error.message),
+  );
+  await llm.chat({ model: 'glm-5.3', messages: [{ role: 'user', content: 'x' }], effort: 'max' });
+  assert.deepEqual(mock.captured.at(-1).body.thinking, { type: 'enabled' });
+  assert.deepEqual(mock.captured.at(-1).body.output_config, { effort: 'max' });
+  await llm.chat({ model: 'glm-5.2', messages: [{ role: 'user', content: 'x' }], thinking: 'disabled' });
+  assert.deepEqual(mock.captured.at(-1).body.thinking, { type: 'disabled' });
+});

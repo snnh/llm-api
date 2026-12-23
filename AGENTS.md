@@ -12,17 +12,19 @@
 JSON/YAML 配置
   -> ConfigState / EffectiveModel（解析优先级 model > family > provider）
   -> validateRequest（能力/位置/wire 结构校验）
-  -> adapterFor（四类协议之一）
+  -> adapterFor / llm.decide()（四类对话 wire + 两类决策 wire）
   -> transport（fetch、超时、取消、有限重试、SSE）
-  -> ChatResult / ResponsesResponse / 统一事件流
+  -> ChatResult / ResponsesResponse / DecisionResult / 统一事件流
 ```
 
-四类 wire：
+六类 wire：
 
 - `openai-chat-completions`
 - `anthropic-messages`
 - `openai-responses`
 - `gemini-generate-content`
+- `systemone`（决策模型；`llm.decide()`）
+- `openai-decisions`（决策模型；`llm.decide()`）
 
 公开入口是 `createLLM()`，同时导出配置加载/校验/保存、`ConfigState`、错误类型和公共类型。
 
@@ -39,7 +41,7 @@ JSON/YAML 配置
 pnpm install
 pnpm build       # tsc -p tsconfig.build.json -> dist/
 pnpm typecheck   # tsc --noEmit
-pnpm test        # 先 build，再 node --test tests/*.test.mjs（当前 269 个测试）
+pnpm test        # 先 build，再 node --test tests/*.test.mjs（当前 292 个测试）
 node --test tests/dialects.test.mjs   # 单个测试文件；需已有最新 dist
 pnpm example     # examples/basic.mjs
 pnpm web         # examples/web/server.mjs，默认 http://127.0.0.1:8788
@@ -48,7 +50,7 @@ pnpm verify:registry # 发布后核对 npm version / latest / deprecated
 
 说明：
 
-- 有基础 CI（`typecheck` / `test` / `npm pack --dry-run`）；没有 lint、formatter 脚本，提交前至少运行 `pnpm typecheck` 和 `pnpm test`。
+- 有基础 CI（`typecheck` / `test` / `build` + `git diff --exit-code -- dist` / `npm pack --dry-run`）；没有 lint、formatter 脚本，提交前至少运行 `pnpm typecheck` 和 `pnpm test`，并确认 `dist/` 与源码同步。
 - 测试和示例都导入 `dist/index.js`，不是直接导入 `src/`。只跑 `node --test` 前先确认 `dist/` 已由最新源码构建。
 - Node 24 专属（`node:fs`、`fetch`），不做浏览器/同构构建。
 
@@ -63,13 +65,14 @@ pnpm verify:registry # 发布后核对 npm version / latest / deprecated
 | `src/anthropic.ts` | Anthropic Messages 适配器（含尾部 system 更新、thinking 回放） |
 | `src/responses.ts` | OpenAI Responses 适配器（含 reasoning、配置更新、缓存、异步工具、后台响应解析/续跑构造） |
 | `src/gemini.ts` | Gemini 原生 `generateContent` / `streamGenerateContent` 适配器 |
+| `src/decision.ts` | 决策模型（System One / OpenAI Decisions）请求校验、字段映射与响应归一化 |
 | `src/adapter.ts` | 适配器公共 helper（URL 拼接、多模态归一化、usage/stopReason 映射、非 SSE JSON 读取） |
 | `src/params.ts` | 认证 header、body 合并、采样参数、thinking / `reasoningMode` / `serviceTier` 字段映射 |
 | `src/transport.ts` | `fetch`、超时/取消/重试、HTTP 错误分类、SSE 读取 |
 | `src/paths.ts` | 配置路径选择辅助 |
 | `src/errors.ts` | `LLMError`、错误码与类型守卫 |
-| `presets/` | 内置主流配置（当前 `mainstream-2026-12.config.yaml`，21 端点 / 41 家族 / 32 模型） |
-| `examples/` | 基础示例与网页参考实现；网页不是库本体 |
+| `presets/` | 内置主流配置（当前 `mainstream-2026-12.config.yaml`，27 端点 / 48 家族 / 51 模型） |
+| `examples/` | 基础示例与网页参考实现；`examples/web` 只是本地样例，不是生产控制台（无鉴权、仅监听回环地址，勿暴露公网），也不是库本体 |
 | `tests/` | `node:test` 契约测试；`tests/helpers/mock.mjs` 提供本地 mock HTTP 上游；`tests/type-contracts.ts` 参与 `tsc` 编译期契约检查 |
 | `dist/` | `tsc` 构建产物，仓库跟踪并随源码提交 |
 | `README.md` / `README.en.md` / `docs/` / `docs/en/` / `CHANGELOG.md` | 中英文首页入口、对应语言的分册技术文档（配置/协议与多模态/API/Preset）、版本记录；`PLAN.md` 为本地设计记录，不提交 |
@@ -96,7 +99,7 @@ pnpm verify:registry # 发布后核对 npm version / latest / deprecated
 - 声明模型不需要 family；family 只用于继承。完全自描述的模型没有 family 时给 warning，不能把它判成 error。
 - 工具配对可用请求级 `toolPairing: 'error' | 'drop'` 覆盖配置，兼容中断回合后的宽松清理。
 - 普通 `ChatRequest` 必须带 `messages`；`rawBody` 走独立 `RawBodyChatRequest` 变体。
-- provider/family/model 的 `id` 与 `aliases` 允许汉字、字母、数字、点、下划线、短横线、冒号和斜杠；不要用空白、emoji 或超过 64 的值。
+- provider/family/model 的 `id`，以及 `models[].aliases`，允许汉字、字母、数字、点、下划线、短横线、冒号和斜杠；不要用空白、emoji 或超过 64 的值。
 - `force: true` 只跳过运行时能力声明校验；配置 schema、wire 结构校验和其它配置期诊断仍然有效。
 - “不瞎传”：`undefined` / `null` / 空数组 / 空对象不写入请求；未提供、未声明、非必需的字段不发送。
 - `effort`、`unsupportedParams` 等是提示/透传语义，库不自行做厂商档位映射。
@@ -104,6 +107,7 @@ pnpm verify:registry # 发布后核对 npm version / latest / deprecated
 ### 协议与多模态
 
 - 各 wire 的结构差异应留在对应 adapter；共享逻辑放 `params.ts` / `transport.ts` / `adapter.ts`。
+- 决策模型（`systemone` / `openai-decisions`）只走 `llm.decide()`，不参与 `chat()` / `chatStream()`；两者互相误用都明确报 `UNSUPPORTED_FEATURE`。`systemone` 的 `provider.path` 支持 `{model}` 模板展开（Cloudflare Clef）。
 - 视频块当前只允许出现在 `user` 消息；`system` / `assistant` / `tool` 中的视频会被结构性拒绝。
 - 音频块同样只允许出现在 `user` 消息；Responses 支持 `fileId` / `audio_url` / PCM（`audio/pcm` 必须带 `sampleRate`），Chat Completions 只支持内联 wav/mp3，Gemini native 支持 `inlineData` / `fileData`，Anthropic Messages 明确拒绝。
 - `serviceTier` / `reasoningMode` 是 adapter-owned 字段；`extraBody` / `extra` / 顶层未知字段不能注入或覆盖 `service_tier` / `reasoning`，需要完全自定义时使用 `rawBody`。

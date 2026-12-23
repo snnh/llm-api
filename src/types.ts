@@ -3,7 +3,9 @@ export type InterfaceType =
   | 'openai-chat-completions'
   | 'anthropic-messages'
   | 'openai-responses'
-  | 'gemini-generate-content';
+  | 'gemini-generate-content'
+  | 'systemone'
+  | 'openai-decisions';
 
 export type CachingMode = 'explicit' | 'auto' | 'none';
 export type Modality = 'text' | 'image' | 'video' | 'audio';
@@ -99,6 +101,11 @@ export interface Compat {
    * moves them into a synthetic trailing user message.
    */
   toolImages?: 'inline' | 'extract';
+  /**
+   * Send the non-standard `is_error` field on OpenAI Chat tool messages.
+   * Defaults to false; when false an error is downgraded to a text prefix.
+   */
+  toolErrorField?: boolean;
 }
 
 export interface ProviderConfig {
@@ -447,7 +454,7 @@ export interface Usage {
   cacheWrite: number;
 }
 
-export type StopReason = 'end_turn' | 'tool_use' | 'max_tokens' | 'refusal' | 'error';
+export type StopReason = 'end_turn' | 'tool_use' | 'max_tokens' | 'refusal' | 'pause_turn' | 'error';
 
 export type LLMEvent =
   | { type: 'text_delta'; text: string }
@@ -680,6 +687,8 @@ export interface ResponsesResponse {
   error?: ResponseError;
   /** Replayable input items accumulated for stateless continuation. */
   history: Record<string, unknown>[];
+  /** True when stored history exceeded the retention limit and was dropped. */
+  historyTruncated?: boolean;
   /** Continuation defaults captured when the response was created. */
   continuation?: ResponseContinuationState;
   raw: Record<string, unknown>;
@@ -752,6 +761,8 @@ export interface LLM {
   embed(request: EmbedRequest): Promise<EmbedResult>;
   rerank(request: RerankRequest): Promise<RerankResult>;
   image(request: ImageRequest): Promise<ImageResult>;
+  /** System One / OpenAI Decisions typed decision models. */
+  decide(request: DecisionRequest): Promise<DecisionResult>;
   concurrency(): Record<string, ConcurrencyStats>;
   readonly schema: unknown;
 }
@@ -801,6 +812,127 @@ export interface ImageRequest {
 export interface ImageResult {
   images: { url?: string; b64?: string; mediaType?: string }[];
   usage: Usage;
+}
+
+/* --------------------------------------------------------------- decisions */
+
+export type DecisionQuestionType = 'noul' | 'choice' | 'score' | 'locate' | 'box';
+export type DecisionState = string | Record<string, unknown> | unknown[];
+export type DecisionInstructions = string | Record<string, unknown> | unknown[];
+
+export interface DecisionNoulQuestion {
+  type: 'noul';
+  instructions?: DecisionInstructions;
+  criteria?: { true?: unknown; false?: unknown } | null;
+}
+
+export interface DecisionChoiceQuestion {
+  type: 'choice';
+  instructions?: DecisionInstructions;
+  criteria: Record<string, unknown>;
+}
+
+export interface DecisionScoreQuestion {
+  type: 'score';
+  instructions?: DecisionInstructions;
+  criteria: unknown[];
+}
+
+export interface DecisionLocateQuestion {
+  type: 'locate';
+  instructions?: DecisionInstructions;
+  criteria?: unknown;
+}
+
+export interface DecisionBoxQuestion {
+  type: 'box';
+  instructions?: DecisionInstructions;
+  criteria?: unknown;
+}
+
+export type DecisionQuestion =
+  | DecisionNoulQuestion
+  | DecisionChoiceQuestion
+  | DecisionScoreQuestion
+  | DecisionLocateQuestion
+  | DecisionBoxQuestion;
+
+export interface DecisionPromptCacheOptions {
+  mode?: 'implicit' | 'explicit';
+  ttl?: '30m';
+}
+
+export interface DecisionBox {
+  top: number;
+  bottom: number;
+  left: number;
+  right: number;
+}
+
+export interface DecisionSpan {
+  text: string;
+  start: number;
+  end: number;
+  score: number;
+  searchResult?: number;
+}
+
+export type DecisionAnswer =
+  | { type: 'noul'; probability: number }
+  | {
+      type: 'choice';
+      choice: string | boolean;
+      confidence?: number;
+      probabilities: Record<string, number>;
+    }
+  | {
+      type: 'score';
+      score: number;
+      confidence?: number;
+      probabilities: Record<string, number>;
+      legend?: Record<string, string>;
+    }
+  | { type: 'box'; box: DecisionBox; confidence?: number }
+  | { type: 'locate'; spans: DecisionSpan[] }
+  | { type: 'refusal'; name?: string | null };
+
+export interface DecisionResult {
+  model: string;
+  provider: string;
+  answers: Record<string, DecisionAnswer>;
+  usage: Usage;
+  requestId?: string;
+  latencyMs?: number;
+  searchResults?: Record<string, unknown>[];
+  fetchedResults?: Record<string, unknown>[];
+}
+
+export interface DecisionRequest {
+  /** Model id, alias, or `provider/model`. */
+  model: string;
+  provider?: string;
+  /** Input state: System One `state`, mapped to OpenAI Decisions `input`. */
+  state: DecisionState;
+  /** Named typed questions; OpenAI Decisions receives them as a named array in insertion order. */
+  questions: Record<string, DecisionQuestion>;
+  /**
+   * System One shared image inputs. Passed through for providers that support
+   * `image` / `images` / `assets`; rejected on `openai-decisions`.
+   */
+  image?: Record<string, unknown>;
+  images?: Record<string, unknown>[];
+  assets?: Record<string, Record<string, unknown>>;
+  /** Perplexity Decisions web grounding mode. */
+  mode?: 'web_grounding';
+  /** Perplexity Decisions: accepted but currently ignored by the upstream. */
+  maxStaleness?: number;
+  /** OpenAI Decisions prompt caching. */
+  promptCacheKey?: string;
+  promptCacheOptions?: DecisionPromptCacheOptions;
+  safetyIdentifier?: string;
+  headers?: Record<string, string>;
+  extra?: Record<string, unknown>;
+  signal?: AbortSignal;
 }
 
 export interface ConcurrencyStats {

@@ -11,8 +11,8 @@
 定位是替代 LiteLLM / pi-ai 的**调用层**，而不是代理网关。新增模型改配置，新增同协议厂商加一条 `provider`，应用代码零改动。
 
 - **三层配置**：`providers`（端点/协议/凭据）→ `families`（模型家族回退）→ `models`（单模型差异补丁）
-- **四类原生 Wire**：OpenAI Chat Completions、Anthropic Messages、OpenAI Responses、Google Gemini `generateContent`
-- **统一接口与多模态**：`chat()` / `chatStream()`（流式工具调用、thinking 回放、图片/音频/视频输入、usage 归一），以及可配置映射的 `embed()` / `rerank()` / `image()`
+- **六类原生 Wire**：OpenAI Chat Completions、Anthropic Messages、OpenAI Responses、Google Gemini `generateContent`，以及决策模型 `systemone` / `openai-decisions`
+- **统一接口与多模态**：`chat()` / `chatStream()`（流式工具调用、thinking 回放、图片/音频/视频输入、usage 归一），可配置映射的 `embed()` / `rerank()` / `image()`，以及类型化决策 `decide()`
 - **Responses 后台任务**：`llm.responses.create/retrieve/cancel/wait/continue`，支持 GPT-6.3 持续思考（`persistentReasoning: '24h'`）、托管/无状态续跑与 deadline 续期
 - **热更新与配置治理**：内置 `schema` / `describe` / `validate` / `apply` / `save` / `onConfigChange` / `discover` / `refresh` / `concurrency`
 - **参数克制**：未提供、未声明、非必需的字段一律不发送，绝不替上游臆造默认值
@@ -27,9 +27,9 @@
 | 文档 | 内容 |
 |---|---|
 | [配置指南与能力校验](./docs/configuration.md) | 三层配置合并与寻址、鉴权与 `compat`、全局 `defaults`、参数克制原则、`capabilities` 与 `force` |
-| [协议特性与多模态](./docs/protocols-and-multimodal.md) | 四类协议专有能力（Responses `reasoningMode` / `serviceTier` / 缓存、Anthropic 动态工具、Gemini 签名回放）、音频/视频/图片输入、请求字段归属矩阵 |
-| [API 参考](./docs/api-reference.md) | 实例化选项、对话与多轮工具调用、Responses 后台任务、13 种统一流式事件、结构化错误码与截断、动态配置/发现/并发、`embed`/`rerank`/`image`、Web 控制台 |
-| [内置 Preset 与方言矩阵](./docs/presets.md) | 主流 Preset（21 端点 / 42 家族 / 36 模型）加载方式、国内模型方言矩阵与厂商注意事项 |
+| [协议特性与多模态](./docs/protocols-and-multimodal.md) | 六类协议专有能力（Responses `reasoningMode` / `serviceTier` / 缓存、Anthropic 动态工具、Gemini 签名回放、System One / OpenAI Decisions）、音频/视频/图片输入、请求字段归属矩阵 |
+| [API 参考](./docs/api-reference.md) | 实例化选项、对话与多轮工具调用、Responses 后台任务、决策模型 `decide()`、13 种统一流式事件、结构化错误码与截断、动态配置/发现/并发、`embed`/`rerank`/`image`、Web 参考示例 |
+| [内置 Preset 与方言矩阵](./docs/presets.md) | 主流 Preset（27 端点 / 48 家族 / 51 模型）加载方式、国内模型方言矩阵与厂商注意事项 |
 
 ---
 
@@ -139,7 +139,7 @@ try {
 
 ### 4. 直接使用内置主流 Preset
 
-内置 [`presets/mainstream-2026-12.config.yaml`](./presets/mainstream-2026-12.config.yaml) 开箱即用，包含 **21 个端点、42 个家族、36 个模型条目**（2026-12-22 核对）：
+内置 [`presets/mainstream-2026-12.config.yaml`](./presets/mainstream-2026-12.config.yaml) 开箱即用，包含 **27 个端点、48 个家族、51 个模型条目**（2026-12-23 核对）：
 
 ```ts
 import { fileURLToPath } from 'node:url';
@@ -154,9 +154,25 @@ const presetPath = fileURLToPath(
 const llm = createLLM(loadConfig(presetPath));
 
 await llm.chat({
-  model: 'claude-opus-5-5',
+  model: 'claude-opus-5-6',
   messages: [{ role: 'user', content: '你好' }],
 });
+
+// 决策模型：阿里 decision-model、TypeSafe Jev、Perplexity Decider、Microsoft-Decision-1.1、
+// Cloudflare Clef、OpenAI gpt-6-luna（OpenAI Decisions）统一走 decide()
+const decision = await llm.decide({
+  model: 'jev-1.16.0',
+  state: { ticket: '订单支付后超过 24 小时仍未到账' },
+  questions: {
+    department: {
+      type: 'choice',
+      instructions: '应该由哪个团队处理？',
+      criteria: { billing: '支付、退款与账单', technical: '产品故障与集成' },
+    },
+    escalate: { type: 'noul', instructions: '是否需要立即通知值班人员？' },
+  },
+});
+console.log(decision.answers.department);
 ```
 
 ---
@@ -215,16 +231,16 @@ const next = await llm.responses.continue(done, {
 
 ## Web 参考控制台与本地开发
 
-仓库自带零构建的本地 Web 控制台（[`examples/web/server.mjs`](./examples/web/server.mjs)），支持配置编辑与脱敏写回、模型发现管理与流式对话调试（安全与事务说明见 [API 参考](./docs/api-reference.md#web-参考控制台)）：
+仓库自带零构建的本地 Web 参考示例（[`examples/web/server.mjs`](./examples/web/server.mjs)），支持配置编辑与脱敏写回、模型发现管理与流式对话调试（安全与事务说明见 [API 参考](./docs/api-reference.md#web-参考控制台)）。**它只是本地样例，不是生产控制台**：没有用户鉴权、只监听 `127.0.0.1`，请勿暴露到公网或不可信网络。
 
 ```bash
 pnpm install
 pnpm build                              # 编译 tsc -> dist（含 source map 与 declaration map）
 pnpm typecheck                          # 仅类型检查
-pnpm test                               # 运行 269 个本地 mock 契约测试（node:test）
+pnpm test                               # 运行 292 个本地 mock 契约测试（node:test）
 node --test tests/dialects.test.mjs     # 仅运行国内模型方言矩阵测试
 
-# 启动本地 Web 参考控制台（默认 http://127.0.0.1:8788）
+# 启动本地 Web 参考示例（默认 http://127.0.0.1:8788；仅样例，勿暴露公网）
 pnpm web
 
 # 运行基础流式示例

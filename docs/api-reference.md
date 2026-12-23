@@ -14,6 +14,7 @@
 - [入口与实例化选项](#入口与实例化选项)
 - [对话与工具调用](#对话与工具调用)
 - [Responses 后台任务与持续思考](#responses-后台任务与持续思考)
+- [决策模型（`decide()`）](#决策模型decide)
 - [统一流式事件（LLMEvent）](#统一流式事件llmevent)
 - [错误码与流截断](#错误码与流截断)
 - [动态配置、服务发现与并发](#动态配置服务发现与并发)
@@ -126,7 +127,7 @@ if (first.toolCalls.length > 0) {
 | `thinking` | `Thinking?` | 聚合后的思考内容（含 `text`、`signature`、`redacted`、`blocks`、`encrypted`、`item`、`items`） |
 | `toolCalls` | `ToolCall[]` | 解析后的工具调用列表（含 `id`、`name`、`input`、`itemId`、`async`、`signature`、`providerId`） |
 | `usage` | `Usage` | `{ inputTokens, outputTokens, cacheRead, cacheWrite }` |
-| `stopReason` | `'end_turn' \| 'tool_use' \| 'max_tokens' \| 'refusal' \| 'error'` | 归一化结束原因 |
+| `stopReason` | `'end_turn' \| 'tool_use' \| 'max_tokens' \| 'refusal' \| 'pause_turn' \| 'error'` | 归一化结束原因（Anthropic `pause_turn` 原样保留） |
 | `truncated` | `boolean?` | 上游流缺少终端事件时为 `true` |
 | `serviceTier` | `string?` | 上游实际执行的 service tier（OpenAI 协议） |
 | `responseId` | `string?` | Responses 上游 response id |
@@ -191,6 +192,7 @@ const job = await llm.responses.create({
 | `reasoningDeadline` | 最新 `{ id?, deadline, reason? }`；没有新 item 时沿用上一轮 |
 | `currentTime` | 最新 `current_time_reminder.current_time` |
 | `history` | 本轮可回放的 input item 历史 |
+| `historyTruncated` | 为 `true` 时表示内部保留的历史超过上限被丢弃，不能直接 `continue()` |
 | `continuation` | 续跑所需的 model/provider、tools、instructions、persistent 设置等元数据 |
 | `raw` | 上游原始响应，便于调试 |
 
@@ -220,6 +222,59 @@ await llm.responses.continue(result, {
 > `retrieve()` 会从响应 raw 重建 continuation 的 store/model/tools/instructions/reasoning 等默认值，但不会重建原始输入历史。跨进程的无状态全量回放仍需自行保留完整输入；stored 模式可直接使用 `previous_response_id`。
 
 > **边界**：`wait()` 不会自动取消上游任务；`AbortSignal` 只停止本地等待。第一版不支持 WebSocket `response.steer` 中途干预。持续思考是 beta 能力，可能增加 token 与费用。
+
+---
+
+## 决策模型（`decide()`）
+
+`systemone`（TypeSafe System One 协议；阿里百炼、TypeSafe Jev、Perplexity Decisions、Microsoft Foundry、Cloudflare Clef 等兼容端点）与 `openai-decisions`（OpenAI `/v1/decisions`，当前支持 `gpt-6-luna`）通过统一的 `llm.decide(request)` 调用，不生成文本：
+
+```ts
+const result = await llm.decide({
+  model: 'jev-1.16.0',
+  state: { ticket: '支付后 24 小时未到账' },
+  questions: {
+    department: {
+      type: 'choice',
+      instructions: '应该由哪个团队处理？',
+      criteria: { billing: '支付与退款', technical: '产品故障' },
+    },
+    escalate: { type: 'noul', instructions: '是否需要立即升级？' },
+    severity: { type: 'score', instructions: '严重程度？', criteria: ['轻微', '中等', '严重'] },
+  },
+});
+result.answers.department; // { type: 'choice', choice: 'billing', confidence?, probabilities }
+```
+
+请求映射：
+
+- `state`：System One 原样下发；OpenAI Decisions 映射为 `input`（字符串原样；对象或对象数组包装为单条 user 消息的 `input_json`；OpenAI 消息数组原样透传）。
+- `questions`：以问题 id 为 key 的对象。OpenAI Decisions 按插入顺序转为带 `name` 的数组；`noul` → `predicate`，`choice.criteria` → `choices`，`score.criteria` → `levels`；`locate` / `box` 与 `noul.criteria` 在该 wire 上明确报 `UNSUPPORTED_FEATURE`。
+- 仅 System One：`image` / `images` / `assets` 原样透传（三者互斥）；Perplexity 额外支持 `mode: 'web_grounding'` 与 `maxStaleness` → `max_staleness`。
+- 仅 OpenAI Decisions：`promptCacheKey` → `prompt_cache_key`、`promptCacheOptions`（`mode: implicit | explicit`、`ttl: 30m`）→ `prompt_cache_options`、`safetyIdentifier` → `safety_identifier`。
+- `headers` 合并到请求头（例如 `TypeSafe-Danger-Zone-Images: true`、`TypeSafe-Danger-Zone-Long-Context: true`）；`extra` 可附加厂商字段，但不能覆盖 `model` / `state` / `input` / `questions` / `image` / `images` / `assets` 等核心键。
+- 决策模型不支持 `chat()` / `chatStream()`（明确报 `UNSUPPORTED_FEATURE`）；`decide()` 也只接受决策模型协议。
+
+`DecisionResult` 字段：
+
+| 字段 | 说明 |
+|---|---|
+| `model` / `provider` | 上游回显模型名与配置端点 id |
+| `answers` | 按问题 id 归一化的答案表（见下表） |
+| `usage` | 与对话一致的 `{ inputTokens, outputTokens, cacheRead, cacheWrite }` |
+| `requestId` / `latencyMs` | 上游返回的请求 id 与服务端耗时（若有） |
+| `searchResults` / `fetchedResults` | Perplexity `web_grounding` 证据（若有） |
+
+答案类型：
+
+| `type` | 字段 |
+|---|---|
+| `noul` | `probability`（0–1；OpenAI `predicate` 的 `probability` 也归一到此） |
+| `choice` | `choice`（字符串或布尔）、`confidence?`、`probabilities`（选项 → 概率） |
+| `score` | `score`（可落在两级之间）、`confidence?`、`probabilities`（等级索引字符串 → 概率）、`legend?`（等级说明） |
+| `box` | `box: { top, bottom, left, right }`、`confidence?` |
+| `locate` | `spans: { text, start, end, score, searchResult? }[]` |
+| `refusal` | `name?`（OpenAI Decisions 拒绝回答某一题时） |
 
 ---
 
@@ -354,7 +409,7 @@ const { images } = await llm.image({
 
 ## Web 参考控制台
 
-仓库内置零构建的本地 Web 控制台（[`examples/web/server.mjs`](../examples/web/server.mjs)），包含 **配置编辑**（JSON 编辑 / 路径诊断 / 热应用 / 脱敏写回）、**模型管理**（声明列表 / 家族回退 / 端点发现加入草稿）与 **流式对话** 三个页面：
+仓库内置零构建的本地 Web 参考示例（[`examples/web/server.mjs`](../examples/web/server.mjs)），包含 **配置编辑**（JSON 编辑 / 路径诊断 / 热应用 / 脱敏写回）、**模型管理**（声明列表 / 家族回退 / 端点发现加入草稿）与 **流式对话** 三个页面。**它只是本地样例，不是生产控制台：没有用户鉴权、只监听回环地址，请勿暴露到公网或不可信网络。**
 
 ```bash
 pnpm build
@@ -368,4 +423,4 @@ node examples/web/server.mjs --config path/to/config.yaml --port 8788 --max-body
 
 - **密钥脱敏与安全还原**：页面通过 `describe()` 获取脱敏配置（含 `baseUrl` userinfo/query 及嵌套 `extraBody`）；保存时服务端按 provider id 或端点还原真实密钥，新 provider 不继承旧密钥，无法恢复的占位符直接拒绝写盘；删除 `apiKey` 视为显式清除。
 - **事务与背压**：`/api/save` 先校验并应用再原子写盘，写盘失败自动回滚内存配置；`/api/chat` 在发送响应头前校验请求体，并对 SSE 写入施加背压、在浏览器断连时自动中止上游请求。
-- **本地安全防护**：`/api/*` 仅接受 loopback Host（`127.0.0.1` / `localhost` / `[::1]`）的同源请求（防 DNS rebinding），附带 CSP 与 `X-Frame-Options: DENY` 等安全头；写接口严格校验 `application/json` 与 `{ config }`（异常返回 `415`/`400`/`413`）。
+- **本地防护（仅样例级别）**：`/api/*` 仅接受 loopback Host（`127.0.0.1` / `localhost` / `[::1]`）的同源请求（防 DNS rebinding），附带 CSP 与 `X-Frame-Options: DENY` 等安全头；写接口严格校验 `application/json` 与 `{ config }`（异常返回 `415`/`400`/`413`）。这**不是生产级鉴权**，不要在公网或共享主机上运行。

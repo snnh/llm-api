@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+// Reference-only local sample, not a production console. It has no user
+// authentication and binds to loopback; do not expose it to untrusted networks.
 import http from 'node:http';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -10,7 +12,13 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const args = process.argv.slice(2);
 const flag = (name, fallback) => {
   const index = args.indexOf(name);
-  return index >= 0 ? args[index + 1] : fallback;
+  if (index < 0) return fallback;
+  const value = args[index + 1];
+  if (value === undefined || value.startsWith('--')) {
+    console.error(`${name} 缺少参数值`);
+    process.exit(1);
+  }
+  return value;
 };
 const configPath = flag('--config', path.join(here, '../llm-api.config.yaml'));
 const port = Number(flag('--port', '8788'));
@@ -46,12 +54,24 @@ class HttpError extends Error {
   }
 }
 
-const MASK = /…|•{3,}/;
+const MASK_TOKEN = /^(?:•{4,}|.{3}…[^…]{2})$/;
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]', '::1']);
 
-function isMasked(value) {
-  return typeof value === 'string' &&
-    (MASK.test(value) || value.includes('%E2%80%A2') || value.includes('%E2%80%A6'));
+function safeDecode(value) {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
+function isMaskedValue(value) {
+  if (typeof value !== 'string') return false;
+  return MASK_TOKEN.test(value) || MASK_TOKEN.test(safeDecode(value));
+}
+
+function hasMaskMarker(value) {
+  return typeof value === 'string' && /…|•{3,}|%E2%80%A2|%E2%80%A6/i.test(value);
 }
 
 function isRecord(value) {
@@ -64,22 +84,56 @@ function baseUrlIdentity(value) {
     const url = new URL(value);
     url.username = '';
     url.password = '';
-    for (const key of [...url.searchParams.keys()]) {
-      if (/authorization|cookie|api[-_]?key|access[-_]?token|refresh[-_]?token|token|secret|password|passwd|private[-_]?key|^key$/i.test(key) ||
-          isMasked(url.searchParams.get(key))) {
-        url.searchParams.delete(key);
-      }
-    }
+    url.search = '';
+    url.hash = '';
     return url.toString();
   } catch {
     return value;
   }
 }
 
+/** Rebuild a masked baseUrl, preserving non-secret edits and rejecting endpoint changes. */
+function restoreBaseUrl(incoming, old, path) {
+  if (!hasMaskMarker(incoming)) return incoming;
+  if (typeof old !== 'string' || hasMaskMarker(old)) {
+    throw new HttpError(400, `${path} 仍是脱敏占位符，请重新填写`);
+  }
+  if (baseUrlIdentity(incoming) !== baseUrlIdentity(old)) {
+    throw new HttpError(400, `${path} 的主机或路径已变更，不能沿用旧密钥，请重新填写`);
+  }
+  try {
+    const next = new URL(incoming);
+    const prev = new URL(old);
+    let changed = false;
+    if (hasMaskMarker(next.username) || isMaskedValue(safeDecode(next.username))) {
+      next.username = prev.username;
+      changed = true;
+    }
+    if (hasMaskMarker(next.password) || isMaskedValue(safeDecode(next.password))) {
+      next.password = prev.password;
+      changed = true;
+    }
+    for (const [key, value] of [...next.searchParams.entries()]) {
+      if (!hasMaskMarker(value)) continue;
+      const stored = prev.searchParams.get(key);
+      if (stored === null || hasMaskMarker(stored)) {
+        throw new HttpError(400, `${path} 的查询参数 ${key} 无法还原，请重新填写`);
+      }
+      next.searchParams.set(key, stored);
+      changed = true;
+    }
+    if (!changed) throw new HttpError(400, `${path} 仍是脱敏占位符，请重新填写`);
+    return next.toString();
+  } catch (error) {
+    if (error instanceof HttpError) throw error;
+    throw new HttpError(400, `${path} 不是合法的 URL，无法还原脱敏占位符`);
+  }
+}
+
 function restoreMaskedTree(incoming, previous, path) {
   if (typeof incoming === 'string') {
-    if (!isMasked(incoming)) return incoming;
-    if (typeof previous === 'string' && !isMasked(previous)) return previous;
+    if (!isMaskedValue(incoming)) return incoming;
+    if (typeof previous === 'string' && !isMaskedValue(previous)) return previous;
     throw new HttpError(400, `${path} 仍是脱敏占位符，请重新填写`);
   }
   if (Array.isArray(incoming)) {
@@ -97,33 +151,13 @@ function restoreMaskedTree(incoming, previous, path) {
 }
 
 function hasMaskedTree(value) {
-  if (isMasked(value)) return true;
+  if (isMaskedValue(value)) return true;
   if (Array.isArray(value)) return value.some(hasMaskedTree);
   if (isRecord(value)) return Object.values(value).some(hasMaskedTree);
   return false;
 }
 
-function restoreUnknownFields(target, previous, known, path) {
-  for (const [key, value] of Object.entries(target)) {
-    if (known.has(key)) continue;
-    target[key] = restoreMaskedTree(value, previous?.[key], `${path}.${key}`);
-  }
-}
-
 const ROOT_KEYS = new Set(['version', 'force', 'defaults', 'providers', 'families', 'models']);
-const PROVIDER_KEYS = new Set([
-  'id', 'enabled', 'force', 'interfaceType', 'displayName', 'baseUrl', 'path', 'query', 'headers', 'auth',
-  'apiKey', 'apiKeyEnv', 'caching', 'includeUsage', 'extraBody', 'toolFields', 'messageFields', 'fieldMap',
-  'family', 'maxConcurrent', 'maxBufferedEvents', 'maxBufferedBytes', 'streamIdleTimeoutMs', 'bodyIdleTimeoutMs',
-  'connectTimeoutMs', 'maxEventBytes', 'maxResponseBytes', 'retry', 'discover', 'embed', 'rerank', 'image',
-  'errors', 'compat',
-]);
-const ENTRY_KEYS = new Set([
-  'id', 'force', 'aliases', 'enabled', 'provider', 'family', 'upstream', 'interfaceType', 'baseUrl',
-  'contextWindow', 'maxOutput', 'defaults', 'capabilities', 'caching', 'extraBody', 'toolFields',
-  'messageFields', 'fieldMap', 'compat', 'match',
-]);
-
 function hostnameOf(hostHeader) {
   try {
     const url = new URL(`http://${hostHeader}`);
@@ -161,7 +195,8 @@ function restoreSecrets(current, candidate) {
    */
   function previousFor(provider) {
     const byId = previousProviders.find(({ item, index: itemIndex }) =>
-      !used.has(itemIndex) && item.id === provider.id,
+      !used.has(itemIndex) && item.id === provider.id &&
+      baseUrlIdentity(item.baseUrl) === baseUrlIdentity(provider.baseUrl),
     );
     if (byId) return byId;
     const byAddress = previousProviders.filter(({ item, index: itemIndex }) =>
@@ -179,16 +214,13 @@ function restoreSecrets(current, candidate) {
     const currentEntries = Array.isArray(current[section]) ? current[section] : [];
     for (const [index, entry] of (next[section] ?? []).entries()) {
       const old = currentEntries.find((item) => item.id === entry.id);
-      if (isMasked(entry.baseUrl)) {
-        if (typeof old?.baseUrl === 'string' && !isMasked(old.baseUrl)) entry.baseUrl = old.baseUrl;
-        else throw new HttpError(400, `${section}[${index}].baseUrl 仍是脱敏占位符，请重新填写`);
+      const entryPath = `${section}[${index}]`;
+      const incomingBaseUrl = entry.baseUrl;
+      const restored = restoreMaskedTree(entry, old, entryPath);
+      if (hasMaskMarker(incomingBaseUrl)) {
+        restored.baseUrl = restoreBaseUrl(incomingBaseUrl, old?.baseUrl, `${entryPath}.baseUrl`);
       }
-      for (const key of ['extraBody', 'toolFields', 'messageFields']) {
-        if (entry[key] !== undefined) {
-          entry[key] = restoreMaskedTree(entry[key], old?.[key], `${section}[${index}].${key}`);
-        }
-      }
-      restoreUnknownFields(entry, old, ENTRY_KEYS, `${section}[${index}]`);
+      next[section][index] = restored;
     }
   }
 
@@ -196,65 +228,27 @@ function restoreSecrets(current, candidate) {
     const previous = previousFor(provider);
     if (previous) used.add(previous.index);
     const old = previous?.item;
-
-    if (isMasked(provider.baseUrl)) {
-      if (typeof old?.baseUrl === 'string' && !isMasked(old.baseUrl)) {
-        provider.baseUrl = old.baseUrl;
-      } else {
-        throw new HttpError(400, `providers[${index}].baseUrl 仍是脱敏占位符，请重新填写`);
-      }
-    }
-    for (const key of ['extraBody', 'toolFields', 'messageFields']) {
-      if (provider[key] !== undefined) {
-        provider[key] = restoreMaskedTree(provider[key], old?.[key], `providers[${index}].${key}`);
-      }
-    }
+    const providerPath = `providers[${index}]`;
 
     // Absence/null/empty is an explicit clear; masked values restore the live secret.
     if (provider.apiKey === undefined || provider.apiKey === null || provider.apiKey === '') {
       delete provider.apiKey;
-    } else if (isMasked(provider.apiKey)) {
-      if (typeof old?.apiKey === 'string' && old.apiKey.length > 0 && !isMasked(old.apiKey)) {
-        provider.apiKey = old.apiKey;
-      } else {
-        throw new HttpError(400, `providers[${index}].apiKey 仍是脱敏占位符，请重新填写`);
-      }
     }
-
-    if (provider.headers) {
-      for (const key of Object.keys(provider.headers)) {
-        const value = provider.headers[key];
-        if (value === null || value === undefined) {
-          delete provider.headers[key];
-          continue;
-        }
-        if (!isMasked(value)) continue;
-        const stored = old?.headers?.[key];
-        if (typeof stored === 'string' && !isMasked(stored)) {
-          provider.headers[key] = stored;
-        } else {
-          throw new HttpError(400, `providers[${index}].headers.${key} 仍是脱敏占位符，请重新填写`);
+    for (const key of ['headers', 'query']) {
+      if (!isRecord(provider[key])) continue;
+      for (const name of Object.keys(provider[key])) {
+        if (provider[key][name] === null || provider[key][name] === undefined) {
+          delete provider[key][name];
         }
       }
     }
 
-    if (provider.query) {
-      for (const key of Object.keys(provider.query)) {
-        const value = provider.query[key];
-        if (value === null || value === undefined) {
-          delete provider.query[key];
-          continue;
-        }
-        if (!isMasked(value)) continue;
-        const stored = old?.query?.[key];
-        if (typeof stored === 'string' && !isMasked(stored)) {
-          provider.query[key] = stored;
-        } else {
-          throw new HttpError(400, `providers[${index}].query.${key} 仍是脱敏占位符，请重新填写`);
-        }
-      }
+    const incomingBaseUrl = provider.baseUrl;
+    const restored = restoreMaskedTree(provider, old, providerPath);
+    if (hasMaskMarker(incomingBaseUrl)) {
+      restored.baseUrl = restoreBaseUrl(incomingBaseUrl, old?.baseUrl, `${providerPath}.baseUrl`);
     }
-    restoreUnknownFields(provider, old, PROVIDER_KEYS, `providers[${index}]`);
+    next.providers[index] = restored;
   }
 
   restoreEntrySecrets('families');
@@ -266,24 +260,11 @@ function restoreSecrets(current, candidate) {
 
   const unresolved = [];
   for (const [index, provider] of (next.providers ?? []).entries()) {
-    if (isMasked(provider.apiKey)) unresolved.push(`providers[${index}].apiKey`);
-    for (const [key, value] of Object.entries(provider.headers ?? {})) {
-      if (isMasked(value)) unresolved.push(`providers[${index}].headers.${key}`);
-    }
-    for (const [key, value] of Object.entries(provider.query ?? {})) {
-      if (isMasked(value)) unresolved.push(`providers[${index}].query.${key}`);
-    }
-    if (isMasked(provider.baseUrl)) unresolved.push(`providers[${index}].baseUrl`);
-    for (const key of ['extraBody', 'toolFields', 'messageFields']) {
-      if (hasMaskedTree(provider[key])) unresolved.push(`providers[${index}].${key}`);
-    }
+    if (hasMaskMarker(provider.baseUrl) || hasMaskedTree(provider)) unresolved.push(`providers[${index}]`);
   }
   for (const section of ['families', 'models']) {
     for (const [index, entry] of (next[section] ?? []).entries()) {
-      if (isMasked(entry.baseUrl)) unresolved.push(`${section}[${index}].baseUrl`);
-      for (const key of ['extraBody', 'toolFields', 'messageFields']) {
-        if (hasMaskedTree(entry[key])) unresolved.push(`${section}[${index}].${key}`);
-      }
+      if (hasMaskMarker(entry.baseUrl) || hasMaskedTree(entry)) unresolved.push(`${section}[${index}]`);
     }
   }
   if (unresolved.length > 0) {
@@ -389,6 +370,13 @@ function candidateFrom(body) {
   return restoreSecrets(raw, body.config);
 }
 
+let mutationChain = Promise.resolve();
+function serializeMutation(task) {
+  const run = mutationChain.then(task, task);
+  mutationChain = run.then(() => {}, () => {});
+  return run;
+}
+
 const staticFiles = {
   '/': ['index.html', 'text/html; charset=utf-8'],
   '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
@@ -467,32 +455,36 @@ const server = http.createServer(async (req, res) => {
       return;
     }
     if (req.method === 'POST' && url.pathname === '/api/apply') {
-      const merged = candidateFrom(await readBody(req));
-      const result = llm.apply(merged);
-      if (result.ok) raw = merged;
-      json(res, result);
+      await serializeMutation(async () => {
+        const merged = candidateFrom(await readBody(req));
+        const result = llm.apply(merged);
+        if (result.ok) raw = merged;
+        json(res, result);
+      });
       return;
     }
     if (req.method === 'POST' && url.pathname === '/api/save') {
-      const merged = candidateFrom(await readBody(req));
-      const previous = raw;
-      const result = llm.apply(merged);
-      if (!result.ok) {
-        json(res, { ...result, configPath });
-        return;
-      }
-      raw = merged;
-      try {
-        await llm.save();
-      } catch (error) {
-        const rollback = llm.apply(previous);
-        raw = previous;
-        if (!rollback.ok) {
-          throw new Error(`写盘失败，且旧配置回滚失败：${error.message}; ${rollback.diagnostics.map((item) => item.message).join('; ')}`);
+      await serializeMutation(async () => {
+        const merged = candidateFrom(await readBody(req));
+        const previous = raw;
+        const result = llm.apply(merged);
+        if (!result.ok) {
+          json(res, { ...result, configPath });
+          return;
         }
-        throw error;
-      }
-      json(res, { ok: true, configPath });
+        try {
+          await llm.save();
+          raw = merged;
+        } catch (error) {
+          const rollback = llm.apply(previous);
+          raw = previous;
+          if (!rollback.ok) {
+            throw new HttpError(500, `写盘失败，且旧配置回滚失败：${error.message}; ${rollback.diagnostics.map((item) => item.message).join('; ')}`);
+          }
+          throw new HttpError(500, `保存配置失败：${error.message}`);
+        }
+        json(res, { ok: true, configPath });
+      });
       return;
     }
     if (req.method === 'GET' && url.pathname === '/api/discover') {

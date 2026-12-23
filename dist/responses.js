@@ -902,6 +902,7 @@ export function parseResponsesResponse(json, context) {
         ...(currentTime ? { currentTime } : {}),
         ...(responseError ? { error: responseError } : {}),
         history: context.history ?? [],
+        ...(context.historyTruncated ? { historyTruncated: true } : {}),
         continuation,
         raw: root,
     };

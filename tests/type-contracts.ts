@@ -1,4 +1,4 @@
-import type { ChatRequest, LLMConfig, ResponseCreateRequest, ResponsesResponse } from '../src/index.ts';
+import type { ChatRequest, DecisionRequest, DecisionResult, LLMConfig, ResponseCreateRequest, ResponsesResponse, StopReason } from '../src/index.ts';
 
 // rawBody is a pre-built protocol payload; messages are optional in that mode.
 const rawBodyRequest: ChatRequest = {
@@ -65,9 +65,12 @@ const response: ResponsesResponse = {
   toolCalls: [],
   usage: { inputTokens: 1, outputTokens: 1, cacheRead: 0, cacheWrite: 0 },
   history: [],
+  historyTruncated: true,
   raw: {},
 };
 void response;
+const pausedStopReason: StopReason = 'pause_turn';
+void pausedStopReason;
 
 // Config mapping fields accept null to delete inherited values.
 const nullableConfig: LLMConfig = {
@@ -75,7 +78,8 @@ const nullableConfig: LLMConfig = {
   providers: [{
     id: 'p',
     interfaceType: 'openai-chat-completions',
-    compat: { maxTokensField: null, toolImages: 'extract' },
+    compat: { maxTokensField: null, toolImages: 'extract', toolErrorField: true },
+    errors: { '418': 'QUOTA_EXHAUSTED' },
     fieldMap: { topP: null },
   }],
   families: [{
@@ -86,3 +90,34 @@ const nullableConfig: LLMConfig = {
   }],
 };
 void nullableConfig;
+
+// Decision models use a typed state/question contract shared by System One and OpenAI Decisions.
+const decisionRequest: DecisionRequest = {
+  model: 'jev-1.16.0',
+  state: { ticket: 'Checkout returns 500' },
+  questions: {
+    urgent: { type: 'noul', instructions: 'Is this urgent?' },
+    team: { type: 'choice', instructions: 'Which team?', criteria: { billing: 'Payments', technical: 'Outages' } },
+    severity: { type: 'score', instructions: 'Severity?', criteria: ['low', 'high'] },
+    mug: { type: 'box', instructions: 'the mug', criteria: { color: 'red' } },
+  },
+  assets: { photo: { type: 'image', format: 'png', data_base64: 'AAAA' } },
+  headers: { 'TypeSafe-Danger-Zone-Images': 'true' },
+};
+void decisionRequest;
+
+const decisionResult: DecisionResult = {
+  model: 'jev-1.16.0',
+  provider: 'typesafe',
+  answers: {
+    urgent: { type: 'noul', probability: 0.9 },
+    team: { type: 'choice', choice: 'billing', confidence: 0.8, probabilities: { billing: 0.8, technical: 0.2 } },
+    severity: { type: 'score', score: 1.2, probabilities: { 0: 0.1, 1: 0.9 } },
+    box: { type: 'box', box: { top: 0, bottom: 1, left: 0, right: 1 } },
+    email: { type: 'locate', spans: [{ text: 'a@b.c', start: 0, end: 5, score: 0.9 }] },
+    refused: { type: 'refusal', name: null },
+  },
+  usage: { inputTokens: 1, outputTokens: 1, cacheRead: 0, cacheWrite: 0 },
+  searchResults: [],
+};
+void decisionResult;

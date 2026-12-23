@@ -3,6 +3,7 @@ import { EMPTY_USAGE, transportSpec, joinUrl, mapStopReason, num, obj, str, erro
 import { applyThinking, buildHeaders, maxTokensField, maxTokensValue, mergeBody, mergeMessageFields, mergeToolFields, resolveApiKey, samplingBody, serviceTierValue } from "./params.js";
 import { openStream, readSse, requestJson } from "./transport.js";
 const TOOL_IMAGE_PLACEHOLDER = '[Image from tool result]';
+const TOOL_ERROR_PREFIX = '[tool error] ';
 function imageUrlPart(part) {
     const image = imageData(part);
     return { type: 'image_url', image_url: { url: `data:${image.mediaType};base64,${image.data}` } };
@@ -47,6 +48,8 @@ function convertMessages(effective, request) {
         out.push({ role: 'system', content: system });
     }
     const extractToolImages = effective.compat.toolImages === 'extract';
+    const inlineToolError = (message) => message.isError === true && effective.compat.toolErrorField !== true;
+    const withToolErrorField = (message) => message.isError === true && effective.compat.toolErrorField === true;
     let pendingToolImages = [];
     const flushToolImages = () => {
         if (pendingToolImages.length === 0)
@@ -103,19 +106,33 @@ function convertMessages(effective, request) {
                         texts.push(part.text);
                 }
                 const text = texts.join('\n');
+                const content = inlineToolError(message)
+                    ? (text.length > 0 ? `${TOOL_ERROR_PREFIX}${text}` : '[tool error]')
+                    : (text.length > 0 ? text : TOOL_IMAGE_PLACEHOLDER);
                 out.push(mergeMessageFields(effective.messageFields, {
                     role: 'tool',
                     tool_call_id: message.toolCallId,
-                    content: text.length > 0 ? text : TOOL_IMAGE_PLACEHOLDER,
-                    ...(message.isError === true ? { is_error: true } : {}),
+                    content,
+                    ...(withToolErrorField(message) ? { is_error: true } : {}),
                 }));
                 continue;
+            }
+            let content = typeof message.content === 'string'
+                ? message.content
+                : convertContent(effective, message.content);
+            if (inlineToolError(message)) {
+                if (typeof content === 'string') {
+                    content = content.length > 0 ? `${TOOL_ERROR_PREFIX}${content}` : '[tool error]';
+                }
+                else if (Array.isArray(content)) {
+                    content = [{ type: 'text', text: '[tool error]' }, ...content];
+                }
             }
             out.push(mergeMessageFields(effective.messageFields, {
                 role: 'tool',
                 tool_call_id: message.toolCallId,
-                content: typeof message.content === 'string' ? message.content : convertContent(effective, message.content),
-                ...(message.isError === true ? { is_error: true } : {}),
+                content,
+                ...(withToolErrorField(message) ? { is_error: true } : {}),
             }));
         }
     }

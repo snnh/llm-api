@@ -5,9 +5,10 @@ import { geminiAdapter } from "./gemini.js";
 import { openaiChatAdapter } from "./openai-chat.js";
 import { buildResponseContinuationBody, buildResponsesBody, buildResponsesInput, convertTools, parseResponsesResponse, responsesAdapter, } from "./responses.js";
 import { selectArray, selectPath } from "./paths.js";
-import { buildHeaders, PROTECTED_BODY_KEYS, resolveApiKey, isPresent, isUnsafeObjectKey } from "./params.js";
+import { buildHeaders, PROTECTED_BODY_KEYS, resolveApiKey, isPresent, isUnsafeObjectKey, supportsOutputConfigEffort } from "./params.js";
 import { requestJson } from "./transport.js";
 import { EMPTY_USAGE, audioFormat, joinUrl, num, obj, errorEnvelope, parseBase64DataUrl, str, transportSpec } from "./adapter.js";
+import { buildDecisionBody, decisionPath, isDecisionInterface, parseDecisionResponse, validateDecisionRequest, } from "./decision.js";
 const ENDPOINT_CORE_KEYS = {
     embed: new Set(['model', 'input', 'dimensions']),
     rerank: new Set(['model', 'query', 'documents', 'top_n']),
@@ -94,7 +95,7 @@ function discoveryPath(provider) {
         return '/models';
     if (endpoint.endsWith('/models'))
         return endpoint;
-    for (const suffix of ['/chat/completions', '/completions', '/messages', '/responses']) {
+    for (const suffix of ['/chat/completions', '/completions', '/messages', '/responses', '/systemone', '/decisions']) {
         if (endpoint.endsWith(suffix)) {
             endpoint = endpoint.slice(0, -suffix.length);
             break;
@@ -122,6 +123,14 @@ function estimateBytes(value) {
         }
         if (item instanceof Error) {
             size += 64 + Buffer.byteLength(item.message, 'utf8');
+            continue;
+        }
+        if (item instanceof ArrayBuffer) {
+            size += item.byteLength;
+            continue;
+        }
+        if (ArrayBuffer.isView(item)) {
+            size += item.byteLength;
             continue;
         }
         if (typeof item !== 'object') {
@@ -185,7 +194,7 @@ class Queue {
             this.wake();
             return;
         }
-        const bytes = estimateBytes(item);
+        const bytes = this.maxBytes > 0 ? estimateBytes(item) : 0;
         if (this.maxBytes > 0 && this.bufferedBytes + bytes > this.maxBytes && this.byteOverflowItem) {
             this.ended = true;
             this.items.push({ value: this.byteOverflowItem(), bytes: 0 });
@@ -263,7 +272,7 @@ class Queue {
         }
     }
 }
-function validateRequestShape(request, context) {
+function validateRequestShape(request, context, options = {}) {
     const fail = (message) => {
         throw new LLMError('INVALID_REQUEST', message, context);
     };
@@ -375,6 +384,8 @@ function validateRequestShape(request, context) {
         fail('请求必须是对象');
     if (typeof request.model !== 'string' || request.model.trim().length === 0)
         fail('model 必须是非空字符串');
+    if (request.model.length > 256)
+        fail('model 长度不能超过 256');
     if (request.provider !== undefined && typeof request.provider !== 'string')
         fail('provider 必须是字符串');
     if (request.signal !== undefined && !(request.signal instanceof AbortSignal))
@@ -391,7 +402,7 @@ function validateRequestShape(request, context) {
         const messages = request.messages;
         if (!Array.isArray(messages))
             return fail('messages 必须是数组');
-        if (messages.length === 0)
+        if (messages.length === 0 && !options.allowEmptyMessages)
             return fail('messages 至少需要一条消息');
         for (const [index, message] of messages.entries()) {
             requireRecord(message, `messages[${index}] 必须是对象`);
@@ -735,7 +746,10 @@ function aggregate(events, opts = {}) {
             !signature &&
             !redacted &&
             thinkingItems.length === 0 &&
-            toolCalls.length === 0) {
+            toolCalls.length === 0 &&
+            serverTools.length === 0 &&
+            webSearchCalls.length === 0 &&
+            (outputItems?.length ?? 0) === 0) {
             throw new LLMError('EMPTY_RESPONSE', '模型返回了空响应');
         }
         return {
@@ -777,6 +791,12 @@ function adapterFor(effective) {
         return responsesAdapter;
     if (effective.interfaceType === 'gemini-generate-content')
         return geminiAdapter;
+    if (isDecisionInterface(effective.interfaceType)) {
+        throw new LLMError('UNSUPPORTED_FEATURE', '决策模型请使用 llm.decide()', {
+            provider: effective.providerId,
+            model: effective.id,
+        });
+    }
     throw new LLMError('UNSUPPORTED_FEATURE', `尚未实现 ${effective.interfaceType}`, {
         provider: effective.providerId,
         model: effective.id,
@@ -813,13 +833,21 @@ export function createLLM(input, opts = {}) {
         stats.set(provider, current);
         return current;
     }
-    function wakeWaiters(provider) {
+    function wakeWaiters(provider, max = Infinity) {
         const queue = waiting.get(provider);
         if (!queue?.length)
             return;
-        waiting.delete(provider);
-        for (const wake of queue)
+        const batch = max === Infinity ? queue.splice(0) : queue.splice(0, Math.max(1, max));
+        if (queue.length === 0)
+            waiting.delete(provider);
+        for (const wake of batch)
             wake();
+    }
+    function wakeNextIfCapacity(provider) {
+        const limit = limits.get(provider);
+        if (limit && limit > 0 && (active.get(provider) ?? 0) >= limit)
+            return;
+        wakeWaiters(provider, 1);
     }
     function syncConcurrencyLimits(next) {
         limits.clear();
@@ -836,13 +864,15 @@ export function createLLM(input, opts = {}) {
             limits.set(provider, limit);
         const counters = statsFor(provider);
         for (;;) {
+            if (signal?.aborted) {
+                wakeNextIfCapacity(provider);
+                throw new LLMError('ABORTED', '请求在排队时已取消');
+            }
             const currentLimit = limits.get(provider);
             if (!currentLimit || currentLimit <= 0)
                 break;
             if ((active.get(provider) ?? 0) < currentLimit)
                 break;
-            if (signal?.aborted)
-                throw new LLMError('ABORTED', '请求在排队时已取消');
             counters.queued += 1;
             let queued = false;
             try {
@@ -858,6 +888,7 @@ export function createLLM(input, opts = {}) {
                             queue.splice(index, 1);
                         if (queue.length === 0 && waiting.get(provider) === queue)
                             waiting.delete(provider);
+                        wakeNextIfCapacity(provider);
                         reject(new LLMError('ABORTED', '请求在排队时已取消'));
                     };
                     queue.push(entry);
@@ -872,9 +903,15 @@ export function createLLM(input, opts = {}) {
                 if (queued)
                     counters.queued = Math.max(0, counters.queued - 1);
             }
+            if (signal?.aborted) {
+                wakeNextIfCapacity(provider);
+                throw new LLMError('ABORTED', '请求在排队时已取消');
+            }
         }
-        if (signal?.aborted)
+        if (signal?.aborted) {
+            wakeNextIfCapacity(provider);
             throw new LLMError('ABORTED', '请求在排队时已取消');
+        }
         const next = (active.get(provider) ?? 0) + 1;
         active.set(provider, next);
         counters.active = next;
@@ -885,9 +922,8 @@ export function createLLM(input, opts = {}) {
         active.set(provider, next);
         const counters = statsFor(provider);
         counters.active = next;
-        // Wake every waiter so an abort that wins the race after being woken
-        // cannot strand the remaining queue until the next unrelated release.
-        wakeWaiters(provider);
+        // Wake one waiter per released slot; abort/requeue paths hand the slot on.
+        wakeWaiters(provider, 1);
     }
     function validateRequest(effective, request) {
         const unsupported = (detail) => {
@@ -1273,7 +1309,15 @@ export function createLLM(input, opts = {}) {
         }
         if (midSystem && effective.interfaceType === 'anthropic-messages') {
             for (const message of request.messages) {
-                if (message.role !== 'system' || !message.toolChanges)
+                if (message.role !== 'system')
+                    continue;
+                if (message.outputConfig?.effort && !effective.force && !supportsOutputConfigEffort(effective)) {
+                    throw new LLMError('UNSUPPORTED_FEATURE', '暂不支持该功能：逐消息 outputConfig.effort 需要 Anthropic 思考形态或 outputConfigEffort 能力', {
+                        provider: effective.providerId,
+                        model: effective.id,
+                    });
+                }
+                if (!message.toolChanges)
                     continue;
                 const { add, remove } = message.toolChanges;
                 if (add) {
@@ -1572,6 +1616,24 @@ export function createLLM(input, opts = {}) {
         const draft = snapshot.resolveDiscovered(found.providerId, found.candidate);
         return draft.state === 'ok' ? draft : effective;
     }
+    function discoveredViewFor(providerId, candidate) {
+        let view = state.modelView(candidate.id, providerId);
+        if (!view) {
+            view = toView(state.resolveDiscovered(providerId, candidate));
+        }
+        else if (view.state === 'error' && onlyNoMatchDiagnostics(view.diagnostics)) {
+            const draft = state.resolveDiscovered(providerId, candidate);
+            if (draft.state === 'ok')
+                view = toView(draft);
+        }
+        return {
+            ...view,
+            source: 'discovered',
+            upstream: candidate.id,
+            contextWindow: candidate.contextWindow ?? view.contextWindow,
+            maxOutput: candidate.maxOutput ?? view.maxOutput,
+        };
+    }
     function discoveredViews() {
         if (discoveredViewsCache)
             return discoveredViewsCache.slice();
@@ -1591,22 +1653,7 @@ export function createLLM(input, opts = {}) {
                 // the same id twice with conflicting source/state metadata.
                 if (declared.has(candidate.id))
                     continue;
-                let view = state.modelView(candidate.id, providerId);
-                if (!view) {
-                    view = toView(state.resolveDiscovered(providerId, candidate));
-                }
-                else if (view.state === 'error' && onlyNoMatchDiagnostics(view.diagnostics)) {
-                    const draft = state.resolveDiscovered(providerId, candidate);
-                    if (draft.state === 'ok')
-                        view = toView(draft);
-                }
-                out.push({
-                    ...view,
-                    source: 'discovered',
-                    upstream: candidate.id,
-                    contextWindow: candidate.contextWindow ?? view.contextWindow,
-                    maxOutput: candidate.maxOutput ?? view.maxOutput,
-                });
+                out.push(discoveredViewFor(providerId, candidate));
             }
         }
         discoveredViewsCache = out;
@@ -1622,7 +1669,7 @@ export function createLLM(input, opts = {}) {
         }
         return effective;
     }
-    async function endpointCall(effective, mapping, defaultPath, body, signal) {
+    async function endpointCall(effective, mapping, defaultPath, body, signal, extraHeaders) {
         for (const field of ['path', 'readPath']) {
             const value = mapping?.[field];
             if (value !== undefined && value.trim().length === 0) {
@@ -1633,7 +1680,7 @@ export function createLLM(input, opts = {}) {
             }
         }
         const apiKey = resolveApiKey(effective, opts.env);
-        const headers = buildHeaders(effective, apiKey);
+        const headers = buildHeaders(effective, apiKey, extraHeaders);
         const url = joinUrl(effective.baseUrl, mapping?.path ?? defaultPath, defaultPath, effective.query);
         const spec = {
             url,
@@ -1685,7 +1732,7 @@ export function createLLM(input, opts = {}) {
     }
     function changed(previous, next) {
         const out = [];
-        const byId = (list) => new Map((list ?? []).map((item) => [item.id, JSON.stringify(item)]));
+        const byId = (list) => new Map((list ?? []).map((item) => [item.id, stableStringify(item)]));
         for (const section of ['providers', 'families', 'models']) {
             const before = byId(previous[section]);
             const after = byId(next[section]);
@@ -1699,8 +1746,8 @@ export function createLLM(input, opts = {}) {
                 if (before.get(id) !== undefined && before.get(id) !== json)
                     out.push(`${section}:${id}:update`);
         }
-        if (JSON.stringify({ version: previous.version, force: previous.force, defaults: previous.defaults }) !==
-            JSON.stringify({ version: next.version, force: next.force, defaults: next.defaults })) {
+        if (stableStringify({ version: previous.version, force: previous.force, defaults: previous.defaults }) !==
+            stableStringify({ version: next.version, force: next.force, defaults: next.defaults })) {
             out.push('config:global:update');
         }
         const rootRest = (config) => {
@@ -1713,7 +1760,7 @@ export function createLLM(input, opts = {}) {
             delete rest.defaults;
             return rest;
         };
-        if (JSON.stringify(rootRest(previous)) !== JSON.stringify(rootRest(next))) {
+        if (stableStringify(rootRest(previous)) !== stableStringify(rootRest(next))) {
             out.push('config:root:update');
         }
         return out;
@@ -1760,6 +1807,9 @@ export function createLLM(input, opts = {}) {
                             model: effective.id,
                         });
                     }
+                    if (isDecisionInterface(effective.interfaceType)) {
+                        throw new LLMError('UNSUPPORTED_FEATURE', '决策模型请使用 llm.decide()', context);
+                    }
                     if (!normalized.rawBody)
                         validateRequest(effective, normalized);
                     if (effective.maxBufferedEvents > 0) {
@@ -1799,7 +1849,7 @@ export function createLLM(input, opts = {}) {
                     }
                 }
                 catch (cause) {
-                    queue.push({ type: 'error', error: cause instanceof LLMError ? cause : new LLMError('TRANSPORT', cause.message, { cause }) });
+                    queue.push({ type: 'error', error: cause instanceof LLMError ? cause : new LLMError('TRANSPORT', cause instanceof Error ? cause.message : String(cause), { cause }) });
                 }
                 finally {
                     queue.end();
@@ -1824,17 +1874,20 @@ export function createLLM(input, opts = {}) {
         jobTotalBytes -= jobEntryBytes.get(id) ?? 0;
         jobEntryBytes.delete(id);
     }
-    function rememberJob(response) {
+    function rememberJob(response, knownHistoryBytes) {
         if (!response.continuation)
             return;
         forgetJob(response.id);
-        const historyBytes = estimateBytes(response.history);
-        const retainHistory = historyBytes <= MAX_JOB_BYTES;
-        const history = retainHistory ? response.history : [];
+        const historyBytes = knownHistoryBytes ?? estimateBytes(response.history);
+        const alreadyTruncated = response.historyTruncated === true ||
+            (knownHistoryBytes !== undefined && knownHistoryBytes > MAX_JOB_BYTES);
+        const retainHistory = !alreadyTruncated && historyBytes <= MAX_JOB_BYTES;
+        const history = retainHistory ? response.history.slice() : [];
         const storedBytes = retainHistory ? historyBytes : 0;
         jobEntries.set(response.id, {
             continuation: response.continuation,
             history,
+            ...(retainHistory ? {} : { historyTruncated: true }),
             ...(response.reasoningDeadline ? { reasoningDeadline: response.reasoningDeadline } : {}),
             ...(response.currentTime ? { currentTime: response.currentTime } : {}),
         });
@@ -2061,7 +2114,8 @@ export function createLLM(input, opts = {}) {
             model: known?.continuation.model ?? str(obj(json)?.model) ?? effective.id,
             ...(known
                 ? {
-                    history: known.history,
+                    history: known.history.slice(),
+                    ...(known.historyTruncated ? { historyTruncated: true } : {}),
                     continuation: known.continuation,
                     ...(known.reasoningDeadline ? { reasoningDeadline: known.reasoningDeadline } : {}),
                     ...(known.currentTime ? { currentTime: known.currentTime } : {}),
@@ -2069,7 +2123,7 @@ export function createLLM(input, opts = {}) {
                 : {}),
         });
         if (known)
-            rememberJob(response);
+            rememberJob(response, jobEntryBytes.get(id));
         return response;
     }
     async function cancelResponse(id, options = {}) {
@@ -2086,7 +2140,8 @@ export function createLLM(input, opts = {}) {
             model: known?.continuation.model ?? str(obj(json)?.model) ?? effective.id,
             ...(known
                 ? {
-                    history: known.history,
+                    history: known.history.slice(),
+                    ...(known.historyTruncated ? { historyTruncated: true } : {}),
                     continuation: known.continuation,
                     ...(known.reasoningDeadline ? { reasoningDeadline: known.reasoningDeadline } : {}),
                     ...(known.currentTime ? { currentTime: known.currentTime } : {}),
@@ -2094,7 +2149,7 @@ export function createLLM(input, opts = {}) {
                 : {}),
         });
         if (known)
-            rememberJob(response);
+            rememberJob(response, jobEntryBytes.get(id));
         return response;
     }
     async function waitForResponse(id, options = {}) {
@@ -2139,6 +2194,9 @@ export function createLLM(input, opts = {}) {
         }
         if (previous.status !== 'completed' && previous.status !== 'incomplete') {
             throw new LLMError('INVALID_REQUEST', `只有 completed/incomplete 响应可以续跑，当前为 ${previous.status}`);
+        }
+        if (previous.historyTruncated === true) {
+            throw new LLMError('INVALID_REQUEST', '该响应的历史超过保留上限已被丢弃，不能直接续跑；请重新创建请求');
         }
         const continuation = previous.continuation;
         const model = continuation?.model ?? previous.model;
@@ -2240,18 +2298,13 @@ export function createLLM(input, opts = {}) {
         };
         const validationRequest = {
             ...synthetic,
+            ...(request.system !== undefined ? { system: request.system } : {}),
+            ...(request.headers ? { headers: request.headers } : {}),
+            ...(request.extra ? { extra: request.extra } : {}),
             ...(request.configurationUpdates ? { configurationUpdates: request.configurationUpdates } : {}),
         };
-        if (messages.length > 0) {
-            validateRequestShape(validationRequest, context);
-            validateRequest(effective, validationRequest);
-        }
-        else {
-            // Renew-only continuations still need shape validation for tools,
-            // configuration updates, headers, etc. rawBody is used only as a marker
-            // to skip the non-empty-messages rule.
-            validateRequestShape({ ...validationRequest, rawBody: {} }, context);
-        }
+        validateRequestShape(validationRequest, context, { allowEmptyMessages: messages.length === 0 });
+        validateRequest(effective, validationRequest);
         const newInput = messages.length > 0 ? buildResponsesInput(effective, synthetic) : [];
         // An explicit empty tools array means "clear the previous toolset"; only
         // undefined means reuse it.
@@ -2354,7 +2407,11 @@ export function createLLM(input, opts = {}) {
         model(id, provider) {
             const address = splitAddress(state, id, provider);
             const declared = state.hasDeclaredAddress(address.name);
-            const found = discoveredViews().find((view) => view.id === address.name && (!address.provider || view.provider === address.provider));
+            const entries = discoveredByModel().get(address.name);
+            const entry = address.provider
+                ? entries?.find((item) => item.providerId === address.provider)
+                : entries?.[0];
+            const found = entry ? discoveredViewFor(entry.providerId, entry.candidate) : undefined;
             if (found && !declared)
                 return found;
             const view = state.modelView(address.name, address.provider) ?? found;
@@ -2400,7 +2457,13 @@ export function createLLM(input, opts = {}) {
             config = parsedConfig.config;
             state = candidateState;
             syncConcurrencyLimits(candidateState);
-            discovered.clear();
+            for (const item of delta) {
+                if (!item.startsWith('providers:'))
+                    continue;
+                const id = item.slice('providers:'.length, item.lastIndexOf(':'));
+                if (id)
+                    discovered.delete(id);
+            }
             discoveredIndex = undefined;
             discoveredViewsCache = undefined;
             const event = { providers: [], families: [], models: [], global: [] };
@@ -2629,7 +2692,13 @@ export function createLLM(input, opts = {}) {
             const { json } = await endpointCall(effective, mapping, '/images/generations', body, request.signal);
             const items = selectArray(json, mapping?.readPath ?? '$.data[*]');
             const images = items.map((item) => {
-                const entry = obj(item) ?? {};
+                const entry = obj(item);
+                if (!entry || (str(entry.url) === undefined && str(entry.b64_json) === undefined)) {
+                    throw new LLMError('TRANSPORT', 'image 响应项缺少 url 或 b64_json', {
+                        provider: effective.providerId,
+                        model: effective.id,
+                    });
+                }
                 return {
                     ...(str(entry.url) ? { url: str(entry.url) } : {}),
                     ...(str(entry.b64_json) ? { b64: str(entry.b64_json) } : {}),
@@ -2637,6 +2706,19 @@ export function createLLM(input, opts = {}) {
                 };
             });
             return { images, usage: usageOf(json) };
+        },
+        async decide(request) {
+            validateDecisionRequest(request);
+            const effective = effectiveFor(request.model, request.provider);
+            if (!isDecisionInterface(effective.interfaceType)) {
+                throw new LLMError('UNSUPPORTED_FEATURE', `${effective.interfaceType} 不是决策模型协议，请使用 llm.chat()`, {
+                    provider: effective.providerId,
+                    model: effective.id,
+                });
+            }
+            const body = buildDecisionBody(effective, request);
+            const { json } = await endpointCall(effective, undefined, decisionPath(effective), body, request.signal, request.headers);
+            return parseDecisionResponse(effective, json, request);
         },
         concurrency() {
             const out = {};
@@ -2654,6 +2736,21 @@ export function createLLM(input, opts = {}) {
 }
 function positiveSafeInteger(value) {
     return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : undefined;
+}
+function stableStringify(value) {
+    const normalize = (item) => {
+        if (Array.isArray(item))
+            return item.map(normalize);
+        if (item !== null && typeof item === 'object') {
+            const record = item;
+            const out = {};
+            for (const key of Object.keys(record).sort())
+                out[key] = normalize(record[key]);
+            return out;
+        }
+        return item;
+    };
+    return JSON.stringify(normalize(value));
 }
 function readCandidates(json, readPath, options = {}) {
     const root = obj(json);
@@ -2675,7 +2772,9 @@ function readCandidates(json, readPath, options = {}) {
     const out = [];
     const seen = new Set();
     const add = (candidate) => {
-        if (!candidate.id.trim() || seen.has(candidate.id))
+        if (!candidate.id.trim() || candidate.id !== candidate.id.trim() || seen.has(candidate.id))
+            return;
+        if (candidate.id.length > 256 || /[\s\u0000-\u001f\u007f]/.test(candidate.id))
             return;
         seen.add(candidate.id);
         out.push(candidate);

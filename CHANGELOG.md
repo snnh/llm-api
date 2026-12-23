@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- 适配 Claude Opus 5.6 / Sonnet 5.6：1M 上下文 / 128K 输出、adaptive 思考恒开、默认 effort `medium`、拒绝 `thinking: disabled` / thinking budget / sampling 参数 / 强制工具选择 / assistant prefill；Preset Anthropic 端点改用 `anthropic-version: 2026-10-21`，并为 5.6 标注 `unsupportedParams` 建议元数据。
+- 新增两类决策模型 wire：`systemone`（TypeSafe System One；覆盖阿里云百炼 `decision-model`、TypeSafe Jev、Perplexity Decisions、Microsoft Foundry Decision、Cloudflare Clef）与 `openai-decisions`（OpenAI `/v1/decisions`，`gpt-6-luna`）。
+- 新增 `llm.decide()`：统一 `state` + 命名 `questions` 请求，映射 `noul` / `choice` / `score`（OpenAI 侧转 `predicate` / `choices` / `levels`），支持 System One 的 `image` / `images` / `assets`、Perplexity `mode: web_grounding` / `maxStaleness` 与 OpenAI `promptCacheOptions` / `promptCacheKey` / `safetyIdentifier`；响应归一化为 `noul` / `choice` / `score` / `box` / `locate` / `refusal` 答案表并保留 `requestId` / `latencyMs` / 搜索证据。
+- `systemone` 的 `provider.path` 支持 `{model}` 模板展开（Cloudflare Clef），决策模型与对话模型互相误用明确报 `UNSUPPORTED_FEATURE`。
+- Preset 更新为 27 端点 / 48 家族 / 51 模型：新增 Claude 5.6 两个型号与 6 个决策端点（阿里 decision-model、TypeSafe Jev 1.16/1.14/1.13、Perplexity Decider v1.3/Flash/Guardian、Microsoft-Decision-1.1、Cloudflare Clef 4 型号、OpenAI `gpt-6-luna-decisions`）。
+- 修复全仓库审查发现：Web 参考示例在 provider 端点变化时不再复用旧掩码密钥（并记录其仅为本地样例、非生产控制台）；决策响应拒绝原型键并校验问题答案完整性；`providers[].errors` 限制三位状态码与合法 `ErrorCode`；请求侧 token 别名不再能覆盖 `maxTokens`；Anthropic 多 `tool_result` 缓存断点、逐消息 `outputConfig.effort` 门控、非 SSE 空响应与 `pause_turn` / `model_context_window_exceeded` 映射修复；OpenAI Chat tool 错误默认降级为文本（`compat.toolErrorField` 可开启非标准 `is_error`）；Responses 历史截断标记 `historyTruncated`、聚合空响应只含托管工具、`continue()` 校验、`readPath` 语法与通配数组、配置保存/读取错误包装、`apply()` 键序与发现清理、并发释放与字节估算等修复；同步 GLM 5.3/5.4 不可关闭思考的示例与文档。
+- 测试扩展至 292 个本地 mock 契约测试。
+
 ## 0.4.4 — 2026-12-22
 
 - 适配 GLM-5.4（1M / 128K、图片/视频输入、恒开思考 + effort）以及 Kimi K3.2 Flash / K3.1 Pro / K3.1 Pro Highspeed（K3 系列 1M 上下文 / 1M 输出、图片/视频输入、`reasoning_effort` low/high/max）。

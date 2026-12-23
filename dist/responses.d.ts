@@ -9,6 +9,7 @@ export interface ResponsesParseContext {
     provider: string;
     model: string;
     history?: Record<string, unknown>[];
+    historyTruncated?: boolean;
     continuation?: ResponseContinuationState;
     /** Carry the last observed timing state when a later snapshot has no new item. */
     reasoningDeadline?: ReasoningDeadline;

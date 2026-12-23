@@ -35,7 +35,7 @@
 
 ### ID rules and model addressing
 
-- **Allowed characters**: `id` and `aliases` on `provider` / `family` / `model` accept CJK characters, letters, digits, `.`, `_`, `-`, `:`, and `/`, with length `1–64` (whitespace and emoji are rejected).
+- **Allowed characters**: `id` on `provider` / `family` / `model` and `models[].aliases` accept CJK characters, letters, digits, `.`, `_`, `-`, `:`, and `/`, with length `1–64` (whitespace and emoji are rejected).
 - **Resolution order**:
   1. An explicitly declared `models[].id` or alias takes precedence over `provider/model` splitting;
   2. When resolving `provider/model`, the longest matching `provider.id` prefix wins (including provider IDs that themselves contain `/`);
@@ -46,7 +46,7 @@
 
 Mapping fields such as `capabilities`, `defaults`, and `fieldMap` accept `null` to delete inherited values.
 
-`fieldMap`, `compat.maxTokensField`, `toolFields`, `messageFields`, `extraBody`, and `extra` exist for vendor field renaming or pass-through. They **must not override protocol fields owned by the adapter** (such as `model`, `messages`, `input`, `contents`, `tools`, `role`, `content`, `parts`, `reasoning`, `service_tier`, and others):
+`fieldMap`, `compat.maxTokensField`, `toolFields`, `messageFields`, `extraBody`, and `extra` exist for vendor field renaming or pass-through. They **must not override protocol fields owned by the adapter** (such as `model`, `messages`, `input`, `contents`, `tools`, `role`, `content`, `parts`, `reasoning`, `service_tier`, `max_tokens` / `max_completion_tokens` / `max_output_tokens`, and others):
 
 - At configuration time, conflicts in `fieldMap` / `toolFields` / `compat.maxTokensField` are reported as `error` by `validate()`, and `force: true` **cannot bypass them**.
 - At runtime, `extraBody` / `extra` / unknown top-level fields cannot inject or override core keys such as `reasoning` and `service_tier`. Use `rawBody` when you need full control of the request body.
@@ -65,6 +65,10 @@ When a `provider` does not specify `baseUrl` or `auth.header` / `auth.scheme`, p
 | `openai-responses` | `https://api.openai.com/v1` | `Authorization: Bearer <key>` |
 | `anthropic-messages` | `https://api.anthropic.com/v1` | `x-api-key: <key>` |
 | `gemini-generate-content` | `https://generativelanguage.googleapis.com/v1beta` | `x-goog-api-key: <key>` |
+| `systemone` | `https://api.typesafe.ai/v1` | `Authorization: Bearer <key>` |
+| `openai-decisions` | `https://api.openai.com/v1` | `Authorization: Bearer <key>` |
+
+`systemone` and `openai-decisions` are decision-model protocols called through `llm.decide()` (not `chat()`); their default paths are `/systemone` and `/decisions`. Only `systemone`'s `provider.path` supports the `{model}` placeholder (for example Cloudflare Clef's `/@cf/cloudflare/{model}`).
 
 Credential resolution order: `apiKey` (hard-coding is discouraged) → `auth.env` → `apiKeyEnv`. Environment variable names must be valid shell names (start with a letter/underscore, then letters/digits/underscores), otherwise config validation reports an error. Remote `http://` endpoints send credentials in plaintext and produce a warning (local loopback endpoints are exempt). Custom auth (for example, MiniMax's Anthropic-compatible endpoint using Bearer) can be configured as follows:
 
@@ -92,12 +96,15 @@ Configurable on `provider` / `family` / `model`:
 | `toolPairing` | `'error'` \| `'drop'` | `'error'` | Anthropic tool-pairing policy; can be overridden per request |
 | `terminalEvent` | `'required'` \| `'optional'` | `'required'` | Whether a missing stream terminal event (such as `[DONE]`) is still treated as normal completion (while keeping `truncated: true`) |
 | `toolImages` | `'inline'` \| `'extract'` | `'inline'` | Images in OpenAI Chat Completions tool messages: `inline` sends an `image_url` content array in the tool message; `extract` moves them into a synthetic `user` message after that turn's tool results |
+| `toolErrorField` | `boolean` | `false` | Whether to send the non-standard `is_error` field on failed OpenAI Chat tool messages; `false` (default) downgrades the error to a `[tool error]` text prefix, while `true` sends `is_error` |
+
+`providers[].errors` maps **three-digit HTTP status codes** to `ErrorCode` values (for example `{ '418': 'QUOTA_EXHAUSTED' }`); keys must be three digits and values must be valid `ErrorCode`s, otherwise configuration validation reports an error.
 
 ---
 
 ## Top-level `defaults` and transport safeguards
 
-The following fields can be set globally under top-level `defaults` and overridden per `provider` where needed (`contextWindow` / `maxOutput` can also be overridden on `family` / `model`):
+The following fields can be set globally under top-level `defaults`; connection settings such as timeouts, concurrency, buffering, and retry can be overridden per `provider`, and `contextWindow` / `maxOutput` can be overridden on `family` / `model`:
 
 | Option | Default | Description |
 |---|---|---|

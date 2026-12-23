@@ -10,9 +10,9 @@ test('mainstream preset loads clean and resolves every flagship', () => {
   const llm = createLLM(config);
   const diagnostics = llm.validate();
   assert.deepEqual(diagnostics.filter((d) => d.severity === 'error'), []);
-  assert.equal(config.providers.length, 21);
-  assert.equal(config.families?.length, 42);
-  assert.equal(config.models?.length, 36);
+  assert.equal(config.providers.length, 27);
+  assert.equal(config.families?.length, 48);
+  assert.equal(config.models?.length, 51);
 
   const expectations = [
     ['deepseek-v4-pro', 'deepseek', 1000000, 384000],
@@ -35,6 +35,8 @@ test('mainstream preset loads clean and resolves every flagship', () => {
     ['MiniMax-M4', 'minimax-anthropic', 1000000, 262144],
     ['MiniMax-M4-openai', 'minimax', 1000000, 262144],
     ['MiniMax-M4-responses', 'minimax-responses', 1000000, 262144],
+    ['claude-opus-5-6', 'anthropic', 1000000, 128000],
+    ['claude-sonnet-5-6', 'anthropic', 1000000, 128000],
     ['claude-opus-5-5', 'anthropic', 1000000, 128000],
     ['claude-sonnet-5-5', 'anthropic', 1000000, 128000],
     ['gpt-6-astra', 'openai', 1050000, 128000],
@@ -51,6 +53,19 @@ test('mainstream preset loads clean and resolves every flagship', () => {
     ['hy3', 'tencent', 256000, 65536],
     ['step-3.7-flash', 'stepfun', 256000, 65536],
     ['doubao-seed-2-1-lite-260915', 'bytedance', 256000, 65536],
+    ['decision-model', 'qwen-decision', 268288, 4096],
+    ['jev-1.16.0', 'typesafe', 64000, 4096],
+    ['jev-1.14.0', 'typesafe', 64000, 4096],
+    ['jev-1.13.0', 'typesafe', 64000, 4096],
+    ['pplx-decider-v1.3', 'perplexity', 256000, 4096],
+    ['pplx-decider-flash-v1.3', 'perplexity', 256000, 4096],
+    ['guardian-1-decider', 'perplexity', 256000, 4096],
+    ['microsoft-decision-1.1', 'azure-decision', 32767, 4096],
+    ['clef-2', 'cloudflare', 65536, 4096],
+    ['clef', 'cloudflare', 65536, 4096],
+    ['clef-flash', 'cloudflare', 24576, 4096],
+    ['clef-omni', 'cloudflare', 64000, 4096],
+    ['gpt-6-luna-decisions', 'openai-decisions', 1050000, 128000],
   ];
   for (const [id, provider, contextWindow, maxOutput] of expectations) {
     const view = llm.model(id);
@@ -115,6 +130,17 @@ test('preset declares each vendor dialect exactly once', () => {
   assert.deepEqual(llm.model('MiniMax-M4-responses').capabilities.modalities, ['text', 'image', 'video']);
   assert.deepEqual(llm.model('MiniMax-M4-responses').capabilities.videoQuality, { low: 'low', medium: 'default', default: 'default', high: 'high' });
   assert.equal(llm.model('claude-opus-5-5').capabilities.thinkingStyle, 'adaptive');
+  assert.equal(llm.model('claude-opus-5-6').capabilities.thinkingStyle, 'adaptive');
+  assert.equal(llm.model('claude-sonnet-5-6').capabilities.thinkingStyle, 'adaptive');
+  assert.ok(llm.model('claude-opus-5-6').capabilities.unsupportedParams.includes('temperature'));
+  assert.equal(llm.model('decision-model').interfaceType, 'systemone');
+  assert.equal(llm.model('decision-model').capabilities.modalities.includes('image'), true);
+  assert.equal(llm.model('jev-latest').provider, 'typesafe');
+  assert.equal(llm.model('pplx-decider-latest').provider, 'perplexity');
+  assert.equal(llm.model('clef-2').interfaceType, 'systemone');
+  assert.equal(llm.model('microsoft-decision-1.1').interfaceType, 'systemone');
+  assert.equal(llm.model('gpt-6-luna-decisions').interfaceType, 'openai-decisions');
+  assert.equal(llm.model('gpt-6-luna-decisions').upstream, 'gpt-6-luna');
   assert.equal(llm.model('gpt-6-astra').capabilities.responsesEncryptedReplay, true);
   assert.equal(llm.model('gemini-4-argon').interfaceType, 'openai-chat-completions');
   assert.equal(llm.model('gemini-4-argon-native').interfaceType, 'gemini-generate-content');
@@ -182,6 +208,22 @@ test('preset requests hit the right wire shapes', async (t) => {
       });
       return;
     }
+    if (req.url.endsWith('/systemone') || req.url.endsWith('/decisions') || req.url.includes('/@cf/cloudflare/')) {
+      if (body.model === 'gpt-6-luna') {
+        sendJson(res, {
+          model: 'gpt-6-luna',
+          answers: [{ type: 'predicate', name: 'ok', probability: 0.9 }],
+          usage: { input_tokens: 1, output_tokens: 0 },
+        });
+        return;
+      }
+      sendJson(res, {
+        model: body.model,
+        answers: { ok: { type: 'noul', noul: 0.9 } },
+        usage: { input_tokens: 1, output_tokens: 0 },
+      });
+      return;
+    }
     if (req.url.includes(':generateContent')) {
       sendJson(res, {
         candidates: [{ content: { parts: [{ text: 'ok' }] }, finishReason: 'STOP' }],
@@ -202,7 +244,14 @@ test('preset requests hit the right wire shapes', async (t) => {
   }
   const llm = createLLM(config);
   const ask = (model, extra = {}) => llm.chat({ model, messages: [{ role: 'user', content: 'x' }], ...extra });
+  const decide = (model, extra = {}) => llm.decide({
+    model,
+    state: 'x',
+    questions: { ok: { type: 'noul', instructions: 'ok?' } },
+    ...extra,
+  });
   const lastBody = () => mock.captured.at(-1).body;
+  const lastPath = () => mock.captured.at(-1).path;
 
   // GLM-5.3：Anthropic 协议 + 恒开思考 + effort -> output_config.effort
   await ask('glm-5.3', { effort: 'max' });
@@ -333,11 +382,20 @@ test('preset requests hit the right wire shapes', async (t) => {
     (error) => error.code === 'UNSUPPORTED_FEATURE',
   );
 
-  // Claude 5.5：adaptive + output_config.effort + 显式缓存断点
+  // Claude 5.5 / 5.6：adaptive + output_config.effort + 显式缓存断点
   await ask('claude-opus-5-5', { effort: 'xhigh', system: 'prefix' });
   assert.deepEqual(lastBody().thinking, { type: 'adaptive' });
   assert.deepEqual(lastBody().output_config, { effort: 'xhigh' });
   assert.deepEqual(lastBody().system[0].cache_control, { type: 'ephemeral' });
+  await ask('claude-opus-5-6', { effort: 'high', system: 'prefix' });
+  assert.equal(lastBody().model, 'claude-opus-5-6');
+  assert.equal(mock.captured.at(-1).headers['anthropic-version'], '2026-10-21');
+  assert.deepEqual(lastBody().thinking, { type: 'adaptive' });
+  assert.deepEqual(lastBody().output_config, { effort: 'high' });
+  await assert.rejects(
+    ask('claude-opus-5-6', { thinking: 'disabled' }),
+    (error) => error.code === 'INVALID_REQUEST' && /不支持思考模式/.test(error.message),
+  );
 
   // GPT-6：responses + reasoning.effort + 加密推理回放
   await ask('gpt-6-astra', { effort: 'high' });
@@ -433,4 +491,36 @@ test('preset requests hit the right wire shapes', async (t) => {
   // Mistral Large 4：max_completion_tokens
   await ask('mistral-large-4', { maxTokens: 1024 });
   assert.equal(lastBody().max_completion_tokens, 1024);
+
+  // 决策模型：各家 preset 路径、上游名与鉴权
+  await decide('decision-model');
+  assert.ok(lastPath().endsWith('/v1/qwen-decision/systemone'));
+  assert.equal(lastBody().model, 'decision-model');
+  assert.equal(mock.captured.at(-1).headers.authorization, 'Bearer test-key');
+
+  await decide('jev-1.16.0');
+  assert.ok(lastPath().endsWith('/v1/typesafe/systemone'));
+  assert.equal(lastBody().model, 'jev-1.16.0');
+
+  await decide('pplx-decider-v1.3', { mode: 'web_grounding' });
+  assert.ok(lastPath().endsWith('/v1/perplexity/decisions'));
+  assert.equal(lastBody().mode, 'web_grounding');
+
+  await decide('microsoft-decision-1.1');
+  assert.ok(lastPath().endsWith('/v1/azure-decision/providers/microsoft/v1/systemone'));
+  assert.equal(mock.captured.at(-1).headers['api-key'], 'test-key');
+  assert.equal(mock.captured.at(-1).headers.authorization, undefined);
+
+  await decide('clef-2');
+  assert.ok(lastPath().endsWith('/v1/cloudflare/@cf/cloudflare/clef-2'));
+  assert.equal(lastBody().model, 'clef-2');
+
+  const openAiDecision = await decide('gpt-6-luna-decisions', {
+    promptCacheOptions: { mode: 'implicit', ttl: '30m' },
+  });
+  assert.ok(lastPath().endsWith('/v1/openai-decisions/decisions'));
+  assert.equal(lastBody().model, 'gpt-6-luna');
+  assert.equal(lastBody().questions[0].type, 'predicate');
+  assert.deepEqual(lastBody().prompt_cache_options, { mode: 'implicit', ttl: '30m' });
+  assert.deepEqual(openAiDecision.answers.ok, { type: 'noul', probability: 0.9 });
 });

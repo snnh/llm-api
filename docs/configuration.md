@@ -35,7 +35,7 @@
 
 ### ID 规范与模型寻址
 
-- **允许字符**：`provider` / `family` / `model` 的 `id` 与 `aliases` 允许汉字（CJK）、字母、数字、`.`、`_`、`-`、`:`、`/`，长度 `1–64`（禁止空白与 emoji）。
+- **允许字符**：`provider` / `family` / `model` 的 `id` 以及 `models[].aliases` 允许汉字（CJK）、字母、数字、`.`、`_`、`-`、`:`、`/`，长度 `1–64`（禁止空白与 emoji）。
 - **解析顺序**：
   1. 精确声明的 `models[].id` 或 `aliases` 优先于 `provider/model` 拆分；
   2. 传入 `provider/model` 时按最长 `provider.id` 前缀匹配（支持 `provider.id` 本身含 `/`）；
@@ -46,7 +46,7 @@
 
 配置中的 `capabilities`、`defaults`、`fieldMap` 等映射字段可写 `null` 删除继承值。
 
-`fieldMap`、`compat.maxTokensField`、`toolFields`、`messageFields`、`extraBody`、`extra` 仅用于厂商字段重命名或透传，**禁止覆盖适配器拥有的协议核心字段**（如 `model`、`messages`、`input`、`contents`、`tools`、`role`、`content`、`parts`、`reasoning`、`service_tier` 等）：
+`fieldMap`、`compat.maxTokensField`、`toolFields`、`messageFields`、`extraBody`、`extra` 仅用于厂商字段重命名或透传，**禁止覆盖适配器拥有的协议核心字段**（如 `model`、`messages`、`input`、`contents`、`tools`、`role`、`content`、`parts`、`reasoning`、`service_tier`、`max_tokens` / `max_completion_tokens` / `max_output_tokens` 等）：
 
 - 配置期 `fieldMap` / `toolFields` / `compat.maxTokensField` 冲突会在 `validate()` 直接报 `error`，且 `force: true` **不可绕过**。
 - 运行期 `extraBody` / `extra` / 顶层未知字段无法注入或覆盖 `reasoning`、`service_tier` 等核心键；需要完全接管请求体请使用 `rawBody`。
@@ -65,6 +65,10 @@
 | `openai-responses` | `https://api.openai.com/v1` | `Authorization: Bearer <key>` |
 | `anthropic-messages` | `https://api.anthropic.com/v1` | `x-api-key: <key>` |
 | `gemini-generate-content` | `https://generativelanguage.googleapis.com/v1beta` | `x-goog-api-key: <key>` |
+| `systemone` | `https://api.typesafe.ai/v1` | `Authorization: Bearer <key>` |
+| `openai-decisions` | `https://api.openai.com/v1` | `Authorization: Bearer <key>` |
+
+`systemone` 与 `openai-decisions` 是决策模型协议，通过 `llm.decide()` 调用（不参与 `chat()`）；默认路径分别为 `/systemone` 与 `/decisions`。仅 `systemone` 的 `provider.path` 支持 `{model}` 占位符（如 Cloudflare Clef 的 `/@cf/cloudflare/{model}`）。
 
 凭据解析优先级：`apiKey`（不推荐硬编码） → `auth.env` → `apiKeyEnv`。环境变量名必须是合法的 shell 变量名（字母/下划线开头，仅含字母、数字、下划线），否则配置校验报错。远程 `http://` 端点会明文发送凭据，校验会产生 warning（本地 loopback 端点除外）。自定义鉴权（例如 MiniMax Anthropic 线使用 Bearer）可写：
 
@@ -92,12 +96,15 @@ providers:
 | `toolPairing` | `'error'` \| `'drop'` | `'error'` | Anthropic 工具配对策略；可被请求级 `toolPairing` 覆盖 |
 | `terminalEvent` | `'required'` \| `'optional'` | `'required'` | 缺少流终端事件（如 `[DONE]`）时是否仍视为正常结束（保留 `truncated: true`） |
 | `toolImages` | `'inline'` \| `'extract'` | `'inline'` | OpenAI Chat Completions 的 tool 消息图片：`inline` 直接发送 `image_url` content 数组；`extract` 抽取为紧随该轮 tool 结果的合成 `user` 消息 |
+| `toolErrorField` | `boolean` | `false` | OpenAI Chat Completions 的 tool 消息失败时是否发送非标准 `is_error`；默认 `false` 将错误降级为 `[tool error]` 文本前缀，设为 `true` 才发送 `is_error` |
+
+`providers[].errors` 可把**三位 HTTP 状态码**映射到 `ErrorCode`（例如 `{ '418': 'QUOTA_EXHAUSTED' }`）；键必须是三位数字，值必须是合法 `ErrorCode`，否则配置校验报错。
 
 ---
 
 ## 顶层 `defaults` 与传输保护
 
-以下字段可在顶层 `defaults` 设置全局兜底，并按需在单个 `provider` 上覆盖（`contextWindow` / `maxOutput` 也可在 `family` / `model` 覆盖）：
+以下字段可在顶层 `defaults` 设置全局兜底；超时/并发/缓冲/重试等连接字段可在单个 `provider` 上覆盖，`contextWindow` / `maxOutput` 可在 `family` / `model` 覆盖：
 
 | 配置项 | 默认值 | 说明 |
 |---|---|---|

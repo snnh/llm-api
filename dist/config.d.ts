@@ -38,6 +38,7 @@ export interface EffectiveModel {
         toolPairing: 'error' | 'drop';
         terminalEvent: 'required' | 'optional';
         toolImages: 'inline' | 'extract';
+        toolErrorField: boolean;
     };
     contextWindow: number;
     maxOutput: number;
@@ -84,6 +85,8 @@ export declare class ConfigState {
     private readonly modelIndexById;
     private readonly providerIdsByLength;
     private readonly familyMatchCache;
+    private readonly resolveCache;
+    private readonly providerEffectiveCache;
     private singleProviderCache;
     constructor(raw: LLMConfig, opts?: CreateOptions);
     private inspectGlobal;
@@ -112,6 +115,7 @@ export declare class ConfigState {
      */
     resolveDiscovered(providerId: string, candidate: ModelCandidate): EffectiveModel;
     resolve(idOrAddress: string, providerHint?: string): EffectiveModel;
+    private resolveUncached;
     private strictCapabilityDiagnostics;
     private buildEffective;
     private entryPath;

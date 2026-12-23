@@ -747,6 +747,7 @@ export interface ResponsesParseContext {
   provider: string;
   model: string;
   history?: Record<string, unknown>[];
+  historyTruncated?: boolean;
   continuation?: ResponseContinuationState;
   /** Carry the last observed timing state when a later snapshot has no new item. */
   reasoningDeadline?: ReasoningDeadline;
@@ -962,6 +963,7 @@ export function parseResponsesResponse(
     ...(currentTime ? { currentTime } : {}),
     ...(responseError ? { error: responseError } : {}),
     history: context.history ?? [],
+    ...(context.historyTruncated ? { historyTruncated: true } : {}),
     continuation,
     raw: root,
   };

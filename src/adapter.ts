@@ -111,11 +111,14 @@ export function mapStopReason(reason: string | null | undefined): StopReason {
       return 'end_turn';
     case 'length':
     case 'max_tokens':
+    case 'model_context_window_exceeded':
       return 'max_tokens';
     case 'tool_calls':
     case 'function_call':
     case 'tool_use':
       return 'tool_use';
+    case 'pause_turn':
+      return 'pause_turn';
     case 'content_filter':
     case 'refusal':
       return 'refusal';

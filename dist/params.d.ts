@@ -38,6 +38,8 @@ export declare function mergeBody(effective: EffectiveModel, request: ChatReques
 export declare function maxTokensValue(effective: EffectiveModel, request: ChatRequest): number | undefined;
 export declare function maxTokensField(effective: EffectiveModel): string;
 export declare function samplingBody(effective: EffectiveModel, request: ChatRequest): Record<string, unknown>;
+/** Whether Anthropic per-message/top-level `output_config.effort` can be sent. */
+export declare function supportsOutputConfigEffort(effective: EffectiveModel): boolean;
 export declare function applyThinking(effective: EffectiveModel, request: ChatRequest, target: 'openai-chat-completions' | 'anthropic-messages'): {
     openai?: Record<string, unknown>;
     anthropic?: Record<string, unknown>;

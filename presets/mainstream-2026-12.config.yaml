@@ -1,9 +1,11 @@
-# 主流模型配置（核对日期：2026-12-22；21 端点 / 42 家族 / 36 模型）
+# 主流模型配置（核对日期：2026-12-23；27 端点 / 48 家族 / 51 模型）
 #
 # 覆盖：DeepSeek V4.1、Qwen4 / Qwen3.8、GLM-5.4 / 5.3、Kimi K3.2 / K3.1 Pro / K3、MiniMax M4 / M3.1、ERNIE 5.5 / Light DT、腾讯混元、
-#      豆包（Ark）、StepFun、OpenAI GPT-6.3 / 6.2 / 6 / 6.1、Anthropic Claude 5.5、Google Gemini 4/3.8、
+#      豆包（Ark）、StepFun、OpenAI GPT-6.3 / 6.2 / 6 / 6.1、Anthropic Claude 5.6 / 5.5、Google Gemini 4/3.8、
 #      DeepSeek Chat + Responses + Anthropic Messages、MiniMax Chat + Responses + Anthropic Messages、
-#      xAI Grok 4.7、Mistral Large 4，以及 OpenRouter 聚合与本地 Ollama。
+#      xAI Grok 4.7、Mistral Large 4、OpenRouter 聚合与本地 Ollama；
+#      决策模型：阿里云百炼 decision-model、TypeSafe Jev、Perplexity Decider、
+#      Microsoft-Decision-1.1、Cloudflare Clef、OpenAI Decisions（gpt-6-luna）。
 #
 # 用法（npm 安装后推荐）：
 #   import { fileURLToPath } from 'node:url'
@@ -130,6 +132,8 @@ providers:
     baseUrl: https://api.anthropic.com/v1
     apiKeyEnv: ANTHROPIC_API_KEY
     caching: explicit        # 官方支持显式 cache_control 断点
+    headers:
+      anthropic-version: '2026-10-21'   # 最新 Messages API 版本；Claude 5.6 建议/新 SDK 默认
 
   - id: google
     displayName: Google Gemini（OpenAI 兼容端点）
@@ -157,6 +161,52 @@ providers:
     baseUrl: https://api.mistral.ai/v1
     apiKeyEnv: MISTRAL_API_KEY
     compat: { maxTokensField: max_completion_tokens }
+
+  # ---------------------------------------------------------------- 决策模型
+  # 非文本生成模型：state + questions -> 类型化答案、概率与置信度；统一走 llm.decide()。
+  - id: qwen-decision
+    displayName: 阿里云百炼决策模型
+    interfaceType: systemone
+    baseUrl: https://dashscope.aliyuncs.com/compatible-mode/v1
+    path: /systemone
+    apiKeyEnv: DASHSCOPE_API_KEY
+
+  - id: typesafe
+    displayName: TypeSafe Jev
+    interfaceType: systemone
+    baseUrl: https://api.typesafe.ai/v1
+    path: /systemone
+    apiKeyEnv: TYPESAFE_API_KEY
+
+  - id: perplexity
+    displayName: Perplexity Decisions
+    interfaceType: systemone
+    baseUrl: https://api.perplexity.ai/v1
+    path: /decisions
+    apiKeyEnv: PERPLEXITY_API_KEY
+
+  # Microsoft Foundry 决策端点：把 baseUrl 换成自己的资源端点；模型值使用部署名。
+  - id: azure-decision
+    displayName: Microsoft Foundry Decision
+    interfaceType: systemone
+    baseUrl: https://YOUR-RESOURCE.services.ai.azure.com
+    path: /providers/microsoft/v1/systemone
+    auth: { header: api-key, scheme: '' }
+    apiKeyEnv: AZURE_FOUNDRY_API_KEY
+
+  # Workers AI 的模型 ID 在 URL 路径中，用 {model} 模板展开；替换 YOUR_ACCOUNT_ID。
+  - id: cloudflare
+    displayName: Cloudflare Workers AI（Clef）
+    interfaceType: systemone
+    baseUrl: https://api.cloudflare.com/client/v4/accounts/YOUR_ACCOUNT_ID/ai/run
+    path: /@cf/cloudflare/{model}
+    apiKeyEnv: CLOUDFLARE_AUTH_TOKEN
+
+  - id: openai-decisions
+    displayName: OpenAI Decisions
+    interfaceType: openai-decisions
+    baseUrl: https://api.openai.com/v1
+    apiKeyEnv: OPENAI_API_KEY
 
   # ---------------------------------------------------------------- 聚合 / 本地
   - id: openrouter
@@ -643,6 +693,58 @@ families:
     maxOutput: 65536
     capabilities: { tools: true, modalities: [text, image] }
 
+  # ---------------------------------------------------------------- 决策模型
+  # System One / OpenAI Decisions：上下文与输出按官方值；决策输出预算保守取 4096。
+  - id: qwen-decision
+    match: ['decision-model']
+    provider: qwen-decision
+    contextWindow: 268288
+    maxOutput: 4096
+    capabilities:
+      modalities: [text, image]
+
+  # TypeSafe Jev：64K 单次请求 / 32K 单题；长上下文需 TypeSafe-Danger-Zone-Long-Context 头。
+  - id: jev
+    match: ['jev-']
+    provider: typesafe
+    contextWindow: 64000
+    maxOutput: 4096
+    capabilities:
+      modalities: [text, image]
+
+  # Perplexity Decider：v1.3 支持 locate 与 web_grounding；Guardian 为网络安全专用变体。
+  - id: perplexity-decider
+    match: ['pplx-decider', 'guardian-']
+    provider: perplexity
+    contextWindow: 256000
+    maxOutput: 4096
+    capabilities:
+      modalities: [text, image]
+
+  - id: microsoft-decision
+    match: ['microsoft-decision']
+    provider: azure-decision
+    contextWindow: 32767
+    maxOutput: 4096
+    capabilities:
+      modalities: [text, image]
+
+  - id: clef
+    match: ['clef']
+    provider: cloudflare
+    contextWindow: 65536
+    maxOutput: 4096
+    capabilities:
+      modalities: [text, image]
+
+  - id: openai-decisions
+    match: ['^gpt-6-luna-decisions$']
+    provider: openai-decisions
+    contextWindow: 1050000
+    maxOutput: 128000
+    capabilities:
+      modalities: [text, image]
+
   # ---------------------------------------------------------------- OpenRouter（聚合）
   # 显式 provider: 'openrouter' 使用；上下文取保守值。
   - id: or-anthropic
@@ -786,6 +888,21 @@ models:
     family: minimax-m4-responses
     upstream: MiniMax-M4
 
+  - id: claude-opus-5-6
+    provider: anthropic
+    family: claude-5
+    upstream: claude-opus-5-6
+    capabilities:
+      # 5.6 拒绝 sampling 参数、thinking budget 与强制工具选择；仅作建议元数据，不拦截。
+      unsupportedParams: [temperature, topP, top_p, topK, top_k, tool_choice, thinkingBudgetTokens]
+
+  - id: claude-sonnet-5-6
+    provider: anthropic
+    family: claude-5
+    upstream: claude-sonnet-5-6
+    capabilities:
+      unsupportedParams: [temperature, topP, top_p, topK, top_k, tool_choice, thinkingBudgetTokens]
+
   - id: claude-opus-5-5
     provider: anthropic
     family: claude-5
@@ -883,3 +1000,70 @@ models:
     provider: mistral
     family: mistral
     upstream: mistral-large-4-0
+  # 决策模型
+  - id: decision-model
+    provider: qwen-decision
+    family: qwen-decision
+    upstream: decision-model
+
+  - id: jev-1.16.0
+    provider: typesafe
+    family: jev
+    upstream: jev-1.16.0
+
+  - id: jev-1.14.0
+    provider: typesafe
+    family: jev
+    upstream: jev-1.14.0
+
+  - id: jev-1.13.0
+    provider: typesafe
+    family: jev
+    upstream: jev-1.13.0
+
+  - id: pplx-decider-v1.3
+    provider: perplexity
+    family: perplexity-decider
+    upstream: pplx-decider-v1.3
+
+  - id: pplx-decider-flash-v1.3
+    provider: perplexity
+    family: perplexity-decider
+    upstream: pplx-decider-flash-v1.3
+
+  - id: guardian-1-decider
+    provider: perplexity
+    family: perplexity-decider
+    upstream: guardian-1-decider
+
+  - id: microsoft-decision-1.1
+    provider: azure-decision
+    family: microsoft-decision
+    upstream: microsoft-decision-1.1
+
+  - id: clef-2
+    provider: cloudflare
+    family: clef
+    upstream: clef-2
+
+  - id: clef
+    provider: cloudflare
+    family: clef
+    upstream: clef
+
+  - id: clef-flash
+    provider: cloudflare
+    family: clef
+    upstream: clef-flash
+    contextWindow: 24576
+
+  - id: clef-omni
+    provider: cloudflare
+    family: clef
+    upstream: clef-omni
+    contextWindow: 64000
+
+  - id: gpt-6-luna-decisions
+    provider: openai-decisions
+    family: openai-decisions
+    upstream: gpt-6-luna

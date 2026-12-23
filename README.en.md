@@ -11,8 +11,8 @@
 It is designed as a **calling layer** to replace LiteLLM / pi-ai, not a proxy gateway. Adding a model means changing configuration; adding another vendor on the same protocol means adding one `provider` entry. Application code stays untouched.
 
 - **Three configuration layers**: `providers` (endpoint/protocol/credentials) → `families` (model-family fallback) → `models` (per-model patches)
-- **Four native wires**: OpenAI Chat Completions, Anthropic Messages, OpenAI Responses, Google Gemini `generateContent`
-- **Unified interface and multimodality**: `chat()` / `chatStream()` (streaming tool calls, thinking replay, image/audio/video input, normalized usage), plus configurable `embed()` / `rerank()` / `image()`
+- **Six native wires**: OpenAI Chat Completions, Anthropic Messages, OpenAI Responses, Google Gemini `generateContent`, plus decision models over `systemone` / `openai-decisions`
+- **Unified interface and multimodality**: `chat()` / `chatStream()` (streaming tool calls, thinking replay, image/audio/video input, normalized usage), configurable `embed()` / `rerank()` / `image()`, and typed decisions via `decide()`
 - **Responses background jobs**: `llm.responses.create/retrieve/cancel/wait/continue`, including GPT-6.3 persistent reasoning (`persistentReasoning: '24h'`), stored/stateless continuation, and deadline renewal
 - **Hot reload and config governance**: built-in `schema` / `describe` / `validate` / `apply` / `save` / `onConfigChange` / `discover` / `refresh` / `concurrency`
 - **Parameter restraint**: fields that are not supplied, not declared, or not required are never sent; the library never invents upstream defaults
@@ -27,9 +27,9 @@ It is designed as a **calling layer** to replace LiteLLM / pi-ai, not a proxy ga
 | Guide | Contents |
 |---|---|
 | [Configuration & capability validation](./docs/en/configuration.md) | Three-layer merge and addressing, auth and `compat`, global `defaults`, parameter restraint, `capabilities` and `force` |
-| [Protocols & multimodality](./docs/en/protocols-and-multimodal.md) | Protocol-specific features (Responses `reasoningMode` / `serviceTier` / caching, Anthropic dynamic tools, Gemini signature replay), audio/video/image input, request-field ownership matrix |
-| [API reference](./docs/en/api-reference.md) | Instantiation options, chat and multi-turn tool calls, Responses background jobs, 13 unified stream events, structured error codes and truncation, dynamic config/discovery/concurrency, `embed`/`rerank`/`image`, Web console |
-| [Built-in presets & dialect matrix](./docs/en/presets.md) | How to load the mainstream preset (21 endpoints / 42 families / 36 models), Chinese-vendor dialect matrix, vendor notes |
+| [Protocols & multimodality](./docs/en/protocols-and-multimodal.md) | Protocol-specific features across six wires (Responses `reasoningMode` / `serviceTier` / caching, Anthropic dynamic tools, Gemini signature replay, System One / OpenAI Decisions), audio/video/image input, request-field ownership matrix |
+| [API reference](./docs/en/api-reference.md) | Instantiation options, chat and multi-turn tool calls, Responses background jobs, decision models via `decide()`, 13 unified stream events, structured error codes and truncation, dynamic config/discovery/concurrency, `embed`/`rerank`/`image`, Web console |
+| [Built-in presets & dialect matrix](./docs/en/presets.md) | How to load the mainstream preset (27 endpoints / 48 families / 51 models), Chinese-vendor dialect matrix, vendor notes |
 
 ---
 
@@ -139,7 +139,7 @@ try {
 
 ### 4. Use the built-in mainstream preset
 
-The shipped [`presets/mainstream-2026-12.config.yaml`](./presets/mainstream-2026-12.config.yaml) works out of the box and contains **21 endpoints, 42 families, and 36 model entries** (verified on 2026-12-22):
+The shipped [`presets/mainstream-2026-12.config.yaml`](./presets/mainstream-2026-12.config.yaml) works out of the box and contains **27 endpoints, 48 families, and 51 model entries** (verified on 2026-12-23):
 
 ```ts
 import { fileURLToPath } from 'node:url';
@@ -154,9 +154,25 @@ const presetPath = fileURLToPath(
 const llm = createLLM(loadConfig(presetPath));
 
 await llm.chat({
-  model: 'claude-opus-5-5',
+  model: 'claude-opus-5-6',
   messages: [{ role: 'user', content: 'Hello' }],
 });
+
+// Decision models (Alibaba decision-model, TypeSafe Jev, Perplexity Decider,
+// Microsoft-Decision-1.1, Cloudflare Clef, OpenAI gpt-6-luna) all use decide()
+const decision = await llm.decide({
+  model: 'jev-1.16.0',
+  state: { ticket: 'The payment has not arrived after 24 hours' },
+  questions: {
+    department: {
+      type: 'choice',
+      instructions: 'Which team should handle this?',
+      criteria: { billing: 'Payments, refunds, and invoices', technical: 'Product bugs and integration' },
+    },
+    escalate: { type: 'noul', instructions: 'Should the on-call engineer be notified now?' },
+  },
+});
+console.log(decision.answers.department);
 ```
 
 ---
@@ -215,16 +231,16 @@ const next = await llm.responses.continue(done, {
 
 ## Web console & local development
 
-The repository includes a zero-build local Web console ([`examples/web/server.mjs`](./examples/web/server.mjs)) for config editing with redacted write-back, model discovery management, and streaming chat debugging (security and transactional guarantees are documented in the [API reference](./docs/en/api-reference.md#web-console)):
+The repository includes a zero-build local Web reference sample ([`examples/web/server.mjs`](./examples/web/server.mjs)) for config editing with redacted write-back, model discovery management, and streaming chat debugging (security and transactional guarantees are documented in the [API reference](./docs/en/api-reference.md#web-console)). **It is a local sample, not a production console**: it has no user authentication and only binds to `127.0.0.1`; do not expose it to the public internet or untrusted networks.
 
 ```bash
 pnpm install
 pnpm build                              # tsc -> dist (with source and declaration maps)
 pnpm typecheck                          # type-check only
-pnpm test                               # run 269 local mock contract tests (node:test)
+pnpm test                               # run 292 local mock contract tests (node:test)
 node --test tests/dialects.test.mjs     # run only the Chinese-vendor dialect matrix tests
 
-# Start the local Web console (defaults to http://127.0.0.1:8788)
+# Start the local Web reference sample (defaults to http://127.0.0.1:8788; sample only)
 pnpm web
 
 # Run the basic streaming example

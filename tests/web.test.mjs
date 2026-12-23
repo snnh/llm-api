@@ -313,7 +313,7 @@ test('web save restores masked API, query, URL and nested secrets', async (t) =>
   assert.notEqual(masked.query.key, original.providers[0].query.key);
   assert.notEqual(masked.futureSecret, original.providers[0].futureSecret);
   assert.notEqual(state.config.rootToken, original.rootToken);
-  assert.match(masked.apiKey, /…/);
+  assert.match(masked.apiKey, /•/);
 
   masked.displayName = 'Masked Save';
   const save = await fetch(`${base}/api/save`, {
@@ -526,4 +526,76 @@ test('web save rolls the in-memory config back when disk write fails', async (t)
 
   const state = await (await fetch(`${base}/api/state`)).json();
   assert.equal(state.config.providers[0].baseUrl, 'http://127.0.0.1:1');
+});
+
+test('web save rejects masked credentials when the provider endpoint changes', async (t) => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'llm-api-web-endpoint-'));
+  const configPath = path.join(dir, 'config.json');
+  const original = {
+    version: 1,
+    providers: [{
+      id: 'mock',
+      interfaceType: 'openai-chat-completions',
+      baseUrl: 'http://127.0.0.1:1/v1',
+      apiKey: 'sk-old-secret-value',
+    }],
+    families: [{ id: 'default', match: ['m-'], provider: 'mock' }],
+  };
+  writeFileSync(configPath, JSON.stringify(original));
+  const { child, ready } = startServer(configPath);
+  t.after(() => child.kill());
+  const base = await ready;
+
+  const state = await (await fetch(`${base}/api/state`)).json();
+  const next = structuredClone(state.config);
+  next.providers[0].baseUrl = 'http://127.0.0.1:9/v1';
+  const save = await fetch(`${base}/api/save`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', origin: base },
+    body: JSON.stringify({ config: next }),
+  });
+  assert.equal(save.status, 400);
+  assert.match((await save.json()).error, /脱敏/);
+  assert.deepEqual(JSON.parse(readFileSync(configPath, 'utf8')).providers[0], original.providers[0]);
+});
+
+test('web save restores masked baseUrl secrets while preserving non-secret URL edits and ellipsis text', async (t) => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'llm-api-web-url-edit-'));
+  const configPath = path.join(dir, 'config.json');
+  const original = {
+    version: 1,
+    providers: [{
+      id: 'mock',
+      interfaceType: 'openai-chat-completions',
+      baseUrl: 'http://user:pass@127.0.0.1:1/v1?access_token=sk-url-secret',
+      displayName: 'Original',
+      apiKey: 'sk-real-secret',
+    }],
+  };
+  writeFileSync(configPath, JSON.stringify(original));
+  const { child, ready } = startServer(configPath);
+  t.after(() => child.kill());
+  const base = await ready;
+
+  const state = await (await fetch(`${base}/api/state`)).json();
+  const next = structuredClone(state.config);
+  const maskedUrl = new URL(next.providers[0].baseUrl);
+  maskedUrl.searchParams.set('access_token', '••••••');
+  maskedUrl.searchParams.set('mode', 'fast');
+  next.providers[0].baseUrl = maskedUrl.toString();
+  next.providers[0].displayName = 'Loading…';
+  const save = await fetch(`${base}/api/save`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', origin: base },
+    body: JSON.stringify({ config: next }),
+  });
+  assert.equal(save.status, 200);
+  assert.equal((await save.json()).ok, true);
+  const written = JSON.parse(readFileSync(configPath, 'utf8')).providers[0];
+  const writtenUrl = new URL(written.baseUrl);
+  assert.equal(writtenUrl.searchParams.get('access_token'), 'sk-url-secret');
+  assert.equal(writtenUrl.searchParams.get('mode'), 'fast');
+  assert.equal(writtenUrl.username, 'user');
+  assert.equal(writtenUrl.password, 'pass');
+  assert.equal(written.displayName, 'Loading…');
 });

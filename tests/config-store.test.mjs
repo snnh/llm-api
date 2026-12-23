@@ -165,7 +165,7 @@ test('describe exposes a masked copy, schema is usable by a form generator', () 
   config.providers[0].apiKey = 'sk-abcdefghijklmnop';
   const llm = createLLM(config);
   const described = llm.describe();
-  assert.match(described.providers[0].apiKey, /…/);
+  assert.match(described.providers[0].apiKey, /•/);
   const schema = llm.schema;
   assert.equal(schema.type, 'object');
   assert.ok(schema.properties.providers);

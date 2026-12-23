@@ -1,5 +1,6 @@
 import { createParser } from 'eventsource-parser';
 import { LLMError } from "./errors.js";
+import { isErrorCode } from "./errors.js";
 function sleep(ms, signal) {
     return new Promise((resolve, reject) => {
         if (signal?.aborted)
@@ -21,7 +22,7 @@ function abortedError(signal) {
 }
 const MAX_RETRY_AFTER_MS = 60_000;
 function retryAfterMs(res) {
-    const header = res.headers.get('retry-after');
+    const header = res.headers.get('retry-after')?.trim();
     if (!header)
         return undefined;
     const seconds = Number(header);
@@ -71,7 +72,7 @@ export function classifyStatus(status, body, spec) {
     const quotaHint = /quota|credit|balance|billing|payment|额度|余额|欠费|配额/i.test(body);
     let code;
     let reason;
-    if (mapped)
+    if (mapped && isErrorCode(mapped))
         code = mapped;
     else if (status === 401)
         code = 'MISSING_CREDENTIAL';
@@ -214,6 +215,14 @@ async function open(spec, extraSignals = []) {
 async function readResponseTextWithTimeout(res, spec) {
     const timeoutMs = spec.bodyIdleTimeoutMs ?? spec.streamIdleTimeoutMs;
     const maxBytes = spec.maxResponseBytes ?? DEFAULT_MAX_RESPONSE_BYTES;
+    const declaredLength = Number(res.headers.get('content-length'));
+    if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
+        void res.body?.cancel().catch(() => { });
+        throw new LLMError('TRANSPORT', `响应体超过 ${maxBytes} 字节上限`, {
+            ...(spec.provider ? { provider: spec.provider } : {}),
+            ...(spec.model ? { model: spec.model } : {}),
+        });
+    }
     if (!res.body) {
         let timer;
         let timedOut = false;

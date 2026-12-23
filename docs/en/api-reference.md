@@ -12,6 +12,7 @@ This page covers the main public exports, call interfaces, stream events, error 
 - [Entry point and instantiation options](#entry-point-and-instantiation-options)
 - [Chat and tool calls](#chat-and-tool-calls)
 - [Responses background jobs and persistent reasoning](#responses-background-jobs-and-persistent-reasoning)
+- [Decision models (`decide()`)](#decision-models-decide)
 - [Unified stream events](#unified-stream-events)
 - [Error codes and stream truncation](#error-codes-and-stream-truncation)
 - [Dynamic config, discovery, and concurrency](#dynamic-config-discovery-and-concurrency)
@@ -124,7 +125,7 @@ if (first.toolCalls.length > 0) {
 | `thinking` | `Thinking?` | Aggregated thinking content (includes `text`, `signature`, `redacted`, `blocks`, `encrypted`, `item`, `items`) |
 | `toolCalls` | `ToolCall[]` | Parsed tool calls (including `id`, `name`, `input`, `itemId`, `async`, `signature`, `providerId`) |
 | `usage` | `Usage` | `{ inputTokens, outputTokens, cacheRead, cacheWrite }` |
-| `stopReason` | `'end_turn' \| 'tool_use' \| 'max_tokens' \| 'refusal' \| 'error'` | Normalized stop reason |
+| `stopReason` | `'end_turn' \| 'tool_use' \| 'max_tokens' \| 'refusal' \| 'pause_turn' \| 'error'` | Normalized stop reason (`pause_turn` from Anthropic is preserved) |
 | `truncated` | `boolean?` | `true` when the upstream stream lacked a terminal event |
 | `serviceTier` | `string?` | The actual service tier reported by the upstream (OpenAI protocols) |
 | `responseId` | `string?` | Responses upstream response id |
@@ -189,6 +190,7 @@ Key `ResponsesResponse` fields:
 | `reasoningDeadline` | Latest `{ id?, deadline, reason? }`; the previous item still applies when no new item appears |
 | `currentTime` | Latest `current_time_reminder.current_time` |
 | `history` | Replayable input history for this response |
+| `historyTruncated` | When `true`, stored history exceeded the retention limit and was dropped; `continue()` rejects this response |
 | `continuation` | Model/provider, tools, instructions, and persistent settings needed to continue |
 | `raw` | Upstream raw response for debugging |
 
@@ -218,6 +220,59 @@ Stateless replay preserves timing items, encrypted reasoning, assistant `phase`,
 > `retrieve()` reconstructs continuation defaults such as store/model/tools/instructions/reasoning from the raw response, but not the original input history. Cross-process stateless replay still requires retaining the full input; stored mode can use `previous_response_id` directly.
 
 > **Boundaries**: `wait()` does not cancel the upstream job; `AbortSignal` stops only local waiting. The first release does not implement WebSocket `response.steer` mid-turn steering. Persistent reasoning is beta and can materially increase tokens and cost.
+
+---
+
+## Decision models (`decide()`)
+
+`systemone` (the TypeSafe System One protocol; compatible hosts include Alibaba Model Studio, TypeSafe Jev, Perplexity Decisions, Microsoft Foundry, and Cloudflare Clef) and `openai-decisions` (OpenAI `/v1/decisions`, currently `gpt-6-luna`) are called through the unified `llm.decide(request)` API and never generate free-form text:
+
+```ts
+const result = await llm.decide({
+  model: 'jev-1.16.0',
+  state: { ticket: 'The payment has not arrived after 24 hours' },
+  questions: {
+    department: {
+      type: 'choice',
+      instructions: 'Which team should handle this?',
+      criteria: { billing: 'Payments and refunds', technical: 'Product bugs' },
+    },
+    escalate: { type: 'noul', instructions: 'Should the on-call engineer be notified now?' },
+    severity: { type: 'score', instructions: 'How severe is this?', criteria: ['Low', 'Medium', 'High'] },
+  },
+});
+result.answers.department; // { type: 'choice', choice: 'billing', confidence?, probabilities }
+```
+
+Request mapping:
+
+- `state`: sent verbatim on System One; mapped to `input` on OpenAI Decisions (strings pass through; objects or arrays of objects become one user message with `input_json`; arrays of OpenAI messages pass through).
+- `questions`: an object keyed by question id. OpenAI Decisions receives a named array in insertion order; `noul` → `predicate`, `choice.criteria` → `choices`, `score.criteria` → `levels`; `locate` / `box` and `noul.criteria` explicitly raise `UNSUPPORTED_FEATURE` on that wire.
+- System One only: `image` / `images` / `assets` pass through verbatim (at most one of the three); Perplexity additionally supports `mode: 'web_grounding'` and `maxStaleness` → `max_staleness`.
+- OpenAI Decisions only: `promptCacheKey` → `prompt_cache_key`, `promptCacheOptions` (`mode: implicit | explicit`, `ttl: 30m`) → `prompt_cache_options`, and `safetyIdentifier` → `safety_identifier`.
+- `headers` merge into request headers (for example `TypeSafe-Danger-Zone-Images: true` or `TypeSafe-Danger-Zone-Long-Context: true`); `extra` may add vendor fields but cannot override core keys such as `model` / `state` / `input` / `questions` / `image` / `images` / `assets`.
+- Decision models reject `chat()` / `chatStream()` with `UNSUPPORTED_FEATURE`; `decide()` likewise accepts only decision-model protocols.
+
+`DecisionResult` fields:
+
+| Field | Description |
+|---|---|
+| `model` / `provider` | Model name echoed by the upstream and the configured provider id |
+| `answers` | Answers normalized by question id (see below) |
+| `usage` | Same `{ inputTokens, outputTokens, cacheRead, cacheWrite }` shape as chat |
+| `requestId` / `latencyMs` | Upstream request id and server-side latency when returned |
+| `searchResults` / `fetchedResults` | Perplexity `web_grounding` evidence when present |
+
+Answer types:
+
+| `type` | Fields |
+|---|---|
+| `noul` | `probability` (0–1; OpenAI `predicate` probabilities normalize here too) |
+| `choice` | `choice` (string or boolean), `confidence?`, `probabilities` (option → probability) |
+| `score` | `score` (may fall between levels), `confidence?`, `probabilities` (level index string → probability), `legend?` (level labels) |
+| `box` | `box: { top, bottom, left, right }`, `confidence?` |
+| `locate` | `spans: { text, start, end, score, searchResult? }[]` |
+| `refusal` | `name?` (when OpenAI Decisions declines a question) |
 
 ---
 
@@ -352,7 +407,7 @@ const { images } = await llm.image({
 
 ## Web console
 
-The repository includes a zero-build local Web console ([`examples/web/server.mjs`](../../examples/web/server.mjs)) with three pages: **config editing** (JSON editing / path diagnostics / live apply / redacted write-back), **model management** (declared models / family fallback / discovery into draft), and **streaming chat**:
+The repository includes a zero-build local Web reference sample ([`examples/web/server.mjs`](../../examples/web/server.mjs)) with three pages: **config editing** (JSON editing / path diagnostics / live apply / redacted write-back), **model management** (declared models / family fallback / discovery into draft), and **streaming chat**. **It is a local sample, not a production console: it has no user authentication and only binds to loopback; do not expose it to the public internet or untrusted networks.**
 
 ```bash
 pnpm build
@@ -366,4 +421,4 @@ Built-in security and transactional guarantees:
 
 - **Secret redaction and safe restoration**: the page obtains redacted configuration through `describe()` (including `baseUrl` userinfo/query and nested `extraBody`); on save, the server restores real secrets by provider ID or endpoint. New providers do not inherit old secrets, and unrecoverable placeholders are rejected before writing. Deleting `apiKey` is treated as an explicit clear.
 - **Transactions and backpressure**: `/api/save` validates and applies before atomically writing; a disk-write failure rolls back the in-memory config. `/api/chat` validates the request body before sending response headers, applies backpressure to SSE writes, and aborts the upstream request when the browser disconnects.
-- **Local security**: `/api/*` accepts only same-origin requests with loopback Hosts (`127.0.0.1` / `localhost` / `[::1]`) to prevent DNS rebinding, and sends CSP and `X-Frame-Options: DENY` headers. Write endpoints strictly require `application/json` and `{ config }` (returning `415`/`400`/`413` on violations).
+- **Local protections (sample-level only)**: `/api/*` accepts only same-origin requests with loopback Hosts (`127.0.0.1` / `localhost` / `[::1]`) to prevent DNS rebinding, and sends CSP and `X-Frame-Options: DENY` headers. Write endpoints strictly require `application/json` and `{ config }` (returning `415`/`400`/`413` on violations). This is **not production authentication**; do not run it on the public internet or shared hosts.

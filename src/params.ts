@@ -4,6 +4,8 @@ import type { ChatRequest, ReasoningMode, ServiceTier } from './types.ts';
 
 export const PROTECTED_BODY_KEYS = [
   'model', 'messages', 'stream', 'tools', 'system', 'input', 'contents', 'systemInstruction',
+  // Output budgets are library-owned; request/static extras must not override the computed value.
+  'max_tokens', 'max_completion_tokens', 'max_output_tokens', 'maxOutputTokens',
   // Adapter-owned mode fields: typed request values must not be injected/overridden by extraBody or extra.
   'reasoning', 'service_tier', 'background', 'background_options', 'previous_response_id', 'store',
 ];
@@ -92,6 +94,9 @@ export function fieldMappingError(
 ): string | undefined {
   if (!target) return '目标字段不能为空';
   if (isUnsafeObjectKey(target)) return `不能使用保留字段 ${target}`;
+  // maxTokens is the library-owned output budget field, so its standard token
+  // targets (max_tokens / max_completion_tokens / max_output_tokens) stay valid.
+  if (field === 'maxTokens' && TOKEN_TARGETS.has(target)) return undefined;
   if (MAPPING_CORE_KEYS.has(target)) return `不能覆盖核心字段 ${target}`;
   if (field === 'maxTokens') {
     if (SAMPLING_TARGETS.has(target)) return `maxTokens 不能写入 ${target}`;
@@ -117,6 +122,7 @@ export function fieldMappingError(
 
 const NORMALIZED_KEYS = new Set([
   'model', 'provider', 'system', 'systemSuffix', 'messages', 'tools', 'deferredTools', 'thinking', 'effort',
+  'max_tokens', 'max_completion_tokens', 'max_output_tokens', 'maxOutputTokens',
   'reasoningMode', 'serviceTier', 'thinkingBudgetTokens', 'configurationUpdates', 'maxTokens', 'temperature', 'topP', 'topK', 'stop', 'seed', 'jsonMode',
   'cacheBreakpoints', 'promptCacheOptions', 'promptCacheKey', 'serverWebSearch', 'toolPairing', 'headers', 'rawBody', 'extra', 'signal',
   'persistentReasoning', 'background', 'backgroundOptions', 'previousResponseId', 'store',
@@ -269,6 +275,13 @@ export function samplingBody(effective: EffectiveModel, request: ChatRequest): R
   if (isPresent(request.seed)) body.seed = request.seed;
   if (request.jsonMode === true) body.response_format = { type: 'json_object' };
   return body;
+}
+
+/** Whether Anthropic per-message/top-level `output_config.effort` can be sent. */
+export function supportsOutputConfigEffort(effective: EffectiveModel): boolean {
+  const style = effective.capabilities.thinkingStyle;
+  return style === 'adaptive' || style === 'extended' || style === 'fixed' ||
+    effective.capabilities.outputConfigEffort === true;
 }
 
 export function applyThinking(

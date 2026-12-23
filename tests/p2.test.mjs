@@ -64,7 +64,7 @@ test('describe redacts nested and URL-embedded secrets but keeps env references'
   }
   assert.equal(provider.apiKeyEnv, 'OPENAI_API_KEY');
   assert.match(provider.baseUrl, /127\.0\.0\.1/);
-  assert.match(provider.extraBody.nested.access_token, /…/);
+  assert.match(provider.extraBody.nested.access_token, /•/);
 });
 
 test('connect timeout is classified even when fetch rejects with a non-AbortError', async () => {

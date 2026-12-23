@@ -1,6 +1,6 @@
 import { LLMError } from "./errors.js";
 import { EMPTY_USAGE, transportSpec, errorEnvelope, imageData, joinUrl, mapStopReason, num, obj, parseBase64DataUrl, str, readNonSseJson, systemText, videoDetailOptions, } from "./adapter.js";
-import { applyThinking, buildHeaders, isPresent, maxTokensValue, mergeBody, mergeMessageFields, mergeToolFields, resolveApiKey } from "./params.js";
+import { applyThinking, buildHeaders, isPresent, maxTokensValue, mergeBody, mergeMessageFields, mergeToolFields, resolveApiKey, supportsOutputConfigEffort } from "./params.js";
 import { openStream, readSse, requestJson } from "./transport.js";
 const MAX_CACHE_BREAKPOINTS = 4;
 function videoBlock(effective, part) {
@@ -89,7 +89,7 @@ function convertMessages(effective, request, explicitCaching, maxMessageBreakpoi
                 pendingSystem = undefined;
             }
             out.push(mergeMessageFields(effective.messageFields, { role: 'user', content: blocks }));
-            ids.push(message.id);
+            ids.push(message.id ? [message.id] : []);
         }
         else if (message.role === 'assistant') {
             pendingToolIndex = undefined;
@@ -139,7 +139,7 @@ function convertMessages(effective, request, explicitCaching, maxMessageBreakpoi
             if (blocks.length === 0)
                 continue;
             out.push(mergeMessageFields(effective.messageFields, { role: 'assistant', content: blocks }));
-            ids.push(message.id);
+            ids.push(message.id ? [message.id] : []);
         }
         else if (message.role === 'system') {
             pendingToolIndex = undefined;
@@ -158,14 +158,21 @@ function convertMessages(effective, request, explicitCaching, maxMessageBreakpoi
             for (const name of message.toolChanges?.add ?? []) {
                 blocks.push({ type: 'tool_addition', tool: { type: 'tool_reference', name } });
             }
-            if (blocks.length === 0 && !message.outputConfig?.effort)
+            const effort = message.outputConfig?.effort;
+            if (effort && !effective.force && !supportsOutputConfigEffort(effective)) {
+                throw new LLMError('UNSUPPORTED_FEATURE', '暂不支持该功能：逐消息 outputConfig.effort 需要 Anthropic 思考形态或 outputConfigEffort 能力', {
+                    provider: effective.providerId,
+                    model: effective.id,
+                });
+            }
+            if (blocks.length === 0 && !effort)
                 continue;
             out.push(mergeMessageFields(effective.messageFields, {
                 role: 'system',
                 content: blocks,
-                ...(message.outputConfig?.effort ? { output_config: { effort: message.outputConfig.effort } } : {}),
+                ...(effort ? { output_config: { effort } } : {}),
             }));
-            ids.push(message.id);
+            ids.push(message.id ? [message.id] : []);
         }
         else {
             // Orphaned or duplicate tool results are invalid in the Messages wire.
@@ -190,21 +197,22 @@ function convertMessages(effective, request, explicitCaching, maxMessageBreakpoi
             if (pendingToolIndex !== undefined) {
                 const target = out[pendingToolIndex];
                 target.content.push(block);
-                ids[pendingToolIndex] = message.id;
+                if (message.id)
+                    (ids[pendingToolIndex] ??= []).push(message.id);
             }
             else {
                 out.push(mergeMessageFields(effective.messageFields, {
                     role: 'user',
                     content: [block],
                 }));
-                ids.push(message.id);
+                ids.push(message.id ? [message.id] : []);
                 pendingToolIndex = out.length - 1;
             }
         }
     }
     if (explicitCaching && maxMessageBreakpoints > 0) {
         const breakpoints = new Set(request.cacheBreakpoints ?? []);
-        const idSet = new Set(ids);
+        const idSet = new Set(ids.flat());
         const missingBreakpoints = [...breakpoints].filter((id) => !idSet.has(id));
         if (missingBreakpoints.length > 0) {
             throw new LLMError('INVALID_REQUEST', `缓存断点引用了不存在的消息 id：${missingBreakpoints.join(', ')}`, {
@@ -212,12 +220,15 @@ function convertMessages(effective, request, explicitCaching, maxMessageBreakpoi
                 model: effective.id,
             });
         }
-        const marked = ids
-            .map((id, index) => ({ id, index }))
-            .filter(({ id }) => id !== undefined && breakpoints.has(id))
-            .slice(0, maxMessageBreakpoints);
-        const targets = marked.length > 0 ? marked.map(({ index }) => index) : [out.length - 1];
-        for (const index of targets) {
+        const targets = [];
+        for (const [index, entryIds] of ids.entries()) {
+            if (targets.length >= maxMessageBreakpoints)
+                break;
+            if (entryIds.some((id) => breakpoints.has(id)))
+                targets.push(index);
+        }
+        const finalTargets = targets.length > 0 ? targets : [out.length - 1];
+        for (const index of finalTargets) {
             const target = out[index];
             if (target)
                 target.content = withCacheControl(target.content);
@@ -315,10 +326,7 @@ function buildBody(ctx) {
         });
     }
     Object.assign(core, applyThinking(effective, request, 'anthropic-messages').anthropic ?? {});
-    if (request.effort && (effective.capabilities.thinkingStyle === 'adaptive' ||
-        effective.capabilities.thinkingStyle === 'extended' ||
-        effective.capabilities.thinkingStyle === 'fixed' ||
-        effective.capabilities.outputConfigEffort === true)) {
+    if (request.effort && (effective.force || supportsOutputConfigEffort(effective))) {
         core.output_config = { effort: request.effort };
     }
     if (stream)
@@ -442,6 +450,12 @@ async function emitNonStream(ctx, emit, json) {
         });
     }
     const content = Array.isArray(root.content) ? root.content : [];
+    if (content.length === 0 && str(root.stop_reason) !== 'refusal') {
+        throw new LLMError('EMPTY_RESPONSE', '响应没有任何内容', {
+            provider: ctx.effective.providerId,
+            model: ctx.effective.id,
+        });
+    }
     for (const raw of content) {
         const block = obj(raw);
         const type = str(block?.type);
@@ -477,13 +491,6 @@ async function emitNonStream(ctx, emit, json) {
     }
     emit({ type: 'usage', ...usageFrom(root.usage, EMPTY_USAGE) });
     emit({ type: 'done', stopReason: mapStopReason(str(root.stop_reason)) });
-}
-function hasNonEmptyText(root) {
-    const content = Array.isArray(root.content) ? root.content : [];
-    return content.some((raw) => {
-        const block = obj(raw);
-        return str(block?.type) === 'text' && (str(block?.text) ?? '').length > 0;
-    });
 }
 function midConversationBetas(request) {
     let tools = false;
@@ -545,12 +552,6 @@ export const anthropicAdapter = {
                     provider: effective.providerId,
                     model: effective.id,
                 });
-            }
-            if (root &&
-                !hasNonEmptyText(root) &&
-                !(Array.isArray(root.content) && root.content.length > 0) &&
-                str(root.stop_reason) !== 'refusal') {
-                throw new LLMError('EMPTY_RESPONSE', '响应没有任何内容', { provider: effective.providerId, model: effective.id });
             }
             await emitNonStream(ctx, emit, json);
             return;

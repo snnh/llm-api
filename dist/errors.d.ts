@@ -1,6 +1,6 @@
-export type ErrorCode = 'MISSING_CREDENTIAL' | 'INVALID_REQUEST' | 'RATE_LIMITED' | 'QUOTA_EXHAUSTED' | 'INVALID_TOOL_ARGUMENTS'
-/** @deprecated Use RATE_LIMITED or QUOTA_EXHAUSTED. */
- | 'QUOTA' | 'CONTEXT_WINDOW_EXCEEDED' | 'TRANSPORT' | 'EMPTY_RESPONSE' | 'INVALID_CONFIG' | 'UNSUPPORTED_FEATURE' | 'ABORTED' | 'UNKNOWN_MODEL';
+export declare const ERROR_CODES: readonly ["MISSING_CREDENTIAL", "INVALID_REQUEST", "RATE_LIMITED", "QUOTA_EXHAUSTED", "INVALID_TOOL_ARGUMENTS", "QUOTA", "CONTEXT_WINDOW_EXCEEDED", "TRANSPORT", "EMPTY_RESPONSE", "INVALID_CONFIG", "UNSUPPORTED_FEATURE", "ABORTED", "UNKNOWN_MODEL"];
+export type ErrorCode = (typeof ERROR_CODES)[number];
+export declare function isErrorCode(value: unknown): value is ErrorCode;
 export interface LLMErrorOptions {
     status?: number;
     provider?: string;
