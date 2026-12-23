@@ -31,6 +31,14 @@
 | [API 参考](./docs/api-reference.md) | 实例化选项、对话与多轮工具调用、Responses 后台任务、决策模型 `decide()`、13 种统一流式事件、结构化错误码与截断、动态配置/发现/并发、`embed`/`rerank`/`image`、Web 参考示例 |
 | [内置 Preset 与方言矩阵](./docs/presets.md) | 主流 Preset（27 端点 / 48 家族 / 51 模型）加载方式、国内模型方言矩阵与厂商注意事项 |
 
+### 目录
+
+- [快速开始](#快速开始)
+- [决策模型](#决策模型)
+- [持续思考与 Responses 后台任务](#持续思考与-responses-后台任务)
+- [支持范围](#支持范围)
+- [Web 参考示例与本地开发](#web-参考示例与本地开发)
+
 ---
 
 ## 安装
@@ -157,9 +165,20 @@ await llm.chat({
   model: 'claude-opus-5-6',
   messages: [{ role: 'user', content: '你好' }],
 });
+```
 
-// 决策模型：阿里 decision-model、TypeSafe Jev、Perplexity Decider、Microsoft-Decision-1.1、
-// Cloudflare Clef、OpenAI gpt-6-luna（OpenAI Decisions）统一走 decide()
+Preset 同时内置各厂商决策模型（阿里 `decision-model`、TypeSafe Jev、Perplexity Decider、Microsoft-Decision-1.1、Cloudflare Clef、OpenAI `gpt-6-luna-decisions`），通过下一节的 `llm.decide()` 调用。
+
+---
+
+## 决策模型
+
+决策模型不生成自由文本：输入 `state` + 命名 `questions`，返回按问题 id 归一化的类型化 `answers`。当前支持两类 wire：
+
+- `systemone`：阿里云百炼 `decision-model`、TypeSafe Jev、Perplexity Decider、Microsoft Foundry Decision、Cloudflare Clef；
+- `openai-decisions`：OpenAI `/v1/decisions`（preset 中以 `gpt-6-luna-decisions` 暴露）。
+
+```ts
 const decision = await llm.decide({
   model: 'jev-1.16.0',
   state: { ticket: '订单支付后超过 24 小时仍未到账' },
@@ -174,6 +193,10 @@ const decision = await llm.decide({
 });
 console.log(decision.answers.department);
 ```
+
+- 响应会归一化 `noul` / `choice` / `score` / `locate` / `box` / `refusal` 答案，并保留 `requestId` / `latencyMs` / 搜索证据。
+- System One 支持 `image` / `images` / `assets` 多模态输入；Perplexity 支持 `mode: 'web_grounding'` 与 `maxStaleness`；OpenAI Decisions 支持 `promptCacheOptions` / `promptCacheKey` / `safetyIdentifier`。
+- 决策模型只走 `llm.decide()`，与 `chat()` / `chatStream()` 互相误用都会明确报 `UNSUPPORTED_FEATURE`。完整参数见 [API 参考](./docs/api-reference.md)。
 
 ---
 
@@ -222,6 +245,7 @@ const next = await llm.responses.continue(done, {
 | `anthropic-messages` | ✅ | 流式/非流式、tools、thinking 签名与多块 `redacted_thinking` 回放、末尾 system/tool/effort 更新、explicit/auto 缓存、视频输入（MiniMax）、`deferLoading` |
 | `openai-responses` | ✅ | 非流式 + SSE、`function_call`、异步工具、`configurationUpdates`、`promptCacheOptions` / `promptCacheKey` / 显式断点、加密与纯文本推理回放、Pro mode、`service_tier`、音频/视频输入、`serverWebSearch`、后台任务与持续思考 |
 | `gemini-generate-content` | ✅ | 原生流式/非流式、`contents/parts`、`systemInstruction`、function calling、`thinkingConfig`、usage、thought signature 回放、音频/视频输入、`discover()` |
+| 决策模型（`systemone` / `openai-decisions`） | ✅ | `llm.decide()`：`state` + 命名 `questions` → 类型化 `answers`（`noul` / `choice` / `score` / `locate` / `box` / `refusal`），支持图片/资产、Perplexity `web_grounding` 与 OpenAI 缓存选项 |
 | 音频输入 | ✅ | Responses `input_audio`（fileId / audio_url / PCM）、Chat `input_audio`（wav/mp3 内联）、Gemini `inlineData` / `fileData`；Anthropic 明确拒绝 |
 | 视频与图片输入 | ✅ | 视频：Chat `video_url`、Responses `input_video`、Anthropic `video`、Gemini `inlineData`/`fileData`（仅 user 消息）；图片支持 base64 / `data:` URL |
 | `embed` / `rerank` / `image` | ✅ | 端点 `path` / `readPath` 可配；embedding 自动按 `index` 排序并校验完整性 |
@@ -229,7 +253,7 @@ const next = await llm.responses.continue(done, {
 
 ---
 
-## Web 参考控制台与本地开发
+## Web 参考示例与本地开发
 
 仓库自带零构建的本地 Web 参考示例（[`examples/web/server.mjs`](./examples/web/server.mjs)），支持配置编辑与脱敏写回、模型发现管理与流式对话调试（安全与事务说明见 [API 参考](./docs/api-reference.md#web-参考控制台)）。**它只是本地样例，不是生产控制台**：没有用户鉴权、只监听 `127.0.0.1`，请勿暴露到公网或不可信网络。
 

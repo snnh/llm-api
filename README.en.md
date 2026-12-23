@@ -28,8 +28,16 @@ It is designed as a **calling layer** to replace LiteLLM / pi-ai, not a proxy ga
 |---|---|
 | [Configuration & capability validation](./docs/en/configuration.md) | Three-layer merge and addressing, auth and `compat`, global `defaults`, parameter restraint, `capabilities` and `force` |
 | [Protocols & multimodality](./docs/en/protocols-and-multimodal.md) | Protocol-specific features across six wires (Responses `reasoningMode` / `serviceTier` / caching, Anthropic dynamic tools, Gemini signature replay, System One / OpenAI Decisions), audio/video/image input, request-field ownership matrix |
-| [API reference](./docs/en/api-reference.md) | Instantiation options, chat and multi-turn tool calls, Responses background jobs, decision models via `decide()`, 13 unified stream events, structured error codes and truncation, dynamic config/discovery/concurrency, `embed`/`rerank`/`image`, Web console |
+| [API reference](./docs/en/api-reference.md) | Instantiation options, chat and multi-turn tool calls, Responses background jobs, decision models via `decide()`, 13 unified stream events, structured error codes and truncation, dynamic config/discovery/concurrency, `embed`/`rerank`/`image`, Web reference sample |
 | [Built-in presets & dialect matrix](./docs/en/presets.md) | How to load the mainstream preset (27 endpoints / 48 families / 51 models), Chinese-vendor dialect matrix, vendor notes |
+
+### Contents
+
+- [Quick start](#quick-start)
+- [Decision models](#decision-models)
+- [Persistent reasoning and Responses background jobs](#persistent-reasoning-and-responses-background-jobs)
+- [Support matrix](#support-matrix)
+- [Web reference sample & local development](#web-reference-sample--local-development)
 
 ---
 
@@ -157,9 +165,20 @@ await llm.chat({
   model: 'claude-opus-5-6',
   messages: [{ role: 'user', content: 'Hello' }],
 });
+```
 
-// Decision models (Alibaba decision-model, TypeSafe Jev, Perplexity Decider,
-// Microsoft-Decision-1.1, Cloudflare Clef, OpenAI gpt-6-luna) all use decide()
+The preset also includes decision models from multiple vendors (Alibaba `decision-model`, TypeSafe Jev, Perplexity Decider, Microsoft-Decision-1.1, Cloudflare Clef, OpenAI `gpt-6-luna-decisions`), called through `llm.decide()` below.
+
+---
+
+## Decision models
+
+Decision models do not generate free-form text: they take `state` plus named `questions` and return typed `answers` keyed by question id. Two wires are supported:
+
+- `systemone`: Alibaba `decision-model`, TypeSafe Jev, Perplexity Decider, Microsoft Foundry Decision, and Cloudflare Clef;
+- `openai-decisions`: OpenAI `/v1/decisions` (exposed in the preset as `gpt-6-luna-decisions`).
+
+```ts
 const decision = await llm.decide({
   model: 'jev-1.16.0',
   state: { ticket: 'The payment has not arrived after 24 hours' },
@@ -174,6 +193,10 @@ const decision = await llm.decide({
 });
 console.log(decision.answers.department);
 ```
+
+- Responses normalize `noul` / `choice` / `score` / `locate` / `box` / `refusal` answers while preserving `requestId` / `latencyMs` / search evidence.
+- System One supports `image` / `images` / `assets` multimodal input; Perplexity supports `mode: 'web_grounding'` and `maxStaleness`; OpenAI Decisions supports `promptCacheOptions` / `promptCacheKey` / `safetyIdentifier`.
+- Decision models only run through `llm.decide()`; mixing them with `chat()` / `chatStream()` raises `UNSUPPORTED_FEATURE`. See the [API reference](./docs/en/api-reference.md) for the full request shape.
 
 ---
 
@@ -222,6 +245,7 @@ const next = await llm.responses.continue(done, {
 | `anthropic-messages` | ✅ | Streaming/non-streaming, tools, thinking signatures and multi-block `redacted_thinking` replay, trailing system/tool/effort updates, explicit/auto caching, video input (MiniMax), `deferLoading` |
 | `openai-responses` | ✅ | Non-streaming + SSE, `function_call`, async tools, `configurationUpdates`, `promptCacheOptions` / `promptCacheKey` / explicit breakpoints, encrypted and plain-text reasoning replay, Pro mode, `service_tier`, audio/video input, `serverWebSearch`, background jobs and persistent reasoning |
 | `gemini-generate-content` | ✅ | Native streaming/non-streaming, `contents/parts`, `systemInstruction`, function calling, `thinkingConfig`, usage, thought-signature replay, audio/video input, `discover()` |
+| Decision models (`systemone` / `openai-decisions`) | ✅ | `llm.decide()`: `state` + named `questions` → typed `answers` (`noul` / `choice` / `score` / `locate` / `box` / `refusal`), with images/assets, Perplexity `web_grounding`, and OpenAI cache options |
 | Audio input | ✅ | Responses `input_audio` (fileId / audio_url / PCM), Chat `input_audio` (inline wav/mp3), Gemini `inlineData` / `fileData`; Anthropic rejects explicitly |
 | Video and image input | ✅ | Video: Chat `video_url`, Responses `input_video`, Anthropic `video`, Gemini `inlineData`/`fileData` (user messages only); images accept base64 / `data:` URLs |
 | `embed` / `rerank` / `image` | ✅ | Configurable endpoint `path` / `readPath`; embeddings sorted by `index` with completeness checks |
@@ -229,7 +253,7 @@ const next = await llm.responses.continue(done, {
 
 ---
 
-## Web console & local development
+## Web reference sample & local development
 
 The repository includes a zero-build local Web reference sample ([`examples/web/server.mjs`](./examples/web/server.mjs)) for config editing with redacted write-back, model discovery management, and streaming chat debugging (security and transactional guarantees are documented in the [API reference](./docs/en/api-reference.md#web-console)). **It is a local sample, not a production console**: it has no user authentication and only binds to `127.0.0.1`; do not expose it to the public internet or untrusted networks.
 
