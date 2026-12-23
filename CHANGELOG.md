@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.5 — 2026-12-23
 
 - 适配 Claude Opus 5.6 / Sonnet 5.6：1M 上下文 / 128K 输出、adaptive 思考恒开、默认 effort `medium`、拒绝 `thinking: disabled` / thinking budget / sampling 参数 / 强制工具选择 / assistant prefill；Preset Anthropic 端点改用 `anthropic-version: 2026-10-21`，并为 5.6 标注 `unsupportedParams` 建议元数据。
 - 新增两类决策模型 wire：`systemone`（TypeSafe System One；覆盖阿里云百炼 `decision-model`、TypeSafe Jev、Perplexity Decisions、Microsoft Foundry Decision、Cloudflare Clef）与 `openai-decisions`（OpenAI `/v1/decisions`，`gpt-6-luna`）。
